@@ -390,3 +390,58 @@ func TestRefreshCatalogKeepsLibLinesOfLockedLookingVault(t *testing.T) {
 		}
 	}
 }
+
+// A Retired pattern is a line an older catalog produced that is unsafe to keep (Steam's Wine
+// preloader let `wine cmd` read the tree): every refresh drops it from the whitelist and the
+// [libraries] block, though its file exists and no current pattern produces it.
+func TestRefreshCatalogDropsRetiredLines(t *testing.T) {
+	home := t.TempDir()
+	steam := filepath.Join(home, ".local/share/Steam")
+	cfgDir := filepath.Join(steam, "config")
+	helper := filepath.Join(steam, "ubuntu12_64/steamwebhelper")
+	proton := filepath.Join(steam, "steamapps/common/Proton 11.0")
+	preloader := filepath.Join(proton, "files/lib/wine/x86_64-unix/wine-preloader")
+	ge := filepath.Join(steam, "compatibilitytools.d")
+	steamui := filepath.Join(steam, "steamui")
+	for _, d := range []string{cfgDir, filepath.Dir(helper), filepath.Dir(preloader), ge, steamui} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{helper, preloader} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := GenerateConf([]Section{{Path: cfgDir, Allow: []BinaryRule{{Path: helper}, {Path: preloader}}}},
+		[]LibraryBlock{{Name: "Steam (u)", LibDirs: []string{steamui, filepath.Join(proton, "files/lib"), ge},
+			LibWriters: []string{helper, preloader}}})
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, keep := range []bool{true, false} {
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{preloader, filepath.Join(proton, "files/lib"), ge} {
+			if strings.Contains(text, `"`+p+`"`) {
+				t.Errorf("KeepExisting=%v: retired %s survived the refresh:\n%s", keep, p, text)
+			}
+		}
+		for _, l := range []string{`"` + helper + `"`, `lib_dir "` + steamui + `"`, `lib_binary "` + helper + `"`} {
+			if !strings.Contains(text, l) {
+				t.Errorf("KeepExisting=%v: %s was dropped:\n%s", keep, l, text)
+			}
+		}
+	}
+}
