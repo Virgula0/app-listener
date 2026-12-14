@@ -124,7 +124,7 @@ func udpServer(port string) {
 func waitForMarker(path string) {
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Stat(path); err == nil { //nolint:gosec // G703: the test's marker
 			return
 		}
 		if time.Now().After(deadline) {

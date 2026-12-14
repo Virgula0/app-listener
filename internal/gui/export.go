@@ -119,7 +119,7 @@ func (s *shell) exportTable(baseName string, t *dataTable) {
 		base := strings.TrimSuffix(strings.TrimSuffix(name.Text, ".csv"), ".json")
 		name.SetText(base + ext)
 	}
-	browse := newButton("Folder…", icon("folder"), func() {
+	browse := newButton("Folder…", icon(kindFolder), func() {
 		s.pickPath(pickFolder, "Export folder", folder.Text, folder.SetText)
 	})
 	form := widget.NewForm(

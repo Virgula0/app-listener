@@ -140,7 +140,8 @@ func parseSources(root string) ([]srcFile, error) {
 			if p == root {
 				return nil
 			}
-			if strings.HasPrefix(d.Name(), ".") || d.Name() == "graphify-out" {
+			// build/ is output (binaries, the integration tests' root-owned apt cache), never source.
+			if strings.HasPrefix(d.Name(), ".") || d.Name() == "graphify-out" || p == filepath.Join(root, "build") {
 				return filepath.SkipDir
 			}
 			if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {

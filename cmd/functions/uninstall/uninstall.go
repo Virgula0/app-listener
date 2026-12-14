@@ -123,14 +123,7 @@ func uninstallAll(req Request) error {
 	}
 
 	wizard.Stage("Reverting the per-user setup")
-	if err := revertSSHAgents(); err != nil {
-		return err
-	}
-
-	if err := revertBunLaunchers(); err != nil {
-		return err
-	}
-	if err := revertClaudePolicy(); err != nil {
+	if err := revertFacultatives(); err != nil {
 		return err
 	}
 

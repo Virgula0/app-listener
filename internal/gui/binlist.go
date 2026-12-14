@@ -99,7 +99,7 @@ func (b *binaryList) changed() {
 func (b *binaryList) pick() {
 	path := widget.NewEntry()
 	path.SetPlaceHolder("/usr/bin/curl")
-	browse := newButton("Browse…", icon("folder"), func() {
+	browse := newButton("Browse…", icon(kindFolder), func() {
 		b.shell.pickPath(pickFile, "Choose an executable", "/usr/bin", path.SetText)
 	})
 	body := container.NewVBox(
@@ -186,8 +186,8 @@ func (s *shell) verifyExe(exe workbench.Exe, next func(ebpf.BinaryEntry)) {
 // confirmExecutable shows what is about to be trusted or blocked before ok runs.
 func (s *shell) confirmExecutable(verb string, entry ebpf.BinaryEntry, exe workbench.Exe, comm, note string, ok func()) {
 	form := widget.NewForm(
-		widget.NewFormItem("Process", widget.NewLabel(comm)),
-		widget.NewFormItem("Executable", selectable(entry.Path)),
+		widget.NewFormItem(labelProcess, widget.NewLabel(comm)),
+		widget.NewFormItem(labelExecutable, selectable(entry.Path)),
 		widget.NewFormItem("Inode", widget.NewLabel(fmt.Sprintf("%d (device %d)", exe.Key.Ino, exe.Key.Dev))),
 		widget.NewFormItem("SHA-256", selectable(hex.EncodeToString(entry.Hash[:]))),
 	)

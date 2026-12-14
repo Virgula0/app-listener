@@ -204,7 +204,7 @@ func (g *NetGuard) markProcess(p procRec, protected map[GuardNetInodeKey]bool) (
 	if why == 0 {
 		return false, nil
 	}
-	if err := g.objs.TrustCodeSuspect.Put(p.tgid, uint8(why)); err != nil { //nolint:gosec // a reason code
+	if err := g.objs.TrustCodeSuspect.Put(p.tgid, uint8(why)); err != nil {
 		return false, fmt.Errorf("marking pid %d (tgid %d) code-suspect: %w", pid, p.tgid, err)
 	}
 	comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))

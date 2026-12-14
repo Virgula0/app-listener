@@ -61,12 +61,12 @@ func readDaemonState() daemonState {
 }
 
 func newDaemonPage(s *shell) *daemonPage {
-	return &daemonPage{runHost: runHost{s: s}}
+	return &daemonPage{s: s}
 }
 
 func (d *daemonPage) view() fyne.CanvasObject {
 	d.unitT = newStatusTile("gear", "Unit")
-	d.stateT = newStatusTile("pulse", "State")
+	d.stateT = newStatusTile(iconPulse, "State")
 	d.bootT = newStatusTile("arrow-clockwise", "At boot")
 	d.startBtn = newButton("Start", icon("play"), d.start)
 	d.startBtn.Importance = widget.HighImportance
@@ -123,8 +123,8 @@ func (d *daemonPage) render() {
 		d.stateT.set(true, "running", "Guarding its configuration ("+st.sub+").", theme.ColorNameSuccess)
 	case "activating", "deactivating", "reloading":
 		d.stateT.set(true, st.active, "systemd is "+st.active+" it ("+st.sub+").", colorInfo)
-	case "failed":
-		d.stateT.set(false, "failed", "It exited with an error: journalctl -u "+systemd.DaemonServiceName+" -e", "")
+	case unitFailed:
+		d.stateT.set(false, unitFailed, "It exited with an error: journalctl -u "+systemd.DaemonServiceName+" -e", "")
 	default:
 		d.stateT.set(true, "stopped", "Encrypted folders are locked.", theme.ColorNameWarning)
 	}
@@ -203,10 +203,10 @@ func (d *daemonPage) launch(name, iconName string, progress map[string]float64, 
 // startProgress and stopProgress place each systemd SubState on the bar: the bar follows the unit,
 // it never advances on time alone.
 var (
-	startProgress = map[string]float64{"dead": 0.05, "failed": 0.05, "start-pre": 0.25, "start": 0.5,
+	startProgress = map[string]float64{"dead": 0.05, unitFailed: 0.05, "start-pre": 0.25, "start": 0.5,
 		"start-post": 0.8, "running": 1}
 	stopProgress = map[string]float64{"running": 0.05, "stop": 0.2, "stop-sigterm": 0.35, "stop-sigkill": 0.5,
-		"stop-post": 0.7, "final-sigterm": 0.85, "final-sigkill": 0.9, "dead": 1, "failed": 1}
+		"stop-post": 0.7, "final-sigterm": 0.85, "final-sigkill": 0.9, "dead": 1, unitFailed: 1}
 )
 
 // watch runs op with the bar on the unit's state and the unit's journal in the run log.

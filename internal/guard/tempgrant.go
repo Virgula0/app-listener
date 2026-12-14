@@ -292,7 +292,7 @@ func planTempBlock(row *tempRow, events []ebpf.EventType) (bool, error) {
 		if t < 0 || t >= 32 {
 			return false, fmt.Errorf("event type %d out of range", t)
 		}
-		deny |= 1 << uint(t) //nolint:gosec // range-checked above
+		deny |= 1 << uint(t)
 	}
 	base := allEventBits
 	if row.prior.hasMask {

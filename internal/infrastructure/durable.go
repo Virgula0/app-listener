@@ -40,13 +40,11 @@ func StatDurable(f *os.File, fp BinaryStat) (DurableStat, bool) {
 		return DurableStat{}, false
 	}
 	ds := DurableStat{
-		BinaryStat: BinaryStat{
-			Dev:     KernelDev(stx.Dev_major, stx.Dev_minor),
-			Ino:     stx.Ino,
-			Size:    int64(stx.Size), //nolint:gosec // st_size fits int64
-			MtimeNs: stx.Mtime.Sec*1_000_000_000 + int64(stx.Mtime.Nsec),
-			CtimeNs: stx.Ctime.Sec*1_000_000_000 + int64(stx.Ctime.Nsec),
-		},
+		Dev:     KernelDev(stx.Dev_major, stx.Dev_minor),
+		Ino:     stx.Ino,
+		Size:    int64(stx.Size), //nolint:gosec // st_size fits int64
+		MtimeNs: stx.Mtime.Sec*1_000_000_000 + int64(stx.Mtime.Nsec),
+		CtimeNs: stx.Ctime.Sec*1_000_000_000 + int64(stx.Ctime.Nsec),
 		BtimeNs: stx.Btime.Sec*1_000_000_000 + int64(stx.Btime.Nsec),
 	}
 	if ds.BinaryStat != fp {

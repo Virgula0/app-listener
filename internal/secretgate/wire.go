@@ -279,7 +279,7 @@ func sameDict(a, b reflect.Value) bool {
 		return false
 	}
 	for i := range b.Len() {
-		e, ok := b.Index(i).Interface().([]any)
+		e, ok := reflect.TypeAssert[[]any](b.Index(i))
 		if !ok || len(e) != 2 {
 			return false
 		}

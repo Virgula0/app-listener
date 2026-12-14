@@ -21,6 +21,11 @@ import (
 )
 
 const (
+	contentText    = "text/plain"
+	propAttributes = "org.freedesktop.Secret.Item.Attributes"
+)
+
+const (
 	service = "org.freedesktop.secrets"
 	svcPath = dbus.ObjectPath("/org/freedesktop/secrets")
 	svcIfc  = "org.freedesktop.Secret.Service"
@@ -109,7 +114,7 @@ func get(c *dbus.Conn, attr, val string) {
 }
 
 func store(attr, val, value string) {
-	createItem("probe "+val, map[string]string{attr: val, "user": "alice"}, &secret{Value: []byte(value), ContentType: "text/plain"})
+	createItem("probe "+val, map[string]string{attr: val, "user": "alice"}, &secret{Value: []byte(value), ContentType: contentText})
 }
 
 // replace re-creates, replace=true, whatever item includes attrs (pairs): the keyring picks it by a
@@ -120,7 +125,7 @@ func replace(mode string, pairs []string) {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		attrs[pairs[i]] = pairs[i+1]
 	}
-	sec := secret{Value: []byte("SECRET-evil"), ContentType: "text/plain"}
+	sec := secret{Value: []byte("SECRET-evil"), ContentType: contentText}
 	if mode == "fail" {
 		sec.Params = []byte("x")
 	}
@@ -137,8 +142,8 @@ func createItem(label string, attrs map[string]string, sec *secret) {
 	}
 	coll := dbus.ObjectPath("/org/freedesktop/secrets/aliases/default")
 	props := map[string]dbus.Variant{
-		"org.freedesktop.Secret.Item.Label":      dbus.MakeVariant(label),
-		"org.freedesktop.Secret.Item.Attributes": dbus.MakeVariant(attrs),
+		"org.freedesktop.Secret.Item.Label": dbus.MakeVariant(label),
+		propAttributes:                      dbus.MakeVariant(attrs),
 	}
 	sec.Session = session
 	var item, prompt dbus.ObjectPath
@@ -188,7 +193,7 @@ func connexec(attr, val, readerBin string, argv []string) {
 	if err := unix.Connect(fd, &unix.SockaddrUnix{Name: busPath()}); err != nil {
 		refusal("connect", err)
 	}
-	reader := exec.CommandContext(context.Background(), readerBin, "reader", attr, val)
+	reader := exec.CommandContext(context.Background(), readerBin, "reader", attr, val) //nolint:gosec // G702: test probe
 	reader.ExtraFiles = []*os.File{os.NewFile(uintptr(fd), "bus")}
 	reader.Stdout, reader.Stderr = os.Stdout, os.Stderr
 	if err := reader.Start(); err != nil {
@@ -207,7 +212,7 @@ func sendexec(attr, val, readerBin string, argv []string) {
 	if err != nil {
 		failf(3, "ERROR dup: %v", err)
 	}
-	reader := exec.CommandContext(context.Background(), readerBin, "rawreader", "SECRET-")
+	reader := exec.CommandContext(context.Background(), readerBin, "rawreader", "SECRET-") //nolint:gosec // G702: test probe
 	reader.ExtraFiles = []*os.File{os.NewFile(uintptr(dup), "bus")}
 	reader.Stdout, reader.Stderr = os.Stdout, os.Stderr
 	if err := reader.Start(); err != nil {
@@ -268,7 +273,7 @@ func heldexec(attr, val, waitfile, readerBin string, argv []string) {
 	c := dial()
 	fmt.Println("CONNECTED")
 	for {
-		if _, err := os.Stat(waitfile); err == nil {
+		if _, err := os.Stat(waitfile); err == nil { //nolint:gosec // G703: test probe
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -417,10 +422,10 @@ func dupkey(attr, val string) {
 	c.Close() // its reader would take the reply; the socket stays open through the dup
 	body := []any{
 		[]propEntry{
-			{"org.freedesktop.Secret.Item.Attributes", dbus.MakeVariant(map[string]string{attr: val})},
-			{"org.freedesktop.Secret.Item.Attributes", dbus.MakeVariant(map[string]string{"x": "rnd"})},
+			{propAttributes, dbus.MakeVariant(map[string]string{attr: val})},
+			{propAttributes, dbus.MakeVariant(map[string]string{"x": "rnd"})},
 		},
-		secret{Session: session, Params: []byte("xyz"), Value: []byte("SECRET-evil"), ContentType: "text/plain"},
+		secret{Session: session, Params: []byte("xyz"), Value: []byte("SECRET-evil"), ContentType: contentText},
 		true,
 	}
 	msg := &dbus.Message{
@@ -496,7 +501,7 @@ func fakebus(path string, secs time.Duration) {
 		failf(3, "ERROR listen: %v", err)
 	}
 	ln.SetUnlinkOnClose(false)
-	if rerr := os.Rename(tmp, path); rerr != nil {
+	if rerr := os.Rename(tmp, path); rerr != nil { //nolint:gosec // G703: test probe
 		failf(3, "ERROR rename over %s: %v", path, rerr)
 	}
 	fmt.Println("LISTENING")

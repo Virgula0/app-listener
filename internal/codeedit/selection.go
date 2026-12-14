@@ -137,9 +137,9 @@ func (s *Selection) Key(ta *textarea.Model, msg tea.KeyMsg, editable bool) (bool
 // replacing are the keys that remove the selection first; deleting ones are then done.
 var (
 	replacing = map[string]bool{
-		"backspace": true, "ctrl+h": true, "delete": true, "enter": true, "ctrl+m": true, "ctrl+v": true,
+		keyBackspace: true, keyCtrlH: true, keyDelete: true, keyEnter: true, "ctrl+m": true, "ctrl+v": true,
 	}
-	deleting = map[string]bool{"backspace": true, "ctrl+h": true, "delete": true}
+	deleting = map[string]bool{keyBackspace: true, keyCtrlH: true, keyDelete: true}
 )
 
 // extend handles the keys that make or grow a selection: Shift+movement and Ctrl+A.

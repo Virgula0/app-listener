@@ -126,11 +126,11 @@ func (p *picker) places() fyne.CanvasObject {
 	for _, pl := range []struct{ name, path, icon string }{
 		{"Home", home, "house"},
 		{"~/.config", filepath.Join(home, ".config"), "gear"},
-		{"~/.local/share", filepath.Join(home, ".local", "share"), "folder"},
-		{"/", "/", "folder"},
+		{"~/.local/share", filepath.Join(home, ".local", "share"), kindFolder},
+		{"/", "/", kindFolder},
 		{"/usr/bin", "/usr/bin", "terminal-window"},
-		{"/etc", "/etc", "folder"},
-		{"/opt", "/opt", "folder"},
+		{"/etc", "/etc", kindFolder},
+		{"/opt", "/opt", kindFolder},
 	} {
 		if !filepath.IsAbs(pl.path) {
 			continue
@@ -163,7 +163,7 @@ func (p *picker) updateRow(id widget.ListItemID, o fyne.CanvasObject) {
 			w.SetText(e.rel)
 		case *widget.Icon:
 			if e.dir {
-				w.SetResource(icon("folder"))
+				w.SetResource(icon(kindFolder))
 			} else {
 				w.SetResource(icon("file"))
 			}
@@ -213,8 +213,7 @@ func (p *picker) goTo(text string) {
 }
 
 func errText(err error) string {
-	var pe *os.PathError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*os.PathError](err); ok {
 		return pe.Err.Error()
 	}
 	return err.Error()

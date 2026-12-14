@@ -14,7 +14,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/workbench"
 )
 
-var modeLabels = []string{"Off", "Whitelist", "Blacklist"}
+var modeLabels = []string{"Off", labelWhitelist, labelBlacklist}
 
 const sideWidth = 360
 

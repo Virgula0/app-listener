@@ -70,7 +70,7 @@ type installAction struct {
 }
 
 var installActions = []installAction{
-	{InstallWizard, "shield-check", theme.ColorNamePrimary, "Install wizard", "install",
+	{InstallWizard, iconShieldCheck, theme.ColorNamePrimary, "Install wizard", "install",
 		"Pick the users and folders to protect, review daemon.conf, encrypt with fscrypt and start the daemon, " +
 			"then install the release's desktop build as app-listener-gui. An interrupted install is resumed; " +
 			"after a completed one, uninstall first to run it again.", true},
@@ -143,12 +143,12 @@ func (g *actionGate) set(note string) {
 }
 
 func newInstallPage(s *shell) *installPage {
-	return &installPage{runHost: runHost{s: s}, hooks: s.opts.Install}
+	return &installPage{s: s, hooks: s.opts.Install}
 }
 
 func (p *installPage) view() fyne.CanvasObject {
 	p.installedT = newStatusTile("terminal-window", "Installed binary")
-	p.daemonT = newStatusTile("pulse", "Daemon")
+	p.daemonT = newStatusTile(iconPulse, "Daemon")
 	p.windowT = newStatusTile("sidebar-simple", "Desktop build")
 
 	p.meta = newCheck("Log denied metadata inspections", nil)
@@ -273,7 +273,7 @@ func (p *installPage) renderBinary() {
 		p.binInfo.SetText("")
 		p.binInfo.Hide()
 	} else {
-		p.binTile.Set("shield-check", theme.ColorNameSuccess)
+		p.binTile.Set(iconShieldCheck, theme.ColorNameSuccess)
 		p.binState.Set("release "+p.bin.tag+" · signatures verified", theme.ColorNameSuccess)
 		info := "daemon   sha256 " + p.bin.sha + "\n         " + p.bin.path
 		if p.bin.guiPath != "" {

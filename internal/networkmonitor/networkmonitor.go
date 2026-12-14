@@ -21,6 +21,8 @@ import (
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
+const attachTracepoint = "tracepoint"
+
 // BinaryEntry identifies a binary the network monitor keys on. It is the
 // shared infrastructure type; this alias keeps the public API unchanged.
 type BinaryEntry = ebpf.BinaryEntry
@@ -71,16 +73,16 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 		typ  string
 		opts any
 	}{
-		{objs.TraceConnect, "tracepoint", "syscalls/sys_enter_connect"},
-		{objs.TraceBind, "tracepoint", "syscalls/sys_enter_bind"},
-		{objs.TraceListen, "tracepoint", "syscalls/sys_enter_listen"},
-		{objs.TraceAccept, "tracepoint", "syscalls/sys_enter_accept"},
-		{objs.TraceAccept4, "tracepoint", "syscalls/sys_enter_accept4"},
-		{objs.TraceSendto, "tracepoint", "syscalls/sys_enter_sendto"},
-		{objs.TraceRecvfrom, "tracepoint", "syscalls/sys_enter_recvfrom"},
-		{objs.TraceSendmsg, "tracepoint", "syscalls/sys_enter_sendmsg"},
-		{objs.TraceRecvmsg, "tracepoint", "syscalls/sys_enter_recvmsg"},
-		{objs.TraceClose, "tracepoint", "syscalls/sys_enter_close"},
+		{objs.TraceConnect, attachTracepoint, "syscalls/sys_enter_connect"},
+		{objs.TraceBind, attachTracepoint, "syscalls/sys_enter_bind"},
+		{objs.TraceListen, attachTracepoint, "syscalls/sys_enter_listen"},
+		{objs.TraceAccept, attachTracepoint, "syscalls/sys_enter_accept"},
+		{objs.TraceAccept4, attachTracepoint, "syscalls/sys_enter_accept4"},
+		{objs.TraceSendto, attachTracepoint, "syscalls/sys_enter_sendto"},
+		{objs.TraceRecvfrom, attachTracepoint, "syscalls/sys_enter_recvfrom"},
+		{objs.TraceSendmsg, attachTracepoint, "syscalls/sys_enter_sendmsg"},
+		{objs.TraceRecvmsg, attachTracepoint, "syscalls/sys_enter_recvmsg"},
+		{objs.TraceClose, attachTracepoint, "syscalls/sys_enter_close"},
 		{objs.TraceInetCskAccept, "kretprobe", "inet_csk_accept"},
 	}
 
@@ -89,7 +91,7 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 		var err error
 
 		switch a.typ {
-		case "tracepoint":
+		case attachTracepoint:
 			parts := strings.SplitN(a.opts.(string), "/", 2)
 			l, err = link.Tracepoint(parts[0], parts[1], a.prog, nil)
 		case "kretprobe":
@@ -121,7 +123,7 @@ func (m *NetworkMonitor) populateMaps() error {
 		ck := &NetMonCommKey{}
 		commBytes := []byte(b.Comm)
 		for i := 0; i < len(ck.Comm) && i < len(commBytes); i++ {
-			ck.Comm[i] = int8(commBytes[i])
+			ck.Comm[i] = int8(commBytes[i]) //nolint:gosec // G115: C char, same bits
 		}
 		if err := m.objs.WatchComms.Put(ck, val); err != nil {
 			return fmt.Errorf("storing comm for %s: %w", b.Path, err)

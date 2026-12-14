@@ -106,12 +106,14 @@ func (v *linkView) resolve(p string, hops int) error {
 		return v.rootPlaced(p)
 	}
 	rest := strings.Split(strings.TrimPrefix(p[len(lib):], "/"), "/")
-	cur := lib
+	var b strings.Builder
+	b.WriteString(lib)
 	for i, c := range rest {
 		if c == "" {
 			continue
 		}
-		cur += "/" + c
+		b.WriteString("/" + c)
+		cur := b.String()
 		kind, target, err := v.kind(cur)
 		if err != nil {
 			return err

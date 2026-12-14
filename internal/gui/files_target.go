@@ -46,11 +46,11 @@ func newTargetView(p *filesPage, t *workbench.FileTarget) *targetView {
 	v.activity = newFileFeed(v)
 	v.procs = newFileProcesses(v)
 	v.tabs = newTabBar(
-		tabItem{"Activity", "pulse", v.activity.root},
-		tabItem{"Processes", "cpu", v.procs.root},
-		tabItem{"Guard", "shield-check", v.policy.root},
+		tabItem{"Activity", iconPulse, v.activity.root},
+		tabItem{labelProcesses, iconCPU, v.procs.root},
+		tabItem{labelGuard, iconShieldCheck, v.policy.root},
 	)
-	v.counters = newCounterStrip("Denied")
+	v.counters = newCounterStrip(labelDenied)
 	v.root = container.NewBorder(newGapVBox(v.header(), v.counters.root, v.errLabel), nil, nil, nil, v.tabs.root)
 	return v
 }
@@ -69,7 +69,7 @@ func (v *targetView) searchEntry() *widget.Entry {
 func (v *targetView) header() fyne.CanvasObject {
 	iconName := "file"
 	if v.t.Spec.IsDir {
-		iconName = "folder"
+		iconName = kindFolder
 	}
 	title := boldLabel(v.t.Spec.Path)
 	title.Truncation = fyne.TextTruncateEllipsis
@@ -120,10 +120,10 @@ func newCounterStrip(deniedCaption string) *counterStrip {
 		icon, caption string
 		c             fyne.ThemeColorName
 	}{
-		{"pulse", "Events", colorInfo},
-		{"check-circle", "Allowed", theme.ColorNameSuccess},
-		{"prohibit", deniedCaption, theme.ColorNameError},
-		{"cpu", "Processes", theme.ColorNamePrimary},
+		{iconPulse, labelEvents, colorInfo},
+		{"check-circle", labelAllowed, theme.ColorNameSuccess},
+		{iconProhibit, deniedCaption, theme.ColorNameError},
+		{iconCPU, labelProcesses, theme.ColorNamePrimary},
 	}
 	cs := &counterStrip{}
 	cards := make([]fyne.CanvasObject, len(specs))

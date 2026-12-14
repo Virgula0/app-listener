@@ -292,7 +292,7 @@ func isWatchDirectiveText(t string) bool {
 // them alone, or a catalog refresh would strip an app's library permissions (or the
 // write-protection that makes its libraries trustworthy).
 func isLibDirectiveText(t string) bool {
-	for _, d := range [...]string{"allow_lib", "lib_dir", "lib_binary"} {
+	for _, d := range [...]string{daemonconfig.DirectiveAllowLib, daemonconfig.DirectiveLibDir, daemonconfig.DirectiveLibBinary} {
 		if _, ok := daemonconfig.CutDirective(t, d); ok {
 			return true
 		}

@@ -264,12 +264,8 @@ func execStamp(objs *GuardObjects, pid uint32) (GuardExecStamp, error) {
 // (the daemon's own key) never admits a bus client. It logs the decision like a kernel event.
 func (g *Guard) AdmitsBusClient(c *BusClient, op ebpf.EventType, what string) bool {
 	ok, suspect := g.busDecision(c, op)
-	ev := &GuardEvent{
-		FileEvent: ebpf.FileEvent{PID: c.PID, UID: c.UID, Type: op, Comm: c.Comm, Path: what,
-			ExeDev: c.key.Dev, ExeIno: c.key.Ino},
-		Blocked: !ok,
-		Exe:     c.key,
-	}
+	ev := &GuardEvent{PID: c.PID, UID: c.UID, Type: op, Comm: c.Comm, Path: what,
+		ExeDev: c.key.Dev, ExeIno: c.key.Ino, Blocked: !ok, Exe: c.key}
 	if suspect {
 		ev.Suspect = suspectLabel(uint32(c.suspect) << guardReasonSuspectShift)
 	}
@@ -292,7 +288,7 @@ func (g *Guard) busDecision(c *BusClient, op ebpf.EventType) (ok, suspect bool) 
 		return false, true
 	}
 	var mask uint32
-	if g.objs().GuardExeEvents.Lookup(k, &mask) == nil && op < 32 && mask&(1<<uint(op)) == 0 { //nolint:gosec // op < 32
+	if g.objs().GuardExeEvents.Lookup(k, &mask) == nil && op < 32 && mask&(1<<uint(op)) == 0 {
 		return false, false
 	}
 	return true, false

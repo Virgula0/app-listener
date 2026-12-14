@@ -73,7 +73,7 @@ func handCursorsOn(win fyne.Window) {
 		if !f.IsValid() || !f.CanInterface() {
 			continue
 		}
-		if p, ok := f.Interface().(*widget.PopUp); ok {
+		if p, ok := reflect.TypeAssert[*widget.PopUp](f); ok {
 			handCursors(p.Content)
 		}
 	}

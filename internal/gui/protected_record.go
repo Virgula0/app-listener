@@ -44,7 +44,7 @@ func (p *protectedPage) startRecord() {
 	f.entry.OnSubmitted = func(string) { f.addTyped() }
 	f.refreshList()
 	add := newButton("Add", icon("plus"), f.addTyped)
-	folder := newButton("Folder…", icon("folder"), func() {
+	folder := newButton("Folder…", icon(kindFolder), func() {
 		p.s.pickPath(pickFolder, "Directory to record", "", f.add)
 	})
 	file := newButton("File…", icon("file"), func() {
@@ -89,7 +89,7 @@ func (f *recordForm) add(path string) {
 }
 
 func (f *recordForm) refreshList() {
-	fillRemovableList(f.list, &f.paths, "folder", "No paths yet: type one or browse for a folder or file.",
+	fillRemovableList(f.list, &f.paths, kindFolder, "No paths yet: type one or browse for a folder or file.",
 		f.refreshList)
 }
 
@@ -152,7 +152,7 @@ func newRecordView(p *protectedPage, link backendLink, paths []string, targets [
 	for _, o := range existingNotices(targets) {
 		head.Add(o)
 	}
-	v.table = newDataTable([]column{{"Last", 90}, {"Accesses", 90}, {"Events", 220}, {"Executable", 520}},
+	v.table = newDataTable([]column{{"Last", 90}, {"Accesses", 90}, {labelEvents, 220}, {labelExecutable, 520}},
 		func() int { return len(v.prog.Recent) }, v.cell, nil)
 	v.root = container.NewBorder(newPanel(head), v.count, nil, nil, v.table)
 	return v

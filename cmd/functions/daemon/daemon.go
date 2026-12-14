@@ -245,8 +245,6 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	if handled, modeErr := runOneShotMode(); handled {
 		return modeErr
 	}
-	startPprof(pprofAddr)
-
 	configPath, cfg, pin, err := prepareDaemonStart()
 	if err != nil {
 		return err
@@ -295,12 +293,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 
 	events := mergeDaemonEvents(d.Events(), sg.Events())
 
-	// Record this run's config-guard pin generation for `daemon lockdown` (pinstate.go).
-	// Best-effort.
-	if pinErr := writePinState(pin); pinErr != nil {
-		log.Warnf("daemon: could not record pin state (%v) — `daemon lockdown` will not be able to widen "+
-			"self-access for a file-vault resource left unlocked by a crash of this run", pinErr)
-	}
+	recordPinState(pin)
 
 	login := markReadyWithLogin(d, cfg)
 
@@ -321,6 +314,15 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 	// would guard as found: the stop keeps them guarded until that start's guards hold them.
 	d.HandOverOnStop()
 	return uiErr
+}
+
+// recordPinState records this run's config-guard pin generation for `daemon lockdown`
+// (pinstate.go). Best-effort.
+func recordPinState(pin pinCfg) {
+	if err := writePinState(pin); err != nil {
+		log.Warnf("daemon: could not record pin state (%v) — `daemon lockdown` will not be able to widen "+
+			"self-access for a file-vault resource left unlocked by a crash of this run", err)
+	}
 }
 
 // startCatalogRefresh starts the in-daemon catalog refresh (catalogrefresh.go) and the app
@@ -429,6 +431,7 @@ func awaitStartupOrSignal(termSig <-chan os.Signal, start func() (usecase.Daemon
 // prepareDaemonStart runs the pre-startup checks common to every run mode: logging, eBPF/BPF-LSM
 // availability, config load, bpffs preflight. Returns the config plus pin location/generation.
 func prepareDaemonStart() (configPath string, cfg *daemonconfig.Config, pin pinCfg, err error) {
+	startPprof(pprofAddr)
 	printers.PrintLogo()
 	configureDaemonLogging()
 
@@ -1054,6 +1057,20 @@ func resolveConfigPath() (string, error) {
 		", or keep " + sampleConfigPath + " in the working directory")
 }
 
+// ensureRecoverySidecar pre-creates a file vault's crash-recovery sidecar, staged before every
+// unlock/lock transform. It must exist before the resource's guard attaches: once live, creating a
+// dentry beside a single-file watch root is denied (guard_path_rename destination-parent check).
+// No-op for directories, and a daemon-made anchor is no vault.
+func ensureRecoverySidecar(r *daemonconfig.Resource) {
+	if r.Anchored() || r.NarrowOf != "" {
+		return
+	}
+	if err := fscrypt.EnsureRecoverySidecarPlaceholder(r.Path); err != nil {
+		log.Warnf("daemon: could not pre-create the recovery sidecar for %s (%v) — "+
+			"a lock/unlock interrupted by a crash may not be recoverable", r.Path, err)
+	}
+}
+
 // buildOneGuard builds and attaches one resource's guard. Inputs (self, deviceSet, pin) are
 // read-only and precomputed, and it touches nothing beyond r and its result, so buildGuards runs it
 // concurrently.
@@ -1088,16 +1105,7 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 		}
 	}
 
-	// File-vault resources stage a crash-recovery sidecar before every unlock/lock transform, which
-	// must exist before THIS guard attaches: once live, creating a dentry beside a single-file
-	// watch root is denied (fscrypt.EnsureRecoverySidecarPlaceholder, guard_path_rename
-	// destination-parent check). No-op for directories, and a daemon-made anchor is no vault.
-	if !r.Anchored() && r.NarrowOf == "" {
-		if err := fscrypt.EnsureRecoverySidecarPlaceholder(r.Path); err != nil {
-			log.Warnf("daemon: could not pre-create the recovery sidecar for %s (%v) — "+
-				"a lock/unlock interrupted by a crash may not be recoverable", r.Path, err)
-		}
-	}
+	ensureRecoverySidecar(r) // before THIS guard attaches
 
 	// lib_dir resource: every process must keep READING the tree (denying would break every binary
 	// loading the .so) while modifications stay whitelist-gated; the write monopoly is what makes

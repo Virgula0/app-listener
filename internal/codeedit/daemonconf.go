@@ -4,12 +4,14 @@ import (
 	"github.com/alecthomas/chroma/v2"
 )
 
+const daemonConfName = "daemon.conf"
+
 // daemonConfLexer tokenizes daemon.conf (internal/daemonconfig): `# comments`, `[watch …]` /
 // `[libraries "…"]` / `[inspectors]` / `[electron_apps]` / `[launch_rules]` / `[settings]` headers,
 // `key:` / `allow_lib`-style directives, binary paths and their event lists (READ,WRITE,…). Paths
 // are consumed whole first so an upper-case path component is not colored as an event.
 var daemonConfLexer = chroma.MustNewLexer(
-	&chroma.Config{Name: "daemon.conf", Filenames: []string{"daemon.conf"}},
+	&chroma.Config{Name: daemonConfName, Filenames: []string{daemonConfName}},
 	func() chroma.Rules {
 		return chroma.Rules{
 			"root": {

@@ -411,7 +411,7 @@ func swapFile(path string, want, next []byte) error {
 	if !bytes.Equal(cur, want) {
 		return fmt.Errorf("%s changed meanwhile — not overwriting it", path)
 	}
-	return os.WriteFile(path, next, 0o600)
+	return os.WriteFile(path, next, 0o600) //nolint:gosec // G703: the daemon's own config path
 }
 
 // logRefreshChange prints one refreshed section as a journal line.

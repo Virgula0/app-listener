@@ -84,7 +84,7 @@ func newProtectedPage(s *shell) *protectedPage { return &protectedPage{s: s} }
 
 func (p *protectedPage) view() fyne.CanvasObject {
 	p.modeT = newStatusTile("lock-simple", "Edit mode")
-	p.daemonT = newStatusTile("pulse", "Daemon")
+	p.daemonT = newStatusTile(iconPulse, "Daemon")
 	p.pwT = newStatusTile("fingerprint", "Password")
 	labels := make([]string, len(sessionTimeouts))
 	for i, t := range sessionTimeouts {

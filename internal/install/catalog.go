@@ -377,7 +377,7 @@ var Catalog = []CandidateDir{
 			"/usr/bin/agy": nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 		}},
-	{Name: "git credentials (libsecret)", Secret: "git-credential-libsecret",
+	{Name: "git credentials (libsecret)", Secret: "git-credential-libsecret", //nolint:gosec // G101: a program name
 		SecretMatches: []string{"xdg:schema=org.git.Password"},
 		Whitelist: map[string][]string{
 			"/usr/lib/git-core/git-credential-libsecret":                               nil,
@@ -853,13 +853,13 @@ var Catalog = []CandidateDir{
 	// alone).
 	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
 		Whitelist: map[string][]string{
-			"/usr/bin/steam":                                                                     nil,
-			"/usr/bin/steamwebhelper":                                                            nil,
-			"/usr/lib/steam/steam":                                                               nil,
-			"%HOME%/.local/share/Steam/*/steam":                                                  nil,
-			"%HOME%/.local/share/Steam/*/steamwebhelper":                                         nil,
-			"%HOME%/.local/share/Steam/*/gameoverlayui":                                          nil,
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver":                  nil,
+			"/usr/bin/steam":                                                    nil,
+			"/usr/bin/steamwebhelper":                                           nil,
+			"/usr/lib/steam/steam":                                              nil,
+			"%HOME%/.local/share/Steam/*/steam":                                 nil,
+			"%HOME%/.local/share/Steam/*/steamwebhelper":                        nil,
+			"%HOME%/.local/share/Steam/*/gameoverlayui":                         nil,
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver": nil,
 			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader":     nil,
 			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader": nil,
 			// Wine's WoW64 mode (PROTON_USE_WOW64=1, default in newer Proton) runs every process

@@ -108,10 +108,10 @@ type eventFeed struct {
 }
 
 var verdictFilters = map[string][]workbench.Verdict{
-	"All verdicts": nil,
-	"Denied":       {workbench.Denied},
-	"Allowed":      {workbench.Allowed},
-	"Observed":     {workbench.Observed},
+	labelAllVerdicts: nil,
+	labelDenied:      {workbench.Denied},
+	labelAllowed:     {workbench.Allowed},
+	"Observed":       {workbench.Observed},
 }
 
 func newEventFeed(s *shell, spec *feedSpec) *eventFeed {
@@ -121,12 +121,12 @@ func newEventFeed(s *shell, spec *feedSpec) *eventFeed {
 
 	f.search = newSearchEntry(spec.placeholder, func(s string) { f.filter.Text = s; f.refresh(true) })
 
-	verdict := newSelect([]string{"All verdicts", "Denied", "Allowed", "Observed"}, func(s string) {
+	verdict := newSelect([]string{labelAllVerdicts, labelDenied, labelAllowed, "Observed"}, func(s string) {
 		f.filter.Verdicts = verdictFilters[s]
 		f.refresh(true)
 	})
 	// Assigned, not SetSelected: the callback would fire before the feed is built.
-	verdict.Selected = "All verdicts"
+	verdict.Selected = labelAllVerdicts
 
 	var pause *handButton
 	pause = newButton("Pause", icon("pause"), func() {
@@ -247,7 +247,7 @@ func (p *processView) refresh() {
 
 // procColumns are the leading columns every process table shares (procCell).
 var procColumns = []column{
-	{"Process", 140}, {"Executable", 360}, {"Inode", 110}, {"Events", 80}, {"Denied", 80}, {"Last seen", 100},
+	{labelProcess, 140}, {labelExecutable, 360}, {"Inode", 110}, {labelEvents, 80}, {labelDenied, 80}, {"Last seen", 100},
 }
 
 // procCell renders procColumns; ok is false past them.

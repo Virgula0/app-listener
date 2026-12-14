@@ -109,15 +109,22 @@ func Execute() error {
 	return rootCmd.Execute()
 }
 
+const (
+	movedToForward     = "edit-protected forward"
+	movedToIdle        = "--idle-timeout"
+	flagEvents         = "events"
+	flagTimeoutSession = "timeout-session"
+)
+
 // movedFlags names the subcommand that replaced a flag, keyed by command path, for the unknown-flag
 // error.
 var movedFlags = map[string]map[string]string{
 	"app-listener edit-protected": {
-		"forward": "edit-protected forward", "edit-config": "edit-protected config",
+		"forward": movedToForward, "edit-config": "edit-protected config",
 		"record": "edit-protected config record PATH...", "put": "edit-protected put FILE --resource DIR",
-		"set-password": "edit-protected password", "whitelist": "edit-protected forward",
-		"blacklist": "edit-protected forward", "events": "edit-protected forward",
-		"timeout-session": "--idle-timeout",
+		"set-password": "edit-protected password", "whitelist": movedToForward,
+		"blacklist": movedToForward, flagEvents: movedToForward,
+		flagTimeoutSession: movedToIdle,
 	},
 	"app-listener install": {
 		"binary-only": "install binary", "refresh-catalog-only": "install catalog refresh",
@@ -125,11 +132,11 @@ var movedFlags = map[string]map[string]string{
 		"restore-backups": "install backups restore", "delete-post-backups": "install backups delete",
 	},
 	"app-listener monitor":                {"watch": "monitor PATH... (paths are arguments)"},
-	"app-listener guard":                  {"events": "no -e: the guard covers every operation"},
+	"app-listener guard":                  {flagEvents: "no -e: the guard covers every operation"},
 	"app-listener trust":                  {"list": "trust list"},
 	"app-listener edit-protected config":  {"content-file": "--from", "record": "edit-protected config record PATH..."},
-	"app-listener edit-protected put":     {"content-file": "--from", "timeout-session": "--idle-timeout"},
-	"app-listener edit-protected forward": {"timeout-session": "--idle-timeout"},
+	"app-listener edit-protected put":     {"content-file": "--from", flagTimeoutSession: movedToIdle},
+	"app-listener edit-protected forward": {flagTimeoutSession: movedToIdle},
 }
 
 // movedFlagError adds the replacement to an unknown-flag error for a flag that became a
@@ -144,7 +151,7 @@ func movedFlagError(cmd *cobra.Command, err error) error {
 		name = "watch"
 	case strings.HasPrefix(msg, "unknown shorthand flag: "):
 		if short, _, ok := strings.Cut(strings.TrimPrefix(msg, "unknown shorthand flag: '"), "'"); ok {
-			for long, abbr := range map[string]string{"whitelist": "w", "blacklist": "b", "events": "e"} {
+			for long, abbr := range map[string]string{"whitelist": "w", "blacklist": "b", flagEvents: "e"} {
 				if short == abbr {
 					name = long
 				}

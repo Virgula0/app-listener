@@ -21,6 +21,10 @@ const (
 	rcEnd      = "# <<< app-listener ssh-agent <<<"
 	bunRCBegin = "# >>> app-listener bun tmpdir >>>"
 	bunRCEnd   = "# <<< app-listener bun tmpdir <<<"
+
+	shellZsh  = "zsh"
+	shellBash = "bash"
+	shellFish = "fish"
 )
 
 // rcTarget is one user file that may carry our marked block. Begin/End delimit the block (a file may
@@ -58,10 +62,10 @@ func rcTargets(u User) []rcTarget {
 		u.UID))
 	sh := filepath.Base(u.Shell)
 	return []rcTarget{
-		{Path: filepath.Join(u.Home, ".zshrc"), Begin: rcBegin, End: rcEnd, Block: posix, Setting: authSock, Mode: 0o644, Create: sh == "zsh", Refresh: true},
-		{Path: filepath.Join(u.Home, ".bashrc"), Begin: rcBegin, End: rcEnd, Block: posix, Setting: authSock, Mode: 0o644, Create: sh == "bash", Refresh: true},
+		{Path: filepath.Join(u.Home, ".zshrc"), Begin: rcBegin, End: rcEnd, Block: posix, Setting: authSock, Mode: 0o644, Create: sh == shellZsh, Refresh: true},
+		{Path: filepath.Join(u.Home, ".bashrc"), Begin: rcBegin, End: rcEnd, Block: posix, Setting: authSock, Mode: 0o644, Create: sh == shellBash, Refresh: true},
 		{Path: filepath.Join(u.Home, ".config", "fish", "conf.d", "app-listener-ssh-agent.fish"),
-			Begin: rcBegin, End: rcEnd, Block: fish, Setting: authSock, Mode: 0o644, Create: sh == "fish", Dedicated: true,
+			Begin: rcBegin, End: rcEnd, Block: fish, Setting: authSock, Mode: 0o644, Create: sh == shellFish, Dedicated: true,
 			Refresh: true},
 	}
 }
@@ -85,10 +89,10 @@ func bunTargets(u User, launchers []string) []rcTarget {
 	fish := rcBlock(bunRCBegin, bunRCEnd, fishLines...)
 	sh := filepath.Base(u.Shell)
 	return []rcTarget{
-		{Path: filepath.Join(u.Home, ".zshrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == "zsh"},
-		{Path: filepath.Join(u.Home, ".bashrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == "bash"},
+		{Path: filepath.Join(u.Home, ".zshrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == shellZsh},
+		{Path: filepath.Join(u.Home, ".bashrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == shellBash},
 		{Path: filepath.Join(u.Home, ".config", "fish", "conf.d", "app-listener-bun.fish"),
-			Begin: bunRCBegin, End: bunRCEnd, Block: fish, Mode: 0o644, Create: sh == "fish", Dedicated: true},
+			Begin: bunRCBegin, End: bunRCEnd, Block: fish, Mode: 0o644, Create: sh == shellFish, Dedicated: true},
 	}
 }
 

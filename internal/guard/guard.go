@@ -508,7 +508,7 @@ func eventMask(types []ebpf.EventType) (uint32, error) {
 		if t < 0 || t >= 32 {
 			return 0, fmt.Errorf("event type %d out of range", t)
 		}
-		mask |= 1 << uint(t) //nolint:gosec // t is range-checked to [0, 32) above
+		mask |= 1 << uint(t)
 		switch t {
 		case ebpf.EventRead, ebpf.EventWrite, ebpf.EventMmap:
 			mask |= 1 << uint(ebpf.EventOpen)
@@ -735,13 +735,22 @@ func (g *Guard) PinDegraded() bool { return SharedPinDegraded() }
 // without task_prctl, a process repoints mm->exe_file at a whitelisted inode (prctl PR_SET_MM) and
 // borrows its identity, so the guard's inode-keyed policy is bypassable; without the socket ones,
 // anyone can talk to an agent socket bound inside a guarded tree or a guarded loopback port.
+// LSM hook names shared by the guard and trust attach tables.
+const (
+	hookFileOpen      = "file_open"
+	hookMmapFile      = "mmap_file"
+	hookBprmCommitted = "bprm_committed_creds"
+	hookInodeUnlink   = "inode_unlink"
+	hookInodeRename   = "inode_rename"
+)
+
 var requiredHooks = map[string]bool{
-	"file_open": true, "file_permission": true,
-	"inode_unlink": true, "inode_rename": true, "bprm_committed_creds": true,
+	hookFileOpen: true, "file_permission": true,
+	hookInodeUnlink: true, hookInodeRename: true, hookBprmCommitted: true,
 	"file_ioctl": true, "file_ioctl_compat": true,
 	"task_prctl": true, "unix_stream_connect": true, "unix_may_send": true,
 	"socket_sendmsg": true, "socket_recvmsg": true, "socket_connect": true, "socket_listen": true,
-	"socket_bind": true, "socket_accept": true, "sock_graft": true, "socket_getsockopt": true, "mmap_file": true,
+	"socket_bind": true, "socket_accept": true, "sock_graft": true, "socket_getsockopt": true, hookMmapFile: true,
 }
 
 // ExeActionsPinName/ExeEventsPinName are the pin suffixes of guard_exe_actions/guard_exe_events
@@ -812,10 +821,10 @@ type lsmHook struct {
 // guardLSMHooks lists the LSM programs to attach; ioctlCompat adds file_ioctl_compat (see guardSpec).
 func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 	hooks := []lsmHook{
-		{o.GuardFileOpen, "file_open"},
+		{o.GuardFileOpen, hookFileOpen},
 		{o.GuardFilePermission, "file_permission"},
 		{o.GuardFileTruncate, "file_truncate"},
-		{o.GuardMmapFile, "mmap_file"},
+		{o.GuardMmapFile, hookMmapFile},
 		{o.GuardPathUnlink, "path_unlink"},
 		{o.GuardPathRename, "path_rename"},
 		{o.GuardPathSymlink, "path_symlink"},
@@ -837,9 +846,9 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardBprmCheckSecurity, "bprm_check_security"},
 		{o.GuardTaskFree, "task_free"},
 		{o.GuardInodeFree, "inode_free_security"},
-		{o.GuardBprmCommitted, "bprm_committed_creds"},
-		{o.GuardInodeUnlink, "inode_unlink"},
-		{o.GuardInodeRename, "inode_rename"},
+		{o.GuardBprmCommitted, hookBprmCommitted},
+		{o.GuardInodeUnlink, hookInodeUnlink},
+		{o.GuardInodeRename, hookInodeRename},
 		{o.GuardFileIoctl, "file_ioctl"},
 		{o.GuardUnixStreamConnect, "unix_stream_connect"},
 		{o.GuardUnixMaySend, "unix_may_send"},
@@ -873,7 +882,7 @@ func modeString(mode Mode) string {
 func guardModeKey(m Mode) (uint64, error) {
 	switch m {
 	case ModeBlacklist, ModeWhitelist, ModeReadOnly:
-		return uint64(m), nil //nolint:gosec // m is validated to one of three small enum values above
+		return uint64(m), nil
 	default:
 		return 0, fmt.Errorf("invalid guard mode %d", m)
 	}
@@ -2112,13 +2121,11 @@ func walkInodes(dir string, recursive bool, depthLimit, currentDepth int, add fu
 func walkEntries(dir string, entries []os.DirEntry, recursive bool, depthLimit, currentDepth int, add func(string) error) error {
 	total := 0
 	missing := 0
+	descend := recursive && (depthLimit <= 0 || currentDepth+1 < depthLimit)
 	for _, entry := range entries {
 		fullPath := filepath.Join(dir, entry.Name())
 		if entry.IsDir() {
-			if !recursive {
-				continue
-			}
-			if depthLimit > 0 && currentDepth+1 >= depthLimit {
+			if !descend {
 				continue
 			}
 			if err := walkInodes(fullPath, recursive, depthLimit, currentDepth+1, add); err != nil {
@@ -2332,7 +2339,7 @@ func (e *engine) reportDegradation(done <-chan struct{}, seen *[len(degradeLabel
 	}
 	for slot, label := range degradeLabels {
 		var count uint64
-		if err := e.objs.GuardDegrade.Lookup(uint32(slot), &count); err != nil { //nolint:gosec // slot < len(degradeLabels)
+		if err := e.objs.GuardDegrade.Lookup(uint32(slot), &count); err != nil {
 			continue
 		}
 		if count > seen[slot] {

@@ -182,6 +182,17 @@ func revertSSHAgents() error {
 	return nil
 }
 
+// revertFacultatives reverts every optional setup the installer added.
+func revertFacultatives() error {
+	if err := revertSSHAgents(); err != nil {
+		return err
+	}
+	if err := revertBunLaunchers(); err != nil {
+		return err
+	}
+	return revertClaudePolicy()
+}
+
 // revertBunLaunchers strips the installer's Bun launcher wrappers from every user's shell startup
 // files. The private cache dir (~/.cache/app-listener/bun) is left in place: it holds only
 // regenerable extractions and is no longer reserved once the daemon is gone.

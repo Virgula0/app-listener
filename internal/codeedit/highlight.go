@@ -60,7 +60,7 @@ func (h *Highlighter) Language() string {
 }
 
 func lexerFor(name, content string) chroma.Lexer {
-	if filepath.Base(name) == "daemon.conf" {
+	if filepath.Base(name) == daemonConfName {
 		return daemonConfLexer
 	}
 	if l := lexers.Match(filepath.Base(name)); l != nil && l != lexers.Fallback {

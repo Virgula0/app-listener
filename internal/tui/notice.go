@@ -52,7 +52,7 @@ func (m *noticeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "enter", "esc", "q", "ctrl+c", " ":
+		case keyEnter, keyEsc, "q", "ctrl+c", " ":
 			return m, tea.Quit
 		}
 	}

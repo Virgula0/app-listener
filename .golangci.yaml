@@ -131,6 +131,11 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # The catalog is a data table: each line reads as the path and events it guards.
+      - path: internal/install/catalog\.go
+        linters:
+          - goconst
     paths:
       - third_party$
       - builtin$

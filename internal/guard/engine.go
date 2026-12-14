@@ -416,7 +416,7 @@ func FreeResourceSlots() int {
 	defer sharedEngine.mu.Unlock()
 	free := 0
 	for id := 1; id < GuardMaxRes; id++ {
-		if sharedEngine.slots[id] == nil && sharedEngine.setAt[uint32(id)] == "" { //nolint:gosec // id < GuardMaxRes
+		if sharedEngine.slots[id] == nil && sharedEngine.setAt[uint32(id)] == "" {
 			free++
 		}
 	}
@@ -427,9 +427,9 @@ func FreeResourceSlots() int {
 // taint-set slot.
 func (e *engine) allocSlotLocked(g *Guard) (uint32, error) {
 	for id := 1; id < GuardMaxRes; id++ {
-		if e.slots[id] == nil && e.setAt[uint32(id)] == "" { //nolint:gosec // id < GuardMaxRes
+		if e.slots[id] == nil && e.setAt[uint32(id)] == "" {
 			e.slots[id] = g
-			return uint32(id), nil //nolint:gosec // id < GuardMaxRes
+			return uint32(id), nil
 		}
 	}
 	return 0, fmt.Errorf("no free guard resource slot (max %d)", GuardMaxRes-1)
@@ -568,8 +568,8 @@ func (e *engine) rootsLocked() map[uint32]GuardInodeKey {
 			continue
 		}
 		var cfg GuardResConfig
-		if e.objs.GuardResConfig.Lookup(uint32(id), &cfg) == nil { //nolint:gosec // id < GuardMaxRes
-			roots[uint32(id)] = GuardInodeKey{Dev: cfg.RootDev, Ino: cfg.RootIno} //nolint:gosec // id < GuardMaxRes
+		if e.objs.GuardResConfig.Lookup(uint32(id), &cfg) == nil {
+			roots[uint32(id)] = GuardInodeKey{Dev: cfg.RootDev, Ino: cfg.RootIno}
 		}
 	}
 	return roots

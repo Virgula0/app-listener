@@ -22,6 +22,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/wizard"
 )
 
+const cancelLabel = "Cancel"
+
 // runRecord is `edit-protected config record <path>...`: record which binaries use the paths, review
 // them, optionally encrypt the paths, then add (or extend) their sections in the running daemon's
 // daemon.conf.
@@ -95,7 +97,7 @@ func confirmExtend(targets []recorder.Target) (bool, error) {
 	return wizard.Confirm(wizard.Question{
 		Title:       "Extend paths daemon.conf already guards?",
 		Description: logging.SanitizeText(strings.TrimSpace(desc.String())),
-		Affirmative: "Record and extend", Negative: "Cancel", Default: true,
+		Affirmative: "Record and extend", Negative: cancelLabel, Default: true,
 	})
 }
 
@@ -258,7 +260,7 @@ func reviewRecording(flow *recordFlow, rec *recorder.Recording) (recorder.Select
 			Title: "No binary selected: guard the new paths with an empty whitelist?",
 			Description: "Every access to them would be denied until you edit the section " +
 				"(edit-protected config).",
-			Affirmative: "Guard, deny all", Negative: "Cancel",
+			Affirmative: "Guard, deny all", Negative: cancelLabel,
 		})
 		if cerr != nil || !empty {
 			return sel, false, cerr
@@ -402,7 +404,7 @@ func confirmAndApply(flow *recordFlow, sel *recorder.Selection) error {
 		Title: "Apply and reload the daemon?",
 		Description: "If anything fails, the encrypted paths are restored from their backups and daemon.conf " +
 			"keeps its current content.",
-		Affirmative: "Apply", Negative: "Cancel",
+		Affirmative: "Apply", Negative: cancelLabel,
 	})
 	if err != nil || !ok {
 		log.Info("nothing applied — daemon.conf is unchanged")

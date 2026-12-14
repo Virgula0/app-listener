@@ -62,7 +62,7 @@ func parsePasswd(data []byte) ([]User, error) {
 		if (uid < minLoginUID && uid != 0) || home == "" || home == "/" || !strings.HasPrefix(home, "/") {
 			continue
 		}
-		if _, err := os.Stat(home); err != nil {
+		if _, err := os.Stat(home); err != nil { //nolint:gosec // G703: a home from /etc/passwd
 			continue
 		}
 		users = append(users, User{Name: fields[0], UID: uint32(uid), GID: uint32(gid), Home: home, Shell: shell(fields)})

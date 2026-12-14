@@ -414,7 +414,7 @@ func refreshCatalogConfig(vault *fscrypt.Vault, autoConfirm, live bool) (changed
 		log.Info(inst.UnifiedDiff(string(oldText), string(newBytes)))
 	}
 
-	if err := os.WriteFile(systemd.SystemConfigPath, newBytes, 0o600); err != nil {
+	if err := os.WriteFile(systemd.SystemConfigPath, newBytes, 0o600); err != nil { //nolint:gosec // G703: a constant path
 		return false, fmt.Errorf("writing updated configuration: %w", err)
 	}
 	log.Infof("daemon.conf updated (%d section(s) changed)", len(changes))

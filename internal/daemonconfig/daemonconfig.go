@@ -362,7 +362,7 @@ func applyConfigLine(cfg *Config, group **watchGroup, line string, lineNo int) e
 	if g.root == "" {
 		if p, ok := parsePathDirective(line); ok {
 			g.root = p
-			if _, statErr := os.Lstat(p); statErr != nil {
+			if _, statErr := os.Lstat(p); statErr != nil { //nolint:gosec // G703: root's config names it
 				g.skipped = true
 			}
 			return nil
@@ -491,7 +491,7 @@ func openBlock(cfg *Config, line string, lineNo int) *watchGroup {
 func newWatchGroup(dirPath string, lineNo int) *watchGroup {
 	g := &watchGroup{root: dirPath, needEncryption: true, lineNo: lineNo}
 	if dirPath != "" {
-		if _, statErr := os.Lstat(dirPath); statErr != nil {
+		if _, statErr := os.Lstat(dirPath); statErr != nil { //nolint:gosec // G703: root's config names it
 			g.skipped, g.statErr = true, statErr
 		}
 	}
@@ -1064,8 +1064,15 @@ func CutDirective(line, name string) (string, bool) {
 	return strings.TrimSpace(strings.TrimPrefix(rest, ":")), true
 }
 
+// Library directive keywords.
+const (
+	DirectiveAllowLib  = "allow_lib"
+	DirectiveLibDir    = "lib_dir"
+	DirectiveLibBinary = "lib_binary"
+)
+
 func parseAllowLib(line string) (string, bool) {
-	v, ok := CutDirective(line, "allow_lib")
+	v, ok := CutDirective(line, DirectiveAllowLib)
 	return UnquotePath(v), ok
 }
 
@@ -1075,7 +1082,7 @@ func applyAllowLib(group *watchGroup, libPath string, lineNo int) error {
 	if libPath == "" {
 		return fmt.Errorf("daemon config line %d: empty allow_lib path", lineNo)
 	}
-	if _, statErr := os.Stat(libPath); statErr != nil {
+	if _, statErr := os.Stat(libPath); statErr != nil { //nolint:gosec // G703: root's config names it
 		log.Warnf("daemon config line %d: allow_lib not readable yet, deferring: %s", lineNo, libPath)
 		group.pendingLibs = append(group.pendingLibs, libPath)
 		return nil //nolint:nilerr // deferred, not dropped — same fail-closed handling as a binary
@@ -1091,7 +1098,7 @@ func applyAllowLib(group *watchGroup, libPath string, lineNo int) error {
 }
 
 func parseLibDir(line string) (string, bool) {
-	v, ok := CutDirective(line, "lib_dir")
+	v, ok := CutDirective(line, DirectiveLibDir)
 	return UnquotePath(v), ok
 }
 
@@ -1114,7 +1121,7 @@ func applyLibDir(group *watchGroup, dirPath string, lineNo int) error {
 
 // parseLibBinary returns a lib_binary line's raw value (path plus rest).
 func parseLibBinary(line string) (string, bool) {
-	return CutDirective(line, "lib_binary")
+	return CutDirective(line, DirectiveLibBinary)
 }
 
 // ParseLibrariesSection recognizes a trimmed `[libraries]`, `[libraries <name>]` or

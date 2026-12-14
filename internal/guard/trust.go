@@ -421,8 +421,8 @@ func (t *TrustGuard) hooks() []trustHook {
 		// code into a whitelisted process. It is REQUIRED: without it the trust guard denies nothing
 		// meaningful, so if it can't attach (e.g. the per-attach-point trampoline cap
 		// BPF_MAX_TRAMP_LINKS is exhausted) the guard must fail rather than report success.
-		{t.objs.TrustMmap, "mmap_file", true},
-		{t.objs.TrustFileOpen, "file_open", false},
+		{t.objs.TrustMmap, hookMmapFile, true},
+		{t.objs.TrustFileOpen, hookFileOpen, false},
 		{t.objs.TrustPathUnlink, "path_unlink", false},
 		{t.objs.TrustPathRename, "path_rename", false},
 		{t.objs.TrustPathTruncate, "path_truncate", false},
@@ -433,12 +433,12 @@ func (t *TrustGuard) hooks() []trustHook {
 		// The code-suspect lifecycle (trust_code_suspect). bprm_committed_creds and task_free clear
 		// marks; without them marks go stale. Required together with the fork tracepoint
 		// (attachSuspectFork), or a suspect process's children would escape the mark.
-		{t.objs.TrustBprmCommitted, "bprm_committed_creds", true},
+		{t.objs.TrustBprmCommitted, hookBprmCommitted, true},
 		{t.objs.TrustTaskFree, "task_free", true},
 		// Superseded keys for trusted libraries (exe_supersede.h): without them a freed library's
 		// number, reused by any file, would stay TRUSTED_LIB.
-		{t.objs.TrustInodeUnlink, "inode_unlink", true},
-		{t.objs.TrustInodeRename, "inode_rename", true},
+		{t.objs.TrustInodeUnlink, hookInodeUnlink, true},
+		{t.objs.TrustInodeRename, hookInodeRename, true},
 		{t.objs.TrustInodeFree, "inode_free_security", true},
 	}
 }

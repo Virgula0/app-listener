@@ -146,12 +146,12 @@ func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path
 		var patterns []string
 		stat := os.Stat // a symlinked writer resolves like ExpandLibDirWriters
 		switch keyword {
-		case "lib_dir":
+		case daemonconfig.DirectiveLibDir:
 			for _, rel := range entry.LibDirRelPaths {
 				patterns = append(patterns, filepath.Join(u.Home, expandPlaceholders(rel, u.Name, u.Home)))
 			}
 			stat = os.Lstat
-		case "lib_binary":
+		case daemonconfig.DirectiveLibBinary:
 			for _, bin := range entry.LibDirWriters {
 				patterns = append(patterns, expandPlaceholders(bin, u.Name, u.Home))
 			}
@@ -162,7 +162,7 @@ func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path
 		}) {
 			return false
 		}
-		if keyword == "lib_binary" && ebpf.IsScript(path) {
+		if keyword == daemonconfig.DirectiveLibBinary && ebpf.IsScript(path) {
 			return true
 		}
 		if !vanished {

@@ -94,7 +94,7 @@ func (f *Finder) Update(ta *textarea.Model, msg tea.KeyMsg) bool {
 		default:
 			f.setFocus(min(f.focus+1, f.fields()+int(buttonCount)-1))
 		}
-	case "enter":
+	case keyEnter:
 		f.activate(ta)
 	default:
 		f.typeKey(ta, msg)

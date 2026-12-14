@@ -288,7 +288,9 @@ func runServe(localProgram, browserProgram *tea.Program, server *http.Server, li
 	<-relayDone // waits for an in-flight daemon reload before teardown
 
 	browserProgram.Quit()
-	<-browserDone
+	if err := <-browserDone; err != nil { // quit above: not the command's result
+		log.Debugf("browser TUI: %v", err)
+	}
 	hub.close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

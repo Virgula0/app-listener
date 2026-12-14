@@ -11,6 +11,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// os.PathError ops.
+const (
+	opOpen  = "open"
+	opFstat = "fstat"
+)
+
 var (
 	homesMu   sync.RWMutex
 	userHomes []string
@@ -55,7 +61,7 @@ func OpenConfined(path string) (*os.File, error) {
 	}
 	dir, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: "/", Err: err}
+		return nil, &os.PathError{Op: opOpen, Path: "/", Err: err}
 	}
 	clean := filepath.Clean(path)
 	if clean == "/" {
@@ -83,7 +89,7 @@ func OpenConfined(path string) (*os.File, error) {
 				return nil, fmt.Errorf("%s: %s is a symlink leaving its parent directory, which malware "+
 					"could re-point", path, sub)
 			}
-			return nil, &os.PathError{Op: "open", Path: sub, Err: oerr}
+			return nil, &os.PathError{Op: opOpen, Path: sub, Err: oerr}
 		}
 		dir = next
 	}
@@ -116,7 +122,7 @@ func StatConfined(path string) (dev, ino uint64, err error) {
 	defer f.Close()
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
-		return 0, 0, &os.PathError{Op: "fstat", Path: path, Err: err}
+		return 0, 0, &os.PathError{Op: opFstat, Path: path, Err: err}
 	}
 	return KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)), st.Ino, nil
 }
