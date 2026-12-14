@@ -95,7 +95,7 @@ func TestCatalogTrustGlobsAreReservable(t *testing.T) {
 	if len(affixes) > 8 {
 		t.Errorf("%d prefix/suffix shapes; guard_trust.bpf.c probes at most 8", len(affixes))
 	}
-	if !names["wineserver"] || !names["Discord"] || !names["*.node"] {
+	if !names["steamwebhelper"] || !names["Discord"] || !names["*.node"] {
 		t.Errorf("expected the Steam and Discord globs to be reserved, got %v", names)
 	}
 }

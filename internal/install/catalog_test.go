@@ -824,11 +824,10 @@ func TestSteamLibDirsExcludeScoutRuntime(t *testing.T) {
 	}
 }
 
-// TestSteamLibDirsCoverProtonCodeOnly: Valve Proton's code (files/lib) is a
-// lib_dir — its whitelisted wine64-preloader loads Wine from there — but the
-// Proton root is not, because the proton script (python3) rewrites dist.lock
-// there on every launch. linux32 is covered for the overlay's steamclient.so.
-func TestSteamLibDirsCoverProtonCodeOnly(t *testing.T) {
+// TestSteamLibDirsLeaveProtonOut: no Proton build is a lib_dir (no whitelisted binary loads Wine,
+// and GE-Proton's script writes inside its own folder). linux32 is covered for the overlay's
+// steamclient.so.
+func TestSteamLibDirsLeaveProtonOut(t *testing.T) {
 	var steam *CandidateDir
 	for i := range Catalog {
 		if Catalog[i].Name == "Steam" {
@@ -838,7 +837,9 @@ func TestSteamLibDirsCoverProtonCodeOnly(t *testing.T) {
 	home := t.TempDir()
 	steamDir := filepath.Join(home, ".local/share/Steam")
 	proton := filepath.Join(steamDir, "steamapps/common/Proton 11.0")
-	for _, d := range []string{filepath.Join(proton, "files/lib"), filepath.Join(proton, "files/share"), filepath.Join(steamDir, "linux32")} {
+	ge := filepath.Join(steamDir, "compatibilitytools.d/GE-Proton10-1")
+	for _, d := range []string{filepath.Join(proton, "files/lib"), filepath.Join(ge, "files/lib"),
+		filepath.Join(steamDir, "linux32")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -847,11 +848,10 @@ func TestSteamLibDirsCoverProtonCodeOnly(t *testing.T) {
 	for _, d := range steam.ExpandLibDirs("alice", home) {
 		got[d] = true
 	}
-	if !got[filepath.Join(proton, "files/lib")] {
-		t.Errorf("Proton's files/lib must be a lib_dir")
-	}
-	if got[proton] || got[filepath.Join(proton, "files")] {
-		t.Errorf("the Proton root must not be guarded: the proton script writes dist.lock there on every launch")
+	for _, d := range []string{filepath.Join(proton, "files/lib"), proton, filepath.Dir(ge), ge} {
+		if got[d] {
+			t.Errorf("%s must not be a lib_dir", d)
+		}
 	}
 	if !got[filepath.Join(steamDir, "linux32")] {
 		t.Errorf("linux32 must be a lib_dir (the overlay loads linux32/steamclient.so)")
@@ -1102,6 +1102,25 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		for p := range Catalog[i].Whitelist {
 			if slices.Contains(out, filepath.Base(p)) {
 				t.Errorf("%s whitelists %s", Catalog[i].Name, p)
+			}
+		}
+	}
+}
+
+// Every Windows program Proton runs has Wine's preloader as its exe, so trusting a Wine binary trusts
+// `wine cmd /c type` (read) and `echo >` into a lib_dir a whitelisted binary runs code from (write).
+func TestCatalogTrustsNoWineBinary(t *testing.T) {
+	wine := []string{"wine", "wine64", "wine-preloader", "wine64-preloader", "wineserver"}
+	for i := range Catalog {
+		c := &Catalog[i]
+		for p := range c.Whitelist {
+			if slices.Contains(wine, filepath.Base(p)) {
+				t.Errorf("%s whitelists %s", c.Name, p)
+			}
+		}
+		for _, p := range c.LibDirWriters {
+			if slices.Contains(wine, filepath.Base(p)) {
+				t.Errorf("%s lets %s write its lib_dirs", c.Name, p)
 			}
 		}
 	}
