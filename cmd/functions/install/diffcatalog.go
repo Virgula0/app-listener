@@ -124,6 +124,9 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if _, err := deployFiles(securedText, sshUsers, bunUsers, ""); err != nil {
 		return err
 	}
+	if err := offerClaudePolicy(mergedCfg); err != nil {
+		return err
+	}
 	if err := cleanOrphanedFscrypt(mergedCfg); err != nil {
 		return err
 	}

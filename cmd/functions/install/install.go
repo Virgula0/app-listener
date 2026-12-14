@@ -198,6 +198,9 @@ func runWizard() error {
 	if err := deploy(cfgText, sshUsers, bunUsers, editPassword); err != nil {
 		return err
 	}
+	if err := offerClaudePolicy(cfg); err != nil {
+		return err
+	}
 
 	wizard.Stage("Cleaning up")
 	if err := cleanOrphanedFscrypt(cfg); err != nil {

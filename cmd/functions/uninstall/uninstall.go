@@ -130,6 +130,9 @@ func uninstallAll(req Request) error {
 	if err := revertBunLaunchers(); err != nil {
 		return err
 	}
+	if err := revertClaudePolicy(); err != nil {
+		return err
+	}
 
 	wizard.Stage("Removing the installed files")
 	if err := revertSystemFiles(req.KeepGUI); err != nil {

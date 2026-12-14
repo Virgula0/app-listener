@@ -14,10 +14,11 @@ import (
 
 var facultativesCmd = &cobra.Command{
 	Use:   "facultatives",
-	Short: "Remove the optional per-user setup you pick (ssh-agent, Bun redirect)",
-	Long: `List the optional per-user setup the installer added (the ssh-agent unit and its
-SSH_AUTH_SOCK block, the Bun launcher wrappers) and remove only the ones you
-pick. Nothing else changes and the daemon may keep running.`,
+	Short: "Remove the optional setup you pick (ssh-agent, Bun redirect, Claude Code policy)",
+	Long: `List the optional setup the installer added (the ssh-agent unit and its
+SSH_AUTH_SOCK block, the Bun launcher wrappers, Claude Code's managed settings)
+and remove only the ones you pick. Nothing else changes and the daemon may keep
+running.`,
 	Args: cobra.NoArgs,
 	RunE: func(*cobra.Command, []string) error { return run(Request{Facultatives: true}) },
 }
@@ -26,8 +27,9 @@ func init() { UninstallCmd.AddCommand(facultativesCmd) }
 
 // installedFacultative is one facultative `install facultatives` (or the wizard) set up for user.
 type installedFacultative struct {
-	user inst.User
-	bun  bool
+	user   inst.User
+	bun    bool
+	claude bool
 	// unit: the ssh-agent unit matches the bundled sample, so it is ours to remove.
 	unit bool
 	// sshGuarded: daemon.conf covers ~/.ssh, whose AddKeysToAgent block is then left in place.
@@ -35,6 +37,9 @@ type installedFacultative struct {
 }
 
 func (f *installedFacultative) label() string {
+	if f.claude {
+		return "Claude Code managed settings " + inst.ClaudePolicyPath(inst.ClaudeManagedDir)
+	}
 	if f.bun {
 		return fmt.Sprintf("Bun launcher wrappers for %s (%s is kept)", f.user.Name, inst.BunTmpDir(f.user.Home))
 	}
@@ -71,6 +76,9 @@ func removeFacultatives() error {
 			items = append(items, installedFacultative{user: u, bun: true})
 		}
 	}
+	if inst.ClaudePolicyInstalled(inst.ClaudeManagedDir) {
+		items = append(items, installedFacultative{claude: true})
+	}
 	if len(items) == 0 {
 		log.Info("no installed facultative found")
 		return nil
@@ -94,6 +102,9 @@ func removeFacultatives() error {
 }
 
 func removeFacultative(f *installedFacultative) error {
+	if f.claude {
+		return revertClaudePolicy()
+	}
 	if f.bun {
 		return removeBunLauncherEnv(f.user)
 	}

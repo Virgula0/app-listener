@@ -54,9 +54,9 @@ app-listener
 │   ├── catalog diff                    guard new catalog directories
 │   ├── backups restore                 undo the encryption
 │   ├── backups delete
-│   └── facultatives                    install optional per-user setup
+│   └── facultatives                    install optional setup
 ├── uninstall
-│   └── facultatives                    remove optional per-user setup
+│   └── facultatives                    remove optional setup
 └── update [--channel C]
 ```
 

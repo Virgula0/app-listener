@@ -83,3 +83,52 @@ func TestInstallSSHAgentFacultative(t *testing.T) {
 		}
 	}
 }
+
+// Claude Code found in a home offers the system-wide policy once, never over another managed
+// policy's pin.
+func TestListFacultativesOffersClaudePolicy(t *testing.T) {
+	u := facultativeUser(t)
+	claudeManagedDir = t.TempDir()
+	t.Cleanup(func() { claudeManagedDir = inst.ClaudeManagedDir })
+	claude := func() []facultative {
+		t.Helper()
+		items, err := listFacultatives(&daemonconfig.Config{}, []inst.User{u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []facultative
+		for _, f := range items {
+			if f.kind == facultativeClaudePolicy {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	if got := claude(); len(got) != 0 {
+		t.Fatalf("no Claude Code, no policy: %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(u.Home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := claude()
+	if len(got) != 1 || got[0].installed || !strings.Contains(got[0].label(), inst.ClaudePolicyPath(claudeManagedDir)) {
+		t.Fatalf("got %+v, want one uninstalled policy naming its drop-in", got)
+	}
+	p := inst.ClaudePolicyPath(claudeManagedDir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, inst.ClaudePolicy(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := claude(); len(got) != 1 || !got[0].installed {
+		t.Fatalf("got %+v, want it marked installed", got)
+	}
+	corp := filepath.Join(claudeManagedDir, "managed-settings.json")
+	if err := os.WriteFile(corp, []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://llm.corp"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := claude(); len(got) != 0 {
+		t.Fatalf("an organization's pin must not be overridden: %+v", got)
+	}
+}

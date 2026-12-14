@@ -178,6 +178,9 @@ no launch rule can see:
 
 - `opencode` runs the plugins of the project it starts in (`.opencode/plugins`), in its own process,
   and takes provider base URLs from the project's `opencode.json`;
+- `claude` takes `ANTHROPIC_BASE_URL` and the TLS variables from the project's
+  `.claude/settings.json`, unless the [Claude Code managed settings](installation.md#claude-code-managed-settings)
+  facultative pins them;
 - `codex -c openai_base_url=...` (any `-c` key) is logged, not refused;
 - a JetBrains IDE asks before trusting a project, and pi before loading a project's extensions:
   keep those prompts.

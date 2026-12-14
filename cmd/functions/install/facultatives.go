@@ -21,10 +21,11 @@ type facultativeKind int
 const (
 	facultativeSSHAgent facultativeKind = iota
 	facultativeBunTmpdir
+	facultativeClaudePolicy
 )
 
-// facultative is one optional per-user setup the wizard asks about. `install facultatives` offers
-// it whether or not daemon.conf guards the directory it serves.
+// facultative is one optional setup the wizard asks about, per user but for the system-wide Claude
+// Code policy. `install facultatives` offers it whether or not daemon.conf guards what it serves.
 type facultative struct {
 	kind facultativeKind
 	user inst.User
@@ -35,6 +36,7 @@ type facultative struct {
 	sshGuarded bool
 	// socketGuarded: daemon.conf guards the user's ssh-agent socket directory.
 	socketGuarded bool
+	claudeLabel   string
 	installed     bool
 }
 
@@ -52,6 +54,8 @@ func (f *facultative) label() string {
 	case facultativeBunTmpdir:
 		s = fmt.Sprintf("Bun $TMPDIR redirect for %s: %s -> %s",
 			f.user.Name, strings.Join(f.launchers, ", "), inst.BunTmpDir(f.user.Home))
+	case facultativeClaudePolicy:
+		s = f.claudeLabel
 	}
 	if f.installed {
 		s += "  [installed]"
@@ -61,11 +65,12 @@ func (f *facultative) label() string {
 
 var facultativesCmd = &cobra.Command{
 	Use:   "facultatives",
-	Short: "Install the optional per-user setup you pick (ssh-agent, Bun redirect)",
-	Long: `List the optional per-user setup the wizard offers (the ssh-agent unit, the Bun
-$TMPDIR redirect) for every user, whether or not daemon.conf guards what it
-serves, and install only the ones you pick. Nothing else changes and the daemon
-keeps running: a new Bun redirect is applied with a reload.`,
+	Short: "Install the optional setup you pick (ssh-agent, Bun redirect, Claude Code policy)",
+	Long: `List the optional setup the wizard offers (the ssh-agent unit and the Bun
+$TMPDIR redirect for every user, Claude Code's managed settings for the whole
+system), whether or not daemon.conf guards what it serves, and install only
+the ones you pick. Nothing else changes and the daemon keeps running: a new Bun
+redirect is applied with a reload.`,
 	Args: cobra.NoArgs,
 	RunE: func(*cobra.Command, []string) error { return asRoot(runFacultatives) },
 }
@@ -93,7 +98,7 @@ func runFacultatives() error {
 		choices[i] = wizard.Choice{Label: items[i].label()}
 	}
 	idx, err := wizard.MultiSelect("Facultatives: select the ones to install",
-		"Optional per-user setup, offered whether or not daemon.conf guards the directory it serves. "+
+		"Optional setup, offered whether or not daemon.conf guards the directory it serves. "+
 			"Only the selected ones are installed; the daemon keeps running.", choices, 12)
 	if err != nil {
 		return err
@@ -109,8 +114,9 @@ func runFacultatives() error {
 	return installFacultatives(cfg, picked)
 }
 
-// listFacultatives returns the ssh-agent setup for every non-root user and the Bun redirect for
-// every user with a Bun catalog app configured or present.
+// listFacultatives returns the ssh-agent setup for every non-root user, the Bun redirect for every
+// user with a Bun catalog app configured or present, and the Claude Code policy when Claude Code is
+// configured or present and no other managed policy pins what it pins.
 func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultative, error) {
 	sample, err := inst.SampleContent("ssh-agent.service")
 	if err != nil {
@@ -131,6 +137,19 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 			_, dirErr := os.Stat(inst.BunTmpDir(u.Home))
 			out = append(out, facultative{kind: facultativeBunTmpdir, user: u, launchers: launchers,
 				installed: dirErr == nil && inst.HasBunLauncherEnv(u)})
+		}
+	}
+	if claudePresent(cfg, users) {
+		conflicts, cerr := inst.ClaudePolicyConflicts(claudeManagedDir)
+		switch {
+		case cerr != nil:
+			log.Warnf("Claude Code policy not offered: reading its managed settings: %v", cerr)
+		case len(conflicts) > 0:
+			log.Infof("Claude Code policy not offered: %s already pins its endpoint or TLS variables",
+				strings.Join(conflicts, ", "))
+		default:
+			out = append(out, facultative{kind: facultativeClaudePolicy, claudeLabel: claudePolicyLabel(cfg),
+				installed: inst.ClaudePolicyInstalled(claudeManagedDir)})
 		}
 	}
 	return out, nil
@@ -162,6 +181,10 @@ func installFacultatives(cfg *daemonconfig.Config, picked []facultative) error {
 		case facultativeBunTmpdir:
 			bun = append(bun, bunUser{User: f.user, Launchers: f.launchers})
 			reload = reload || len(bunLaunchersFor(cfg, f.user)) > 0
+		case facultativeClaudePolicy:
+			if err := installClaudePolicy(cfg); err != nil {
+				return err
+			}
 		}
 	}
 	if err := setupBunTmpdir(bun); err != nil {

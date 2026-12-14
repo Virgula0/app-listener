@@ -198,6 +198,22 @@ func revertBunLaunchers() error {
 	return nil
 }
 
+// revertClaudePolicy removes the Claude Code managed-settings drop-in the installer wrote; one
+// edited since stays.
+func revertClaudePolicy() error {
+	p := inst.ClaudePolicyPath(inst.ClaudeManagedDir)
+	removed, kept, err := inst.RemoveClaudePolicy(inst.ClaudeManagedDir)
+	switch {
+	case err != nil:
+		return fmt.Errorf("removing %s: %w", p, err)
+	case removed:
+		log.Infof("removed Claude Code managed settings %s", p)
+	case kept:
+		log.Warnf("%s was edited since the installer wrote it: left in place", p)
+	}
+	return nil
+}
+
 func removeBunLauncherEnv(u inst.User) error {
 	files, err := inst.RemoveBunLauncherEnv(u)
 	for _, f := range files {

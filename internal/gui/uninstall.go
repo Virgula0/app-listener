@@ -62,8 +62,9 @@ func (p *installPage) facultativesCard() fyne.CanvasObject {
 	head := container.NewBorder(nil, nil, newIconTile("broom", theme.ColorNameWarning, 40), nil,
 		container.NewVBox(boldLabel("Remove facultatives"), flag))
 	return newPanel(container.NewBorder(container.NewVBox(head,
-		mutedText("Lists the optional per-user setup the installer added (the ssh-agent unit and its "+
-			"SSH_AUTH_SOCK block, the Bun launcher wrappers) and removes only the ones you pick. The rest "+
+		mutedText("Lists the optional setup the installer added (the ssh-agent unit and its "+
+			"SSH_AUTH_SOCK block, the Bun launcher wrappers, Claude Code's managed settings) and removes only "+
+			"the ones you pick. The rest "+
 			"of the install stays, and the daemon keeps running.")), container.NewHBox(btn), nil, nil))
 }
 

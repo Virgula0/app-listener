@@ -175,7 +175,7 @@ func askSSHAgentUsers(cfg *daemonconfig.Config) ([]inst.User, error) {
 					"    %s",
 				sshDir, unitPath, filepath.Join(sshDir, "config"), agentSocketNote(cfg, u)),
 			Affirmative: "Set it up",
-			Negative:    "Skip",
+			Negative:    skipLabel,
 			Default:     true,
 		})
 		if ferr != nil {
