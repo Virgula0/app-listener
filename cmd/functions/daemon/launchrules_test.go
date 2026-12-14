@@ -7,9 +7,11 @@ import (
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
+	"github.com/Virgula0/app-listener/internal/install"
 )
 
 func TestLaunchRulesByPath(t *testing.T) {
+	const pending = "/home/u/.local/bin/lightning-cli"
 	cfg := &daemonconfig.Config{
 		Resources: []daemonconfig.Resource{
 			{Binaries: []daemonconfig.BinaryRule{
@@ -17,7 +19,7 @@ func TestLaunchRulesByPath(t *testing.T) {
 				{Path: "/usr/bin/ssh"},
 				{Path: "/usr/bin/gh-helper", LibBinary: true},
 			}},
-			{PendingBinaries: []daemonconfig.BinaryRule{{Path: "/home/u/.local/bin/bitcoin-cli"}}},
+			{PendingBinaries: []daemonconfig.BinaryRule{{Path: pending}}},
 		},
 		LaunchRules: []daemonconfig.LaunchRule{
 			{Path: "/home/u/.local/bin/gh", Words: []string{"repo", "delete"}},
@@ -27,14 +29,15 @@ func TestLaunchRulesByPath(t *testing.T) {
 	}
 	got := launchRulesByPath(cfg)
 	gh := got["/opt/gh/2.80/gh-real"]
-	if len(gh) != 7 || gh[6].Words[0] != "repo" {
+	ghRules := len(install.CatalogLaunchRules("gh"))
+	if len(gh) != ghRules+1 || gh[ghRules].Words[0] != "repo" {
 		t.Errorf("gh (via its link's name, plus the rule naming the link) = %+v", gh)
 	}
 	if ssh := got["/usr/bin/ssh"]; len(ssh) != 2 || ssh[0].Short == nil || ssh[1].Env != "SSH_ASKPASS" {
 		t.Errorf("ssh = %+v", ssh)
 	}
-	if len(got["/home/u/.local/bin/bitcoin-cli"]) != 8 {
-		t.Errorf("a pending bitcoin-cli gets its catalog rules: %+v", got["/home/u/.local/bin/bitcoin-cli"])
+	if want := install.CatalogLaunchRules("lightning-cli"); len(want) == 0 || len(got[pending]) != len(want) {
+		t.Errorf("a pending binary gets its catalog rules: %+v", got[pending])
 	}
 	if _, ok := got["/usr/bin/gh-helper"]; ok {
 		t.Error("a lib_binary line is no whitelisted exe")
