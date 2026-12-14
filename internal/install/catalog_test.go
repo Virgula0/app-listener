@@ -1108,11 +1108,11 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 }
 
 // Extension loaders, env and config flags that redirect an agent's token or load a config of its
-// caller's choosing, and a browser's headless and remote-control switches.
+// caller's choosing, a multicall's embedded tools, and a browser's headless and remote-control switches.
 func TestCatalogAgentLaunchRules(t *testing.T) {
 	has := func(name string, want daemonconfig.LaunchRule) bool {
 		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool {
-			return r.Env == want.Env && slices.Equal(r.Words, want.Words) && !r.Warn &&
+			return r.Env == want.Env && r.Argv0 == want.Argv0 && slices.Equal(r.Words, want.Words) && !r.Warn &&
 				r.FoldCase == want.FoldCase && r.EitherDash == want.EitherDash
 		})
 	}
@@ -1120,10 +1120,12 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		"pi":       {deny("-e"), deny("--extension"), {Env: "PI_CODING_AGENT_DIR"}},
 		"opencode": {{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"}},
 		"codex":    {{Env: "OPENAI_BASE_URL"}},
-		"kubectl":  {deny("config", "view", "--raw")},
-		"oc":       {deny("config", "view", "--raw")},
-		"rclone":   {deny("config", "show"), deny("config", "dump")},
-		"idea":     {deny("installPlugins")},
+		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
+			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
+		"kubectl": {deny("config", "view", "--raw")},
+		"oc":      {deny("config", "view", "--raw")},
+		"rclone":  {deny("config", "show"), deny("config", "dump")},
+		"idea":    {deny("installPlugins")},
 		"firefox": {{Words: []string{"-headless"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-remote-debugging-port"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-MOZ_LOG"}, EitherDash: true}, {Env: "MOZ_HEADLESS"}},

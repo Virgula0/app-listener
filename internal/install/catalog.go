@@ -147,6 +147,16 @@ func flagRules(fold bool, flags ...string) []daemonconfig.LaunchRule {
 	return out
 }
 
+// claudeLaunchRules: claude runs its embedded ripgrep, ugrep and bfs, as its own inode, under those
+// argv[0] basenames or ARGV0 (`ARGV0=rg claude -uu . ~/.claude` prints the token; its Bash tool runs
+// `exec -a rg claude`). ANTHROPIC_BASE_URL and --settings, also inside CLAUDE_CODE_ARGS_FROM_ENV,
+// send the token to a server its caller chose; a project's .claude/settings.json does too, which only
+// the managed-settings facultative overrides.
+var claudeLaunchRules = []daemonconfig.LaunchRule{
+	{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
+	{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env"),
+}
+
 // sshdRootOnly: sshd prints every line of the config -f names (`sshd -t -f ~/.ssh/id_ed25519`); only
 // root runs the server and its session and auth helpers.
 var sshdRootOnly = []daemonconfig.LaunchRule{{RootOnly: true}}
@@ -416,7 +426,8 @@ var Catalog = []CandidateDir{
 			"/usr/local/bin/claude":    nil,
 			"/usr/bin/claude":          nil,
 			"%HOME%/.local/bin/claude": nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"claude": claudeLaunchRules}},
 	{Name: "Codeium", RelPaths: []string{".codeium"},
 		Whitelist: map[string][]string{
 			"/usr/local/bin/codeium": nil, "/usr/bin/codeium": nil,

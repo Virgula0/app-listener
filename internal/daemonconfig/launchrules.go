@@ -18,10 +18,12 @@ type LaunchRule struct {
 	Warn  bool
 	// Catalog only (no config syntax). RootOnly: a launch by any uid but 0 matches. Profile: a file
 	// name the browser creates or opens in the profile it runs on; doing so outside every guarded
-	// secret tree marks it for life (guard_trust.bpf.c trust_profile_anchor).
+	// secret tree marks it for life (guard_trust.bpf.c trust_profile_anchor). Argv0: argv[0]'s
+	// basename, under which a multicall binary runs another program (claude's embedded rg).
 	RootOnly bool
 	Short    *ShortOpts
 	Profile  string
+	Argv0    string
 	// FoldCase: the parser ignores ASCII case in this rule's words (Firefox's flags), so every
 	// spelling matches. EitherDash: a flag word written -x also matches --x and the reverse.
 	// Per rule: one parser can mix them (Firefox's -MOZ_LOG is case-sensitive).
@@ -34,20 +36,22 @@ type LaunchRule struct {
 // launch whose clusters also hold one of these, in either order.
 type ShortOpts struct{ Deny, Args, With string }
 
-// MaxLaunchRuleWords, MaxLaunchWordLen, MaxLaunchRules and MaxAllowEnvLen bound rules to the
-// kernel's (guard_trust.bpf.c ARGV_WORDS, LAUNCH_KEY with its NUL, ARGV_RULES argv rules per binary,
-// ARGV_KEY with its NUL).
+// MaxLaunchRuleWords, MaxLaunchWordLen, MaxLaunchRules, MaxAllowEnvLen and MaxArgv0Len bound rules
+// to the kernel's (guard_trust.bpf.c ARGV_WORDS, LAUNCH_KEY with its NUL, ARGV_RULES argv rules per
+// binary, ARGV_KEY with its NUL, ARGV0_NAME with its NUL).
 const (
 	MaxLaunchRuleWords = 4
 	MaxLaunchWordLen   = 43
 	MaxLaunchRules     = 16
 	MaxAllowEnvLen     = 63
+	MaxArgv0Len        = 15
 )
 
 // Same reports whether r and o are the same rule.
 func (r *LaunchRule) Same(o *LaunchRule) bool {
 	return r.Path == o.Path && r.Env == o.Env && r.Warn == o.Warn && r.Profile == o.Profile &&
-		r.FoldCase == o.FoldCase && r.EitherDash == o.EitherDash && slices.Equal(r.Words, o.Words)
+		r.Argv0 == o.Argv0 && r.FoldCase == o.FoldCase && r.EitherDash == o.EitherDash &&
+		slices.Equal(r.Words, o.Words)
 }
 
 // applyLaunchRule records `deny_args|warn_args <path> <word>...`, `deny_env|warn_env <path> <NAME>`

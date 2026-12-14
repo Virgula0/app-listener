@@ -364,7 +364,8 @@ struct {
 // words appear in argv in order, others between (unanchored: a global flag taking a separate value
 // would shift any anchor). A word starting with '-' is compared up to '='. An ARGV_WORD_FOLD entry is a
 // rule word of a parser that ignores ASCII case, stored lowercase and looked up with the argv word
-// lowercased, in sets flagged ARGV_FOLDED only. An ARGV_ENV entry matches
+// lowercased, in sets flagged ARGV_FOLDED only. An ARGV_ARGV0 entry is a basename argv[0] must not
+// have, in sets flagged ARGV_HAS_ARGV0 only. An ARGV_ENV entry matches
 // when the variable is set (value ARGV_DENY or ARGV_WARN), unless the whole NAME=value string is an
 // ARGV_ENV_OK entry (a root-owned CA bundle). Filled by userspace (guard/trust_argv.go).
 #define ARGV_RULES 16
@@ -374,6 +375,8 @@ struct {
 #define ARGV_ENV_OK 3
 #define ARGV_PROFILE 4 // a profile anchor: a file name the browser creates or opens in its profile
 #define ARGV_WORD_FOLD 5
+#define ARGV_ARGV0 6 // a multicall binary runs another program under this argv[0] basename
+#define ARGV0_NAME 16 // longest ARGV_ARGV0 name with its NUL: MaxArgv0Len in userspace
 #define ARGV_DENY 1
 #define ARGV_WARN 2
 #define ARGV_KEY 64
@@ -401,6 +404,7 @@ struct {
 #define ARGV_ROOT_ONLY 1
 #define ARGV_ANCHORED 2 // the set has ARGV_PROFILE entries (trust_profile_anchor)
 #define ARGV_FOLDED 4   // the set has ARGV_WORD_FOLD entries
+#define ARGV_HAS_ARGV0 8 // the set has ARGV_ARGV0 entries
 
 struct argv_set {
 	__u64 lens;
@@ -446,6 +450,7 @@ struct launch_scan {
 	__u32 set;
 	__u32 argv_hit; // a deny rule matched
 	__u32 fold;     // the set is ARGV_FOLDED
+	__u32 argv0;    // the set is ARGV_HAS_ARGV0
 	__u64 lens;     // trust_argv_sets[set]
 	__u64 warn;
 	__u64 short_deny;
@@ -1700,6 +1705,52 @@ static __always_inline void argv_matched(struct launch_scan *s, int warn)
 	bpf_ringbuf_submit(e, 0);
 }
 
+// argv0_basename copies argv[0]'s basename (buf, n the read's return), the text after its last '/',
+// into akey.name. 0 when it is empty or longer than any ARGV_ARGV0 name.
+static __always_inline int argv0_basename(struct launch_scan *s, long n)
+{
+	long len = n - 1;
+	long start = -1;
+	for (int k = 1; k <= ARGV0_NAME; k++) {
+		long idx = len - k;
+		if (idx < 0) {
+			start = 0;
+			break;
+		}
+		if (s->buf[idx & (LAUNCH_BUF - 1)] == '/') {
+			start = idx + 1;
+			break;
+		}
+	}
+	long blen = len - start;
+	if (start < 0 || blen <= 0 || blen >= ARGV0_NAME)
+		return 0;
+	for (int k = 0; k < ARGV0_NAME; k++)
+		s->akey.name[k] = k < blen ? s->buf[(start + k) & (LAUNCH_BUF - 1)] : 0;
+	return 1;
+}
+
+// argv_argv0 judges argv[0] by its basename (claude runs its embedded ripgrep as `exec -a rg claude`,
+// a symlink named rg, or /tmp/rg). An argv[0] the buffer cut off matches, reported as "argv0": its
+// basename is in a piece never read here (fail closed).
+static __noinline int argv_argv0(struct launch_scan *s, long n)
+{
+	s->akey.set = s->set;
+	s->akey.kind = ARGV_ARGV0;
+	__builtin_memset(s->akey.name, 0, ARGV_KEY);
+	if (s->cont) {
+		s->akey.name[0] = 'a';
+		s->akey.name[1] = 'r';
+		s->akey.name[2] = 'g';
+		s->akey.name[3] = 'v';
+		s->akey.name[4] = '0';
+	} else if (!argv0_basename(s, n) || !bpf_map_lookup_elem(&trust_argv, &s->akey)) {
+		return 0;
+	}
+	argv_matched(s, 0);
+	return 1;
+}
+
 // argv_word advances every rule whose next word buf is. The exact lookup goes last: akey then holds
 // the word as written, which a match reports.
 static __noinline void argv_word(struct launch_scan *s)
@@ -1802,6 +1853,10 @@ static long launch_step(__u64 i, void *ctx)
 		return 0;
 	if (argv && s->first) {
 		s->first = 0;
+		if (s->argv0 && argv_argv0(s, n)) {
+			s->done = 1;
+			return 1;
+		}
 		return 0;
 	}
 	if (s->rules) {
@@ -1928,6 +1983,7 @@ int trust_exec_launch(unsigned long long *ctx)
 		return 0;
 	s->rules = 0;
 	s->fold = 0;
+	s->argv0 = 0;
 	s->argv_hit = 0;
 	s->short_seen = 0;
 	__builtin_memset(s->prog, 0, sizeof(s->prog));
@@ -1939,6 +1995,7 @@ int trust_exec_launch(unsigned long long *ctx)
 				return argv_not_root(tgid);
 			s->rules = 1;
 			s->fold = !!(as->flags & ARGV_FOLDED);
+			s->argv0 = !!(as->flags & ARGV_HAS_ARGV0);
 			s->set = id;
 			s->lens = as->lens;
 			s->warn = as->warn;

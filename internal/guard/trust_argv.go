@@ -16,6 +16,7 @@ const (
 	argvEnvOK    uint32 = 3
 	argvProfile  uint32 = 4
 	argvWordFold uint32 = 5
+	argvArgv0    uint32 = 6
 	argvDeny     uint64 = 1
 	argvWarn     uint64 = 2
 	argvRules           = daemonconfig.MaxLaunchRules
@@ -24,6 +25,7 @@ const (
 	argvRootOnly        = 1
 	argvAnchored        = 2
 	argvFolded          = 4
+	argvHasArgv0        = 8
 )
 
 // caEnvRules: Go's crypto/x509, OpenSSL and GnuTLS trust SSL_CERT_FILE / SSL_CERT_DIR, Node and Bun
@@ -80,6 +82,8 @@ func encodeLaunchSet(rules []daemonconfig.LaunchRule, allowed []string) (map[arg
 		case r.Profile != "":
 			words[argvEntry{argvProfile, r.Profile}] = 1
 			set.Flags |= argvAnchored
+		case r.Argv0 != "":
+			err = encodeArgv0Rule(words, &set, r.Argv0)
 		case r.Env != "":
 			encodeEnvRule(words, &r)
 		default:
@@ -166,6 +170,17 @@ func encodeEnvRule(words map[argvEntry]uint64, r *daemonconfig.LaunchRule) {
 	}
 }
 
+// encodeArgv0Rule records an argv[0] basename. The kernel compares the last MaxArgv0Len bytes after
+// argv[0]'s last '/', so a longer name, or one holding a '/', could never match.
+func encodeArgv0Rule(words map[argvEntry]uint64, set *GuardTrustArgvSet, name string) error {
+	if len(name) > daemonconfig.MaxArgv0Len || strings.ContainsAny(name, "/\x00") {
+		return fmt.Errorf("argv[0] rule %q: a basename of 1 to %d bytes", name, daemonconfig.MaxArgv0Len)
+	}
+	words[argvEntry{argvArgv0, name}] = argvDeny
+	set.Flags |= argvHasArgv0
+	return nil
+}
+
 // encodeSetFlags records a RootOnly or Short rule in set.
 func encodeSetFlags(set *GuardTrustArgvSet, r *daemonconfig.LaunchRule) error {
 	if r.RootOnly {
@@ -223,8 +238,8 @@ func canonLaunchRules(rules []daemonconfig.LaunchRule, allowEnv []string) (canon
 		if r.Short != nil {
 			short = r.Short.Deny + "/" + r.Short.Args + "/" + r.Short.With
 		}
-		return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.RootOnly, short,
-			r.Profile, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
+		return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.RootOnly, short,
+			r.Profile, r.Argv0, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
 	}
 	canon = slices.Clone(rules)
 	slices.SortFunc(canon, func(a, b daemonconfig.LaunchRule) int { return strings.Compare(enc(a), enc(b)) })

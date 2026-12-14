@@ -228,3 +228,32 @@ func TestEncodeLaunchSetFoldsPerRule(t *testing.T) {
 		t.Error("a folded and an exact rule must not share a set")
 	}
 }
+
+// argv[0] rules take no argv rule slot, flag their set (the kernel skips the lookup otherwise) and
+// name it in its key. A name the kernel's basename bound or a '/' would keep from matching is refused.
+func TestEncodeLaunchSetArgv0(t *testing.T) {
+	rules := []daemonconfig.LaunchRule{{Argv0: "rg"}, {Argv0: "ugrep"}}
+	for i := range argvRules {
+		rules = append(rules, deny(string(rune('a'+i))))
+	}
+	canon, allowed, key := canonLaunchRules(rules, nil)
+	words, set, err := encodeLaunchSet(canon, allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Flags&argvHasArgv0 == 0 || words[argvEntry{argvArgv0, "rg"}] != argvDeny ||
+		words[argvEntry{argvArgv0, "ugrep"}] != argvDeny {
+		t.Fatalf("argv[0] names not encoded: flags %#x words %v", set.Flags, words)
+	}
+	if _, _, plain := canonLaunchRules(rules[2:], nil); plain == key {
+		t.Fatal("a set's key must name its argv[0] rules")
+	}
+	if _, set, _ := encodeLaunchSet(rules[2:], nil); set.Flags&argvHasArgv0 != 0 {
+		t.Fatal("a set without argv[0] rules must not be flagged")
+	}
+	for _, bad := range []string{"/tmp/rg", "rg/", strings.Repeat("x", daemonconfig.MaxArgv0Len+1)} {
+		if _, _, err := encodeLaunchSet([]daemonconfig.LaunchRule{{Argv0: bad}}, nil); err == nil {
+			t.Errorf("argv[0] rule %q must be refused", bad)
+		}
+	}
+}

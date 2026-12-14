@@ -581,7 +581,7 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 		"word=--export-secret-ke", "word=--export-se", "word=--sto", "word=--raw", "word=show", "word=--frobn",
 		"word=--headless", "word=-start-debugger-server", "word=MOZ_HEADLESS", "word=-MOZ_LOG",
 		"word=-HEADLESS", "word=--Start-Debugger-Server", "word=--MOZ_LOG", "word=sendcoins", "word=-rpcserver",
-		"ARGV comm=rg", "word=rg", "word=ugrep", "word=ug", "word=bfs", "word=ARGV0", "word=ANTHROPIC_BASE_URL",
+		"word=argv0", "word=rg", "word=ugrep", "word=ug", "word=bfs", "word=ARGV0", "word=ANTHROPIC_BASE_URL",
 		"word=--settings", "word=--args-from-env", "word=CLAUDE_CODE_ARGS_FROM_ENV",
 		"allow_env SSL_CERT_FILE=/tmp/user-ca.pem refused"} {
 		s.Require().Containsf(log, want, "daemon log lacks %q:\n%s", want, log)

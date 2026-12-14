@@ -220,6 +220,13 @@ file's name, in every section that whitelists a file of that name:
   plugins and provider URLs of its caller's choosing).
 - `codex`: `OPENAI_BASE_URL` set (the server it sends its key to); `-c` and `--config` are only
   logged: they override any config key, base URLs included, and are too common to refuse.
+- `claude`: run under the name `rg`, `ugrep`, `ug` or `bfs` (the basename of `argv[0]`, through
+  `exec -a`, a link of that name or `/tmp/rg`, or the `ARGV0` variable). `claude` is also ripgrep,
+  ugrep and bfs and runs them under its own inode, so `ARGV0=rg claude -uu . ~/.claude` would print
+  the token. Logged as `word=rg`; an `argv[0]` of 255 bytes or more matches too (`word=argv0`), as
+  its name lies past what the scan reads. Also `ANTHROPIC_BASE_URL` or `CLAUDE_CODE_ARGS_FROM_ENV`
+  set, `--settings` and `--args-from-env`: the server it sends its token to, or settings of the
+  caller's choosing.
 - `ssh`: `-F`, in any cluster of short options (`-4F/tmp/c`): `ssh` prints every line of a
   config file it can't parse, so `ssh -F ~/.ssh/id_ed25519 -G x` would print the key. Also matched
   in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself.
