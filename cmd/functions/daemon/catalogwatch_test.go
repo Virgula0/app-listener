@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/install"
 )
 
@@ -308,5 +309,65 @@ func TestLogRefreshChange(t *testing.T) {
 	want := "<6>DAEMON catalog-refresh  resource=/h/.config/discord  admitted=/a,/b  dropped=-\n"
 	if b.String() != want {
 		t.Fatalf("got %q, want %q", b.String(), want)
+	}
+}
+
+// Below a pattern's last level only a departure holding a configured path asks for a refresh: a
+// Chromium temp file renamed inside ~/.config/discord leaves no line to drop.
+func TestWatchSetIntermediateDepartureNeedsConfiguredPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "discord")
+	mkdirs(t, root)
+	fi := newFakeInotify()
+	s := fi.set()
+	s.configured = configuredUnder(&daemonconfig.Config{Resources: []daemonconfig.Resource{{
+		Path: root, Binaries: []daemonconfig.BinaryRule{{Path: filepath.Join(root, "0.0.172", "Discord")}},
+	}}})
+	s.build([]*watchPattern{newWatchPattern(filepath.Join(root, "*", "Discord"), true, false)})
+
+	s.handle(fi.wds[root], unix.IN_MOVED_FROM, "Preferences.tmp")
+	s.handle(fi.wds[root], unix.IN_DELETE|unix.IN_ISDIR, "0.0.170")
+	if r, rs, _ := s.take(); r || rs {
+		t.Fatal("a departure holding no configured path must not trigger")
+	}
+	s.handle(fi.wds[root], unix.IN_DELETE|unix.IN_ISDIR, "0.0.172")
+	if r, _, _ := s.take(); !r {
+		t.Fatal("the version dir of a configured line removed must trigger the refresh")
+	}
+	if cause, n := s.takeCause(); n != 1 || cause != filepath.Join(root, "0.0.172")+" (removed or moved away)" {
+		t.Fatalf("cause = %q (%d)", cause, n)
+	}
+}
+
+func TestWatchSetRecordsFirstCause(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "discord")
+	mkdirs(t, filepath.Join(root, "0.0.2"))
+	fi := newFakeInotify()
+	s := fi.set()
+	s.build([]*watchPattern{newWatchPattern(filepath.Join(root, "*", "Discord"), true, false)})
+	s.handle(fi.wds[root], unix.IN_CREATE|unix.IN_ISDIR, "0.0.2")
+	dir := fi.wds[filepath.Join(root, "0.0.2")]
+	s.handle(dir, unix.IN_CLOSE_WRITE, "Discord")
+	s.handle(dir, unix.IN_MOVED_TO, "Discord")
+	cause, n := s.takeCause()
+	if want := filepath.Join(root, "0.0.2", "Discord") + " (binary written)"; cause != want || n != 2 {
+		t.Fatalf("cause = %q (%d), want %q (2)", cause, n, want)
+	}
+	if cause, n := s.takeCause(); cause != "" || n != 0 {
+		t.Fatalf("takeCause must clear: %q %d", cause, n)
+	}
+}
+
+func TestConfiguredUnder(t *testing.T) {
+	in := configuredUnder(&daemonconfig.Config{Resources: []daemonconfig.Resource{{
+		Path:     "/h/.config/discord",
+		Binaries: []daemonconfig.BinaryRule{{Path: "/h/s/ubuntu12_32/steam", Link: "/h/s/bin/steam"}},
+	}}})
+	for path, want := range map[string]bool{
+		"/h/s/ubuntu12_32": true, "/h/s/ubuntu12_3": false, "/h/s/bin": true, "/h/s/bin/steam": true,
+		"/h/.config/discord": true, "/h/.config": true, "/h/s/steam.pid": false,
+	} {
+		if got := in(path); got != want {
+			t.Errorf("configuredUnder(%s) = %v, want %v", path, got, want)
+		}
 	}
 }

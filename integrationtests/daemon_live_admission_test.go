@@ -169,7 +169,7 @@ func (s *IntegrationSuite) TestDaemon_CatalogRefresh_UserPlacedSystemMatchRefuse
 	const marker = "TOP-SECRET-REFRESH-PLANT-71C4"
 	s.startJetBrainsDaemon(c, marker, "mkdir -p /opt/evil && chown 65534:65534 /opt/evil && "+nobodyRun+
 		"sh -c 'mkdir -p /opt/evil/bin && ln -s /usr/bin/sed /opt/evil/bin/idea'")
-	s.Require().Truef(s.awaitLog(c, "re-scanned /root/.config/JetBrains", 30*time.Second),
+	s.Require().Truef(s.awaitLog(c, "catalog refresh (daemon start)", 30*time.Second),
 		"the startup catalog refresh did not run: %s", s.readDaemonLog(c))
 
 	s.assertNeverStolen(c, "/opt/evil/bin/idea -n p", jetbrainsSecret, marker)

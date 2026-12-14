@@ -49,7 +49,7 @@ func discordRefreshFixture(t *testing.T) (r *catalogRefresher, confPath, oldBin,
 
 func TestRefreshOnceAppliesAndReloads(t *testing.T) {
 	r, confPath, oldBin, newBin, reloads := discordRefreshFixture(t)
-	if err := r.refreshOnce(r.cfg); err != nil {
+	if err := r.refreshOnce(r.cfg, "test"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(confPath)
@@ -67,7 +67,7 @@ func TestRefreshOnceSkipsAConfigChangedSinceLoad(t *testing.T) {
 	if err := os.WriteFile(confPath, edited, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.refreshOnce(r.cfg); err != nil {
+	if err := r.refreshOnce(r.cfg, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(confPath); string(got) != string(edited) || *reloads != 0 {
@@ -79,7 +79,7 @@ func TestRefreshOnceRestoresTheFileWhenTheReloadFails(t *testing.T) {
 	r, confPath, _, _, _ := discordRefreshFixture(t)
 	before := append([]byte(nil), r.cfg.Raw...)
 	r.reload = func() *daemonconfig.Config { return nil }
-	if err := r.refreshOnce(r.cfg); err == nil {
+	if err := r.refreshOnce(r.cfg, "test"); err == nil {
 		t.Fatal("a failed reload must be reported")
 	}
 	if got, _ := os.ReadFile(confPath); string(got) != string(before) {
@@ -100,7 +100,7 @@ func TestRefreshOnceKeepsOperatorLinesAndSkipsNoOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.cfg = cfg
-	if err := r.refreshOnce(cfg); err != nil {
+	if err := r.refreshOnce(cfg, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(confPath); string(got) != conf || *reloads != 0 {
