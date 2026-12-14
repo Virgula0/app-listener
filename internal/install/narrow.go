@@ -7,29 +7,36 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 )
 
-// NarrowSection is one `[narrow <path>]` section: a subtree of its parent section judged by Allow,
-// a subset of the parent's whitelist (daemonconfig.ParseNarrowSection).
+// NarrowSection is one `[narrow <path>]` section, or `[readable <path>]` when Readable: a subtree of
+// its parent section judged by Allow, a subset of the parent's whitelist
+// (daemonconfig.ParseNestedSection).
 type NarrowSection struct {
-	Path  string
-	Allow []BinaryRule
+	Path     string
+	Allow    []BinaryRule
+	Readable bool
 }
 
 func (n NarrowSection) text() string {
 	var b strings.Builder
-	b.WriteString("\n[narrow ")
+	if n.Readable {
+		b.WriteString("\n[readable ")
+	} else {
+		b.WriteString("\n[narrow ")
+	}
 	b.WriteString(quotePath(n.Path))
 	b.WriteString("]\n\n")
 	writeAllow(&b, n.Allow)
 	return b.String()
 }
 
-// NarrowSectionsFor is c's Narrowed subtrees of location that exist, each granted the lines of allow
-// (the location's whitelist) its spec names. A missing one is skipped: daemon.conf refuses a
-// [narrow] target that doesn't exist.
+// NarrowSectionsFor is c's Narrowed subtrees and Readable paths of location that exist, each granted
+// the lines of allow (the location's whitelist) its spec names. A missing one is skipped: daemon.conf
+// refuses a [narrow] target that doesn't exist, and would skip a [readable] one.
 func (c *CandidateDir) NarrowSectionsFor(location string, allow []BinaryRule) []NarrowSection {
 	var out []NarrowSection
 	for _, rel := range slices.Sorted(maps.Keys(c.Narrowed)) {
@@ -39,7 +46,27 @@ func (c *CandidateDir) NarrowSectionsFor(location string, allow []BinaryRule) []
 		}
 		out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.Narrowed[rel])})
 	}
+	for _, rel := range slices.Sorted(maps.Keys(c.Readable)) {
+		p := filepath.Join(location, rel)
+		if !readableTarget(p) {
+			continue
+		}
+		out = append(out, NarrowSection{Path: p, Allow: readableAllow(allow, c.Readable[rel]), Readable: true})
+	}
 	return out
+}
+
+// readableTarget: p is a directory or a single-link regular file (what daemonconfig accepts).
+func readableTarget(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || !ConfSafePath(p) {
+		return false
+	}
+	if fi.IsDir() {
+		return true
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return fi.Mode().IsRegular() && ok && st.Nlink == 1
 }
 
 // SeedNarrowed makes c's missing Narrowed directories of location (inside u's home) as u. One made
@@ -73,6 +100,18 @@ func narrowAllow(allow []BinaryRule, spec map[string][]string) []BinaryRule {
 	return out
 }
 
+// readableAllow keeps the lines of allow whose basename spec names, only where the line has no event
+// list, and writes none: a [readable] line takes no events (daemonconfig readableLinesErr).
+func readableAllow(allow []BinaryRule, spec map[string][]string) []BinaryRule {
+	var out []BinaryRule
+	for _, r := range allow {
+		if _, ok := spec[filepath.Base(r.Path)]; ok && len(r.Events) == 0 {
+			out = append(out, BinaryRule{Path: r.Path})
+		}
+	}
+	return out
+}
+
 // intersectEvents is the narrower of two event lists (nil = every event); keep false when they
 // share none.
 func intersectEvents(parent, child []string) ([]string, bool) {
@@ -91,10 +130,11 @@ func intersectEvents(parent, child []string) ([]string, bool) {
 	return out, len(out) > 0
 }
 
-// SyncNarrows brings the [narrow] sections inside sectionPath in line with its new whitelist fresh,
-// so a refresh never leaves daemon.conf refusing to load: entry's own narrows are regenerated from
-// fresh (added after the section when their directory exists), any other keeps only the lines fresh
-// still grants, events narrowed to fresh's.
+// SyncNarrows brings the [narrow] and [readable] sections inside sectionPath in line with its new
+// whitelist fresh, so a refresh never leaves daemon.conf refusing to load: entry's own are
+// regenerated from fresh (added after the section when their target exists, a [readable] dropped
+// when it no longer does), any other keeps only the lines fresh still grants, events narrowed to
+// fresh's.
 func SyncNarrows(confText, sectionPath string, entry *CandidateDir, fresh []BinaryRule) string {
 	own := map[string]NarrowSection{}
 	if entry != nil {
@@ -105,22 +145,27 @@ func SyncNarrows(confText, sectionPath string, entry *CandidateDir, fresh []Bina
 	lines := strings.Split(confText, "\n")
 	var out []string
 	for i := 0; i < len(lines); {
-		p, ok, err := daemonconfig.ParseNarrowSection(strings.TrimSpace(lines[i]))
+		p, readable, ok, err := daemonconfig.ParseNestedSection(strings.TrimSpace(lines[i]))
 		if !ok || err != nil || !isInsidePath(p, sectionPath) {
 			out = append(out, lines[i])
 			i++
 			continue
 		}
 		end := findSectionEnd(lines, i)
-		if n, isOwn := own[p]; isOwn {
+		_, isOwn := own[p]
+		switch {
+		case !isOwn && readable && entry.readableAt(sectionPath, p):
+			// The entry's [readable] whose target is gone: the daemon would only warn and skip it.
+		case isOwn:
+			n := own[p]
 			delete(own, p)
 			out = append(out, strings.Split(strings.TrimPrefix(n.text(), "\n"), "\n")...)
 			out = trimTrailingBlank(out)
 			out = append(out, "")
-		} else {
+		default:
 			out = append(out, lines[i])
 			for _, l := range lines[i+1 : end] {
-				if kept, keep := pruneNarrowLine(l, fresh); keep {
+				if kept, keep := pruneNarrowLine(l, fresh, readable); keep {
 					out = append(out, kept)
 				}
 			}
@@ -134,16 +179,27 @@ func SyncNarrows(confText, sectionPath string, entry *CandidateDir, fresh []Bina
 	return insertAfterSection(text, sectionPath, own)
 }
 
+// readableAt: p is one of c's Readable paths of location.
+func (c *CandidateDir) readableAt(location, p string) bool {
+	if c == nil {
+		return false
+	}
+	rel, err := filepath.Rel(location, p)
+	_, ok := c.Readable[rel]
+	return err == nil && ok
+}
+
 // pruneNarrowLine keeps a [narrow] body line: comments and blanks as they are, a binary line only
-// while fresh lists it, with events narrowed to fresh's.
-func pruneNarrowLine(line string, fresh []BinaryRule) (string, bool) {
+// while fresh lists it, with events narrowed to fresh's. A [readable] line stays only while fresh's
+// has no event list.
+func pruneNarrowLine(line string, fresh []BinaryRule, readable bool) (string, bool) {
 	t := strings.TrimSpace(line)
 	if t == "" || strings.HasPrefix(t, "#") {
 		return line, true
 	}
 	path, rest := splitAllowLine(t)
 	i := slices.IndexFunc(fresh, func(r BinaryRule) bool { return r.Path == path })
-	if i < 0 {
+	if i < 0 || (readable && len(fresh[i].Events) > 0) {
 		return "", false
 	}
 	var events []string

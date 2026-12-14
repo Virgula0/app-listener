@@ -58,6 +58,7 @@ need_encryption: true
 |---|---|---|
 | [`[watch <path>]`](#watch-path) | a directory (recursively) or one file | binary lines, `need_encryption`, `watch:`, `runtime:` |
 | [`[narrow <path>]`](#narrow-path) | a subtree of a `[watch]` tree, by a narrower whitelist | binary lines |
+| [`[readable <path>]`](#readable-path) | a file or subtree of a `[watch]` tree every process may read | binary lines |
 | [`[port tcp/<n>]`](#port-tcpn) | a TCP port on loopback | binary lines (`CONNECT`, `MKNOD`) |
 | [`[secret_service]`](#secret_service) | (names the keyring daemon and its helpers) | `provider`, `prompter`, `manager` |
 | [`[secret <name>]`](#secret-name) | keyring items | `match`, binary lines (`READ`, `WRITE`, `DELETE`) |
@@ -227,6 +228,39 @@ can't then print what it never reads.
   resource named, and `edit-protected config record` refuses a tree with a narrow.
 - `install catalog refresh` regenerates the catalog's narrows and drops, from a hand-written one,
   the lines its parent no longer has.
+
+### `[readable <path>]`
+
+```ini
+[watch /home/alice/.local/share/Steam/config]
+need_encryption: false
+/usr/bin/steam
+/usr/bin/steamwebhelper
+
+[readable /home/alice/.local/share/Steam/config/virtualgamepadinfo.txt]
+/usr/bin/steam
+```
+
+A `[readable <path>]` section opens a file or directory inside a guarded tree for reading: every
+process may open it read-only, read, map and stat it, as in a `lib_dir`. Only the section's binary
+lines may change, create, rename or remove anything in it. Above, every game may read the
+controller list Steam writes, and the login files beside it stay Steam's alone.
+
+- Use it only for a file that holds no secret and that other programs need. Everything below
+  `<path>` becomes readable to every process.
+- Same placement and line rules as [`[narrow]`](#narrow-path): after its tree's section, strictly
+  inside it, one level, lines a subset of the parent's. A binary of the parent missing from the
+  section can still read it, but can't modify it.
+- Moving a file between the section and the rest of the tree is the daemon's alone, so a secret
+  can't be renamed or linked into it. A file its program saves by renaming a temporary file over
+  it can't be readable: that save is refused.
+- A missing `<path>`, a symbolic link or a hard-linked file is skipped with a warning, not an
+  error: its files stay under the parent's whitelist. A reload drops the section only once its
+  own binaries deleted its root; to remove a live one, stop the daemon, edit the config and start
+  it again.
+- Allowed reads are not logged, and reading it doesn't mark a process as having read a secret.
+- `install catalog refresh` regenerates the catalog's readable paths and drops one whose file is
+  gone.
 
 ### Installer placeholder
 

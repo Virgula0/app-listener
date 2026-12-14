@@ -32,6 +32,13 @@ Inside a watch, an entry can give a subtree a narrower whitelist (a
 `gpg-agent`'s alone, as gpg can be made to print any file it reads. The installer makes such a
 directory when it is missing, so it is narrowed from the start.
 
+The reverse, a [`[readable]`](config-reference.md#readable-path) section, lets every process read
+one non-secret file inside a watch, while only the entry's own binaries may change it: Steam's
+`config/virtualgamepadinfo.txt`, which every game's SDL reads to recognize Steam Input
+controllers. It is added only while the file exists. A file the app saves by writing a temporary
+file and renaming it over (Steam's `libraryfolders.vdf`) can't be one: the rename would move a
+file into the section, which only the daemon may do.
+
 An entry also carries the [launch rules](binary-trust.md#launch-rules) of the CLIs it whitelists
 that print or spend its secret on request (`gh auth token`, `gpg --export-secret-keys`). The daemon
 applies them by the binary's file name in every section, a hand-written one too, so a rule changes

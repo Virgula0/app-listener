@@ -66,8 +66,8 @@ The desktop window is the separate `app-listener-gui` binary: `sudo app-listener
 
 - [Daemon](daemon.md): flags, lifecycle, boot ordering, reloads, encryption, filesystem-wide gates.
 - [daemon.conf reference](config-reference.md): every section and directive, what it does and
-  its syntax, with examples: watch, runtime, narrow, port and Secret Service sections, library
-  trust, Electron apps, launch rules, inspectors, settings, reloading.
+  its syntax, with examples: watch, runtime, narrow, readable, port and Secret Service sections,
+  library trust, Electron apps, launch rules, inspectors, settings, reloading.
 - [Binary trust](binary-trust.md): how whitelisted binaries stay trustworthy across updates, the
   binary ledger, `trust`, launch scan, launch rules, multicall binaries.
 - [Self-updating apps and the catalog](catalog.md): the built-in list of sensitive directories and

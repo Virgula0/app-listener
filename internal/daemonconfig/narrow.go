@@ -6,24 +6,56 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	log "github.com/sirupsen/logrus"
 )
 
 // ParseNarrowSection recognizes `[narrow <path>]`: a guarded subtree (directory or file) inside a
 // tree an earlier section guards, judged by its own whitelist, a subset of that tree's. guard_inodes
 // keeps one owner per inode, the innermost resource's, so the subtree's files follow only its list.
 func ParseNarrowSection(line string) (path string, ok bool, err error) {
-	if !strings.HasPrefix(line, "[narrow ") || !strings.HasSuffix(line, "]") {
+	return parseNestedSection(line, "narrow")
+}
+
+// ParseReadableSection recognizes `[readable <path>]`: a [narrow] whose files every process may
+// read and stat (guard.ModeReadOnly); only its lines may modify them. For a non-secret file inside a
+// secret tree that other programs need (Steam's virtualgamepadinfo.txt, read by every game's SDL).
+func ParseReadableSection(line string) (path string, ok bool, err error) {
+	return parseNestedSection(line, "readable")
+}
+
+// ParseNestedSection is ParseNarrowSection or ParseReadableSection, whichever header line is;
+// readable tells which.
+func ParseNestedSection(line string) (path string, readable, ok bool, err error) {
+	if path, ok, err = ParseNarrowSection(line); ok {
+		return path, false, ok, err
+	}
+	path, ok, err = ParseReadableSection(line)
+	return path, ok, ok, err
+}
+
+func parseNestedSection(line, kind string) (path string, ok bool, err error) {
+	prefix := "[" + kind + " "
+	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, "]") {
 		return "", false, nil
 	}
-	path = UnquotePath(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "[narrow "), "]")))
+	path = UnquotePath(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, prefix), "]")))
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", true, fmt.Errorf("malformed section header %q: a [narrow] path is one clean absolute path", line)
+		return "", true, fmt.Errorf("malformed section header %q: a [%s] path is one clean absolute path",
+			line, kind)
 	}
 	return path, true, nil
 }
 
-// applyNarrowLine records one binary line of a [narrow] section; nothing else belongs there (its
-// encryption and libraries are its parent's).
+func (g *watchGroup) nestedKind() string {
+	if g.readable {
+		return "readable"
+	}
+	return "narrow"
+}
+
+// applyNarrowLine records one binary line of a [narrow] or [readable] section; nothing else belongs
+// there (its encryption and libraries are its parent's).
 func applyNarrowLine(g *watchGroup, line string, lineNo int) error {
 	_, isEnc := parseNeedEncryption(line)
 	_, isLib := parseAllowLib(line)
@@ -31,30 +63,40 @@ func applyNarrowLine(g *watchGroup, line string, lineNo int) error {
 	_, isLibBin := parseLibBinary(line)
 	_, isRuntime := CutDirective(line, "runtime")
 	if isEnc || isLib || isLibDir || isLibBin || isRuntime || isWatchDirective(line) {
-		return fmt.Errorf("daemon config line %d: a [narrow] section takes only binary lines (its "+
-			"encryption and libraries are its parent tree's)", lineNo)
+		return fmt.Errorf("daemon config line %d: a [%s] section takes only binary lines (its "+
+			"encryption and libraries are its parent tree's)", lineNo, g.nestedKind())
 	}
 	return applyBinaryLine(g, line, lineNo)
 }
 
-// materializeNarrowGroup adds a [narrow] section's resource below its parent, the innermost
-// whitelist-mode tree declared before it. A target missing (or invisible in a locked vault the
-// parent encrypts: deferred as PathPending) is an error, never a silent widening to the parent's list.
+// materializeNarrowGroup adds a [narrow] or [readable] section's resource below its parent, the
+// innermost whitelist-mode tree declared before it. A [narrow] target missing (or invisible in a
+// locked vault the parent encrypts: deferred as PathPending) is an error, never a silent widening to
+// the parent's list. An unusable [readable] target is skipped: its files keep the parent's stricter
+// list.
 func materializeNarrowGroup(cfg *Config, g *watchGroup) error {
-	parent, err := narrowParent(cfg, g.root)
+	kind := g.nestedKind()
+	parent, err := narrowParent(cfg, g.root, kind)
 	if err != nil {
 		return fmt.Errorf("daemon config line %d: %w", g.lineNo, err)
 	}
+	if err := readableLinesErr(g, parent); err != nil {
+		return fmt.Errorf("daemon config line %d: [readable %s]: %w", g.lineNo, g.root, err)
+	}
 	if err := narrowSubsetErr(g, parent); err != nil {
-		return fmt.Errorf("daemon config line %d: [narrow %s]: %w", g.lineNo, g.root, err)
+		return fmt.Errorf("daemon config line %d: [%s %s]: %w", g.lineNo, kind, g.root, err)
 	}
 	// One section group with its parent (EncryptionGroups keeps the parent): never its own vault.
 	res := Resource{Path: g.root, NeedEncryption: parent.NeedEncryption,
-		EncryptionRoot: parent.EncryptionRootOrPath(), NarrowOf: parent.Path}
+		EncryptionRoot: parent.EncryptionRootOrPath(), NarrowOf: parent.Path, Readable: g.readable}
 	switch vErr := validateWatchTarget(g.root, parent.Path); {
 	case vErr == nil:
 	case parent.PathPending || narrowInLockedVault(g.root, parent):
 		res.PathPending = true
+	case g.readable:
+		log.Warnf("daemon config line %d: [readable %s] ignored (%v): its files follow %s's whitelist",
+			g.lineNo, g.root, vErr, parent.Path)
+		return nil
 	default:
 		return fmt.Errorf("daemon config line %d: [narrow %s]: %w (create it, or remove the section: its "+
 			"files would follow %s's wider whitelist)", g.lineNo, g.root, vErr, parent.Path)
@@ -79,8 +121,8 @@ func narrowInLockedVault(target string, parent *Resource) bool {
 }
 
 // narrowParent finds the resource path lies strictly inside: a [watch] tree (or watch: path) in
-// whitelist mode, never a lib_dir, runtime, port, secret or another [narrow].
-func narrowParent(cfg *Config, path string) (*Resource, error) {
+// whitelist mode, never a lib_dir, runtime, port, secret, [narrow] or [readable].
+func narrowParent(cfg *Config, path, kind string) (*Resource, error) {
 	var parent *Resource
 	for i := range cfg.Resources {
 		r := &cfg.Resources[i]
@@ -90,17 +132,18 @@ func narrowParent(cfg *Config, path string) (*Resource, error) {
 	}
 	switch {
 	case parent == nil:
-		return nil, fmt.Errorf("[narrow %s] is not inside a tree a [watch] section declared before it", path)
+		return nil, fmt.Errorf("[%s %s] is not inside a tree a [watch] section declared before it", kind, path)
 	case parent.NarrowOf != "":
-		return nil, fmt.Errorf("[narrow %s] is inside [narrow %s]: only one level", path, parent.Path)
+		return nil, fmt.Errorf("[%s %s] is inside [%s %s]: only one level", kind, path,
+			map[bool]string{true: "readable", false: "narrow"}[parent.Readable], parent.Path)
 	case parent.ReadOnly || parent.Runtime || parent.Port != 0 || parent.Secret != nil || parent.SecretRelay:
-		return nil, fmt.Errorf("[narrow %s]: its parent %s is not a whitelist tree", path, parent.Path)
+		return nil, fmt.Errorf("[%s %s]: its parent %s is not a whitelist tree", kind, path, parent.Path)
 	}
 	return parent, nil
 }
 
 // narrowSubsetErr refuses a line the parent doesn't whitelist, or one granting an event the
-// parent's line doesn't: a [narrow] only takes access away.
+// parent's line doesn't: a [narrow] only takes access away, and a [readable] only adds reads.
 func narrowSubsetErr(g *watchGroup, parent *Resource) error {
 	lines := slices.Concat(parent.Binaries, parent.PendingBinaries)
 	for _, c := range slices.Concat(g.binaries, g.pending) {
@@ -120,6 +163,28 @@ func narrowSubsetErr(g *watchGroup, parent *Resource) error {
 			if !slices.Contains(p.Events, e) {
 				return fmt.Errorf("%s may not %s in %s", c.configured(), e, parent.Path)
 			}
+		}
+	}
+	return nil
+}
+
+// readableLinesErr refuses an event list in a [readable]: guard.ModeReadOnly has no per-binary
+// masks, so a list would promise a narrowing it can't enforce, and a line whose parent line has one
+// would get every event the parent withholds.
+func readableLinesErr(g *watchGroup, parent *Resource) error {
+	if !g.readable {
+		return nil
+	}
+	lines := slices.Concat(parent.Binaries, parent.PendingBinaries)
+	for _, c := range slices.Concat(g.binaries, g.pending) {
+		if len(c.Events) > 0 {
+			return fmt.Errorf("%s: a [readable] line takes no event list (read-only guarding has no "+
+				"per-binary mask)", c.configured())
+		}
+		i := slices.IndexFunc(lines, func(p BinaryRule) bool { return p.configured() == c.configured() })
+		if i >= 0 && len(lines[i].Events) > 0 {
+			return fmt.Errorf("%s may only %v in %s: it can't modify a [readable] inside", c.configured(),
+				lines[i].Events, parent.Path)
 		}
 	}
 	return nil

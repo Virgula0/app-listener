@@ -120,6 +120,9 @@ type Resource struct {
 	// NarrowOf is a [narrow] section's parent tree (ParseNarrowSection): Path lies inside it and its
 	// whitelist is a subset of the parent's. EncryptionRoot is the parent's group root.
 	NarrowOf string
+	// Readable marks a [readable] NarrowOf (ParseReadableSection): guarded in guard.ModeReadOnly,
+	// with none of a lib_dir's other powers (move peers, chmod drop-write, runtime access).
+	Readable bool
 }
 
 // MovePeer is a lib_dir's move-peer class: lib_dirs with the same configured writers (paths, links,
@@ -231,8 +234,9 @@ type watchGroup struct {
 	runtime bool
 	// port: a [port tcp/<n>] section (ports.go).
 	port uint16
-	// narrow: a [narrow <path>] section (narrow.go).
-	narrow bool
+	// narrow: a [narrow <path>] section (narrow.go); readable: a [readable <path>] one (also narrow).
+	narrow   bool
+	readable bool
 	// secret, secretMatches: a [secret <name>] section; secretServiceBlock: [secret_service]
 	// (secrets.go).
 	secret             string
@@ -407,11 +411,12 @@ func openHeader(cfg *Config, group **watchGroup, line string, lineNo int) (bool,
 	if next := openBlock(cfg, line, lineNo); next != nil {
 		return true, switchGroup(cfg, group, next)
 	}
-	if path, ok, err := ParseNarrowSection(line); ok {
+	if path, readable, ok, err := ParseNestedSection(line); ok {
 		if err != nil {
 			return true, fmt.Errorf("daemon config line %d: %w", lineNo, err)
 		}
-		return true, switchGroup(cfg, group, &watchGroup{root: path, narrow: true, lineNo: lineNo})
+		return true, switchGroup(cfg, group, &watchGroup{root: path, narrow: true, readable: readable,
+			lineNo: lineNo})
 	}
 	if name, ok, err := ParseSecretSection(line); ok {
 		if err != nil {
@@ -830,10 +835,11 @@ func ResolvePendingPaths(cfg *Config) error {
 		r := cfg.Resources[i]
 		if r.PathPending {
 			if err := validateWatchTarget(r.Path, r.EncryptionRoot); err != nil {
-				if !r.ReadOnly {
+				// A lib_dir or [readable] dropped leaves its files to a stricter guard (or none: no secret).
+				if !r.ReadOnly && !r.Readable {
 					return fmt.Errorf("grouped watch path %s (encryption root %s): %w", r.Path, r.EncryptionRoot, err)
 				}
-				log.Warnf("daemon config: lib_dir %s (encryption root %s) not usable after unlock, ignoring: %v",
+				log.Warnf("daemon config: %s (encryption root %s) not usable after unlock, ignoring: %v",
 					r.Path, r.EncryptionRoot, err)
 				continue
 			}

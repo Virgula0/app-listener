@@ -69,6 +69,12 @@ type CandidateDir struct {
 	// location). A whitelisted binary not named loses every access inside. Made (0700, as the user)
 	// when missing at install, so the subtree is judged from the start.
 	Narrowed map[string]map[string][]string
+	// Readable are files or subtrees of each location every process may read (`[readable]`
+	// sections), same shape as Narrowed: the basenames named keep their events there, the rest of
+	// the whitelist may not modify them. Never secrets: a non-secret file other programs need. Never
+	// made: one missing is left out until a refresh finds it, its files staying under the location's
+	// list.
+	Readable map[string]map[string][]string
 	// Libs are extra libraries the entry's whitelisted binaries may load (`allow_lib`). Only needed
 	// for user-writable libraries at FIXED paths an app dlopen()s: root-owned system libs are
 	// auto-trusted and in-tree ones trusted by location. %HOME%/%USER% expand. Per-launch ephemeral
@@ -874,6 +880,13 @@ var Catalog = []CandidateDir{
 			// /proc/<pid>/fd, and Steam drops the connection (UI never starts) when that's refused.
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof":     nil,
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof": nil,
+		},
+		// Not a secret, read by programs Steam doesn't run as itself: SDL (every game, Proton's
+		// xalia and winebus) identifies Steam Input virtual pads from it. Steam rewrites it in
+		// place; a file it saves as temp + rename (libraryfolders.vdf) can't be readable: the
+		// rename onto a [readable] root crosses resources, which only the daemon may do.
+		Readable: map[string]map[string][]string{
+			"virtualgamepadinfo.txt": {"steam": nil},
 		},
 		// Steam loads hundreds of libraries that aren't root-owned (so none is auto-trusted): its
 		// shipped runtime (ubuntu12_*, linux64) and the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may

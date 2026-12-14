@@ -554,11 +554,12 @@ func (d *daemonUseCase) refuseRemovedResources(resources []daemonconfig.Resource
 	return nil
 }
 
-// libDirReleased reports whether the running resource i is a lib_dir whose root the kernel saw
-// deleted or moved by an allowed operation (only its writers): it holds no secret, so a reload may
-// drop it as a restart's parse does. A root still anchored, or any whitelist resource, stays.
+// libDirReleased reports whether the running resource i is a lib_dir or [readable] whose root the
+// kernel saw deleted or moved by an allowed operation (only its writers): it holds no secret, so a
+// reload may drop it as a restart's parse does. A live root stays, as a [narrow]'s does: the
+// parent reclaiming every inode of a dropped live tree isn't proven, so a restart drops it.
 func (d *daemonUseCase) libDirReleased(i int) (bool, error) {
-	if !d.resources[i].ReadOnly {
+	if !d.resources[i].ReadOnly && !d.resources[i].Readable {
 		return false, nil
 	}
 	_, alive, err := d.guards[i].RootAnchor()

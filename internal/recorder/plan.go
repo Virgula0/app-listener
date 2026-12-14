@@ -220,7 +220,8 @@ func guardedMatch(p string, base *daemonconfig.Config) (*daemonconfig.Resource, 
 		r := &base.Resources[i]
 		if r.NarrowOf != "" && (r == match || r.NarrowOf == p) {
 			// A recorded line would land in the parent's section, widening it, or miss the narrow.
-			return nil, fmt.Errorf("%s has a [narrow %s] section: edit daemon.conf by hand", p, r.Path)
+			kind := map[bool]string{true: "readable", false: "narrow"}[r.Readable]
+			return nil, fmt.Errorf("%s has a [%s %s] section: edit daemon.conf by hand", p, kind, r.Path)
 		}
 		if r == match {
 			continue

@@ -1110,8 +1110,9 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 	// lib_dir resource: every process must keep READING the tree (denying would break every binary
 	// loading the .so) while modifications stay whitelist-gated; the write monopoly is what makes
 	// the libraries trustworthy.
+	// A [readable] is read-only to all too, but gets none of a lib_dir's options below.
 	mode := guard.ModeWhitelist
-	if r.ReadOnly {
+	if r.ReadOnly || r.Readable {
 		mode = guard.ModeReadOnly
 	}
 
