@@ -1126,6 +1126,28 @@ func TestCatalogTrustsNoWineBinary(t *testing.T) {
 	}
 }
 
+// A Retired pattern must match no line the entry still produces, or every refresh drops what it adds.
+func TestCatalogRetiredPatternsAreNotProduced(t *testing.T) {
+	for i := range Catalog {
+		c := &Catalog[i]
+		var live []string
+		for p := range c.Whitelist {
+			live = append(live, p)
+		}
+		live = append(live, c.LibDirWriters...)
+		for _, rel := range c.LibDirRelPaths {
+			live = append(live, "%HOME%/"+rel)
+		}
+		for _, r := range c.Retired {
+			for _, l := range live {
+				if ok, err := filepath.Match(r, l); err != nil || ok {
+					t.Errorf("%s: retired %s matches its own pattern %s (err %v)", c.Name, r, l, err)
+				}
+			}
+		}
+	}
+}
+
 // Extension loaders, env and config flags that redirect an agent's token or load a config of its
 // caller's choosing, a multicall's embedded tools, and a browser's headless and remote-control switches.
 func TestCatalogAgentLaunchRules(t *testing.T) {

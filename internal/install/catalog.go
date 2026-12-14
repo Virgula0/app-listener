@@ -99,6 +99,10 @@ type CandidateDir struct {
 	// below dir for the entry's whitelisted binaries (guard_trust.bpf.c #3), which may then load such
 	// files with no allow_lib. dir must exist when the daemon (re)loads, or nothing is reserved.
 	ReservedLibs []string
+	// Retired are %HOME% patterns of whitelist, lib_binary and lib_dir lines an older catalog
+	// produced that are unsafe to keep: every refresh drops a matching line, hand-written or not
+	// (a refresh otherwise keeps a line no current pattern produces).
+	Retired []string
 	// ReservedNames are %HOME% patterns "<dir>/<name>" (as ReservedLibs) for files an app's code or
 	// updater trusts as input: reserved below dir for the entry's binaries (guard_trust.bpf.c #3), so
 	// no other process creates, replaces or writes one. Unlike ReservedLibs, never loadable code.
@@ -904,6 +908,17 @@ var Catalog = []CandidateDir{
 		Maintainer: ".local/share/Steam/steam.sh",
 		// The maintainer the daemon runs: only Steam may write it (and the ledger checks it at start).
 		ReservedNames: []string{"%HOME%/.local/share/Steam/steam.sh"},
+		// Wine (whitelist and lib_dir writer) and the Proton trees it loaded from: see Whitelist.
+		Retired: []string{
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver",
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader",
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader",
+			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver",
+			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader",
+			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader",
+			"%HOME%/.local/share/Steam/steamapps/common/Proton*/files/lib",
+			"%HOME%/.local/share/Steam/compatibilitytools.d",
+		},
 		// pressure-vessel OWNS the runtime trees above and rewrites them every launch: it hardlinks
 		// the runtime's ~6.6k files into a fresh `var/tmp-XXXXXX`, capsule-capture-libs symlinks
 		// host GPU drivers (libvdpau_nvidia.so, Vulkan layers, libc) into `overrides/lib/*`, and

@@ -101,6 +101,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	if opts.KeepExisting {
 		fresh = keepExisting(fresh, r)
 	}
+	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool { return entry.retired(*user, b.Path) })
 	log.Infof("re-scanned %s (%s) — %d whitelisted binaries", sectionPath, entry.Name, len(fresh))
 	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
 		return "", change, false, fmt.Errorf("live re-scan of %s produced an empty whitelist while the config "+
@@ -139,10 +140,13 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 
 // staleLibLine reports a lib_dir / lib_binary line that entry's own patterns produce and that
 // can't serve: a lib_binary that is a "#!" script (never matches), or, when vanished, a path that
-// is gone (an app version its updater removed; the refresh re-adds it if it returns). A
-// hand-written line, or any error but ENOENT, keeps it.
+// is gone (an app version its updater removed; the refresh re-adds it if it returns), and, always,
+// a Retired one. A hand-written line, or any error but ENOENT, keeps it.
 func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path string) bool {
 	return func(keyword, path string) bool {
+		if entry.retired(u, path) {
+			return true
+		}
 		var patterns []string
 		stat := os.Stat // a symlinked writer resolves like ExpandLibDirWriters
 		switch keyword {
@@ -171,6 +175,13 @@ func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path
 		_, err := stat(path)
 		return errors.Is(err, fs.ErrNotExist)
 	}
+}
+
+func (c *CandidateDir) retired(u User, path string) bool {
+	return slices.ContainsFunc(c.Retired, func(p string) bool {
+		ok, err := filepath.Match(expandPlaceholders(p, u.Name, u.Home), path)
+		return err == nil && ok
+	})
 }
 
 // keepExisting adds to fresh every whitelist line of r whose file still exists, events kept. A
