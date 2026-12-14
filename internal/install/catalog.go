@@ -853,13 +853,13 @@ var Catalog = []CandidateDir{
 	// alone).
 	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
 		Whitelist: map[string][]string{
-			"/usr/bin/steam":                                                    nil,
-			"/usr/bin/steamwebhelper":                                           nil,
-			"/usr/lib/steam/steam":                                              nil,
-			"%HOME%/.local/share/Steam/*/steam":                                 nil,
-			"%HOME%/.local/share/Steam/*/steamwebhelper":                        nil,
-			"%HOME%/.local/share/Steam/*/gameoverlayui":                         nil,
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver": nil,
+			"/usr/bin/steam":                                                                     nil,
+			"/usr/bin/steamwebhelper":                                                            nil,
+			"/usr/lib/steam/steam":                                                               nil,
+			"%HOME%/.local/share/Steam/*/steam":                                                  nil,
+			"%HOME%/.local/share/Steam/*/steamwebhelper":                                         nil,
+			"%HOME%/.local/share/Steam/*/gameoverlayui":                                          nil,
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver":                  nil,
 			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader":     nil,
 			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader": nil,
 			// Wine's WoW64 mode (PROTON_USE_WOW64=1, default in newer Proton) runs every process
@@ -873,6 +873,11 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver": nil,
 			"/usr/bin/lsof": nil,
 			"/usr/bin/ps":   nil,
+			// The SteamRT3 client runs in its container, where /usr/bin/lsof is the runtime's own:
+			// it names the peer of every webhelper IPC socket by reading the tainted webhelper's
+			// /proc/<pid>/fd, and Steam drops the connection (UI never starts) when that's refused.
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof":     nil,
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof": nil,
 		},
 		// Steam loads hundreds of libraries that aren't root-owned (so none is auto-trusted): its
 		// shipped runtime (ubuntu12_*, linux64), Proton/Wine builds under compatibilitytools.d, and
@@ -932,8 +937,10 @@ var Catalog = []CandidateDir{
 		// linux64, steamrt64; steamwebhelper keeps CEF state beside itself (ubuntu12_64); the
 		// overlay and Proton's wine live and write inside them. A [libraries] lib_dir inherits no
 		// whitelist, so these are the unrestricted Whitelist entries the old nested form let write,
-		// minus lsof (never writes) and shell-script launchers (they run as their interpreter's
-		// inode).
+		// minus the host lsof (never writes) and shell-script launchers (they run as their
+		// interpreter's inode). The runtime's own lsof is listed although it never writes either: a
+		// lib_dir's writers are its only loaders (it loads libselinux from var/tmp-XXXXXX), and
+		// it gives pressure-vessel, the lib_dir's updater, the right to unlink its hard links.
 		LibDirWriters: []string{
 			"%HOME%/.local/share/Steam/*/steam",
 			"%HOME%/.local/share/Steam/*/steamwebhelper",
@@ -952,6 +959,8 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/*-capsule-capture-libs",
 			"%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/pv-*",
 			"%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/srt-*",
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof",
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof",
 		}},
 
 	// --- System-level paths (probed once, not per user; ssh-guard template) ---
