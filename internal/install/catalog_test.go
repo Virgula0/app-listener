@@ -1184,7 +1184,7 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 func TestCatalogNarrowedNameWhitelistedBinaries(t *testing.T) {
 	for i := range Catalog {
 		e := &Catalog[i]
-		for rel, spec := range e.Narrowed {
+		for rel, spec := range nestedSpecs(e) {
 			if filepath.IsAbs(rel) || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
 				t.Errorf("%s: narrowed path %q is not a clean relative path", e.Name, rel)
 			}
@@ -1208,6 +1208,55 @@ func TestCatalogNarrowedNameWhitelistedBinaries(t *testing.T) {
 					t.Errorf("%s: narrowed %s names %s, which the entry doesn't whitelist", e.Name, rel, base)
 				}
 			}
+		}
+	}
+}
+
+// nestedSpecs is e's Narrowed and Readable specs; a path in both is reported.
+func nestedSpecs(e *CandidateDir) map[string]map[string][]string {
+	out := maps.Clone(e.Narrowed)
+	if out == nil {
+		out = map[string]map[string][]string{}
+	}
+	for rel, spec := range e.Readable {
+		if _, dup := out[rel]; dup {
+			out[rel+" (narrowed and readable)"] = nil
+		}
+		out[rel] = spec
+	}
+	return out
+}
+
+// A Readable spec names whole lines: no event list, and only binaries the location gives every event.
+func TestCatalogReadableNamesUnrestrictedLines(t *testing.T) {
+	for i := range Catalog {
+		e := &Catalog[i]
+		for rel, spec := range e.Readable {
+			for base, events := range spec {
+				if len(events) > 0 {
+					t.Errorf("%s: readable %s gives %s an event list", e.Name, rel, base)
+				}
+				for path, parent := range e.Whitelist {
+					if filepath.Base(path) == base && len(parent) > 0 {
+						t.Errorf("%s: readable %s names %s, restricted to %v in the location", e.Name, rel, path, parent)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Steam's readable file is the one every game's SDL reads; its credentials, and libraryfolders.vdf
+// (saved by temp + rename, which a [readable] root refuses), stay under the full whitelist.
+func TestCatalogSteamReadable(t *testing.T) {
+	e := catalogEntry(t, "Steam")
+	got := slices.Sorted(maps.Keys(e.Readable))
+	if want := []string{"virtualgamepadinfo.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("Steam readable = %v, want %v", got, want)
+	}
+	for _, secret := range []string{"config.vdf", "loginusers.vdf", "registry.vdf", "localconfig.vdf"} {
+		if _, ok := e.Readable[secret]; ok {
+			t.Errorf("%s is a credential file", secret)
 		}
 	}
 }

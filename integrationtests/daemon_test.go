@@ -93,8 +93,10 @@ func watchPathsInConfig(config string) []string {
 			continue
 		}
 		head, ok := strings.CutPrefix(line, "[watch ")
-		if !ok {
-			head, ok = strings.CutPrefix(line, "[narrow ")
+		for _, nested := range []string{"[narrow ", "[readable "} {
+			if !ok {
+				head, ok = strings.CutPrefix(line, nested)
+			}
 		}
 		if !ok || !strings.HasSuffix(line, "]") {
 			continue

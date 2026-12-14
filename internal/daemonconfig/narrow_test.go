@@ -111,3 +111,103 @@ func TestNarrowSectionPendingInLockedVault(t *testing.T) {
 		t.Fatalf("lines = %+v", ev)
 	}
 }
+
+func TestReadableSectionParsed(t *testing.T) {
+	root := narrowTree(t)
+	conf := filepath.Join(root, "gpg.conf")
+	cfg, err := Load(writeConfig(t, narrowParentSection(root, false)+
+		"\n[readable \""+conf+"\"]\n/usr/bin/gpg-agent\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Resources) != 2 {
+		t.Fatalf("resources = %+v", cfg.Resources)
+	}
+	r := cfg.Resources[1]
+	if r.Path != conf || r.NarrowOf != root || !r.Readable || r.ReadOnly || r.MovePeer() != 0 ||
+		len(r.Binaries)+len(r.PendingBinaries) != 1 {
+		t.Errorf("readable = %+v", r)
+	}
+	if cfg.Resources[0].Readable {
+		t.Errorf("parent marked readable: %+v", cfg.Resources[0])
+	}
+}
+
+// An unusable [readable] target leaves its files to the parent's stricter whitelist: skipped, not
+// fatal (Steam may delete its file); config mistakes stay errors.
+func TestReadableSectionTargetSkipped(t *testing.T) {
+	root := narrowTree(t)
+	parent := narrowParentSection(root, false)
+	conf := filepath.Join(root, "gpg.conf")
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(conf, link); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(root, "hard")
+	if err := os.WriteFile(hard, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(hard, filepath.Join(root, "hard2")); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"missing":     filepath.Join(root, "virtualgamepadinfo.txt"),
+		"symlink":     link,
+		"hard-linked": hard,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(writeConfig(t, parent+"[readable "+target+"]\n/usr/bin/gpg-agent\n"))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if len(cfg.Resources) != 1 {
+				t.Fatalf("an unusable [readable] must be skipped: %+v", cfg.Resources)
+			}
+		})
+	}
+}
+
+func TestReadableSectionRefused(t *testing.T) {
+	root := narrowTree(t)
+	keys := filepath.Join(root, "private-keys-v1.d")
+	conf := filepath.Join(root, "gpg.conf")
+	parent := narrowParentSection(root, false)
+	for name, text := range map[string]string{
+		"not in the parent":      parent + "[readable " + conf + "]\n/usr/bin/ssh\n",
+		"wider than the parent":  parent + "[readable " + conf + "]\n/usr/bin/gpgconf READ,WRITE\n",
+		"an event list":          parent + "[readable " + conf + "]\n/usr/bin/gpg-agent WRITE\n",
+		"parent line has a list": parent + "[readable " + conf + "]\n/usr/bin/gpgconf\n",
+		"outside any tree":       parent + "[readable " + t.TempDir() + "]\n/usr/bin/gpg-agent\n",
+		"a directive":            parent + "[readable " + conf + "]\nneed_encryption: false\n",
+		"relative":               parent + "[readable gnupg/gpg.conf]\n/usr/bin/gpg-agent\n",
+		"readable in narrow": parent + "[narrow " + keys + "]\n/usr/bin/gpg-agent\n" +
+			"[readable " + keys + "/sub]\n/usr/bin/gpg-agent\n",
+		"narrow in readable": parent + "[readable " + keys + "]\n/usr/bin/gpg-agent\n" +
+			"[narrow " + keys + "/sub]\n/usr/bin/gpg-agent\n",
+		"twice": parent + "[readable " + conf + "]\n/usr/bin/gpg-agent\n[narrow " + conf + "]\n/usr/bin/gpg-agent\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.Mkdir(filepath.Join(keys, "sub"), 0o700); err != nil && !os.IsExist(err) {
+				t.Fatal(err)
+			}
+			if _, err := Load(writeConfig(t, text)); err == nil {
+				t.Fatalf("must be refused:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestReadableSectionPendingDroppedAfterUnlock(t *testing.T) {
+	root := narrowTree(t)
+	hidden := filepath.Join(root, "not-yet-visible")
+	cfg, err := Load(writeConfig(t, narrowParentSection(root, true)+"[readable "+hidden+"]\n/usr/bin/gpg-agent\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Resources[1].PathPending || !cfg.Resources[1].Readable {
+		t.Fatalf("readable = %+v", cfg.Resources[1])
+	}
+	if err := ResolvePendingPaths(cfg); err != nil || len(cfg.Resources) != 1 {
+		t.Fatalf("a [readable] missing after unlock is dropped: %v %+v", err, cfg.Resources)
+	}
+}

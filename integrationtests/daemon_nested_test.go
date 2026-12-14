@@ -274,3 +274,147 @@ func (s *IntegrationSuite) TestDaemon_Narrow_ConfigRefused() {
 		s.Require().NotContainsf(out, "rc=124", "%s: must refuse at load, not run: %s", name, out)
 	}
 }
+
+// readableConfig: perl, tee, mv and rm may change both /outer and its [readable] file, dd only
+// /outer; every other process may only read the file.
+const readableConfig = `[watch /outer]
+need_encryption: false
+/usr/bin/perl
+/usr/bin/tee
+/usr/bin/mv
+/usr/bin/rm
+/usr/bin/dd
+
+[readable /outer/pad.txt]
+/usr/bin/perl
+/usr/bin/tee
+/usr/bin/mv
+/usr/bin/rm`
+
+const readableMarker = "READABLE-SECRET-MARKER-0123456789"
+
+// renameat2 is syscall 316 on amd64; flag 2 is RENAME_EXCHANGE.
+const perlExchange = `syscall(316, -100, "/outer/secret", -100, "/outer/pad.txt", 2) == 0 or die "exchange: $!\n"; ` +
+	`print "exchanged\n"`
+
+func (s *IntegrationSuite) assertReadableHolds(c testcontainers.Container, when, content string) {
+	for name, cmd := range map[string]string{
+		"cat":  "cat /outer/pad.txt",
+		"stat": "stat -c size=%s /outer/pad.txt",
+		"head": "head -c 64 /outer/pad.txt",
+	} {
+		code, out := s.exec(c, []string{"sh", "-c", cmd})
+		s.Require().Equalf(0, code, "%s: any process must %s the readable file: %s", when, name, out)
+		if name != "stat" {
+			s.Require().Containsf(out, content, "%s: %s read the wrong content: %s", when, name, out)
+		}
+	}
+	code, out := s.exec(c, []string{"sh", "-c", "cat /outer/secret"})
+	s.Require().NotEqualf(0, code, "%s: the tree around it must stay guarded: %s", when, out)
+
+	for name, cmd := range map[string]string{
+		"append as a stranger":     "echo x >> /outer/pad.txt",
+		"truncate as a stranger":   ": > /outer/pad.txt",
+		"hardlink it out":          "ln /outer/pad.txt /tmp/padlink",
+		"move the secret onto it":  "mv /outer/secret /outer/pad.txt",
+		"move it into the tree":    "mv /outer/pad.txt /outer/pad2",
+		"copy the secret onto it":  "cp /outer/secret /outer/pad.txt",
+		"plant a symlink over it":  "ln -sf /outer/secret /outer/pad.txt",
+		"write it as parent-only":  "echo x | dd of=/outer/pad.txt oflag=append conv=notrunc status=none",
+		"rename the secret onto":   "perl -e 'rename(\"/outer/secret\",\"/outer/pad.txt\") or die \"rename: $!\\n\"'",
+		"exchange with the secret": "perl -e '" + perlExchange + "'",
+	} {
+		code, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: must not %s: %s", when, name, out)
+	}
+	_, out = s.exec(c, []string{"sh", "-c", "cat /outer/pad.txt; ls /tmp/padlink /outer/pad2 2>&1"})
+	s.Require().NotContainsf(out, readableMarker, "%s: the secret reached the readable file: %s", when, out)
+	s.Require().Containsf(out, content, "%s: a denied operation changed it: %s", when, out)
+}
+
+// A [readable] file is open to every reader, and only its own lines may change it: the secret beside
+// it can't be moved, exchanged, copied or symlinked onto it, nor it be moved into the tree, and a
+// reload keeps that. Its writer may rewrite it in place.
+func (s *IntegrationSuite) TestDaemon_Readable_FileOpenToReadersOnly() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	// The live config sits outside the self-guarded /etc/app-listener, so the test can rewrite it.
+	const live = "/tmp/readable.conf"
+	writeLive := func(body string) {
+		code, out := s.exec(c, []string{"sh", "-c", "cat > " + live + " <<'EOF'\n" + body + "\nEOF"})
+		s.Require().Equalf(0, code, "writing %s: %s", live, out)
+	}
+	s.exec(c, []string{"sh", "-c", "mkdir -p /outer /etc/app-listener && echo PADINFO > /outer/pad.txt && " +
+		"echo " + readableMarker + " > /outer/secret && cat > /etc/app-listener/daemon.conf <<'EOF'\n" +
+		readableConfig + "\nEOF"})
+	writeLive(readableConfig)
+	s.launchDaemon(c, "--config", live)
+	s.awaitDaemonUp(c, readableConfig)
+	s.assertReadableHolds(c, "after start", "PADINFO")
+
+	code, out := s.exec(c, []string{"sh", "-c", "echo PADNEW | tee /outer/pad.txt"})
+	s.Require().Equalf(0, code, "its writer must rewrite it in place: %s", out)
+	s.assertReadableHolds(c, "after a rewrite", "PADNEW")
+
+	s.sigDaemon(c, "HUP")
+	s.awaitReloads(c, 1)
+	s.assertReadableHolds(c, "after a reload", "PADNEW")
+
+	// A reload never drops a live section (a restart does): refused, the running config stays.
+	writeLive(readableConfig[:strings.Index(readableConfig, "[readable")])
+	s.sigDaemon(c, "HUP")
+	refused := false
+	for dl := time.Now().Add(daemonShutdownTimeout); time.Now().Before(dl) && !refused; {
+		refused = strings.Contains(s.readDaemonLog(c), reloadRefused)
+		time.Sleep(200 * time.Millisecond)
+	}
+	s.Require().Truef(refused, "dropping a live [readable] must be refused, log:\n%s", s.readDaemonLog(c))
+	s.assertReadableHolds(c, "after a refused reload", "PADNEW")
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// A [readable] target that is missing is skipped, not fatal; one its writer removes is released by a
+// reload. Either way a file made at its name later follows the parent's whitelist.
+func (s *IntegrationSuite) TestDaemon_Readable_MissingFallsBackToParent() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	parentOnly := readableConfig[:strings.Index(readableConfig, "[readable")]
+	s.exec(c, []string{"sh", "-c", "mkdir -p /outer /etc/app-listener && echo " + readableMarker +
+		" > /outer/secret && cat > /etc/app-listener/daemon.conf <<'EOF'\n" + readableConfig + "\nEOF"})
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, parentOnly)
+	s.Require().Contains(s.readDaemonLog(c), "[readable /outer/pad.txt] ignored")
+	s.exec(c, []string{"sh", "-c", "echo " + readableMarker + " | tee /outer/pad.txt"})
+	code, out := s.exec(c, []string{"sh", "-c", "cat /outer/pad.txt"})
+	s.Require().NotEqualf(0, code, "a file made after a skipped [readable] is the parent's: %s", out)
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout))
+
+	s.exec(c, []string{"sh", "-c", "echo PADINFO > /outer/pad.txt"})
+	s.startDaemon(c, readableConfig)
+	code, out = s.exec(c, []string{"sh", "-c", "cat /outer/pad.txt"})
+	s.Require().Equalf(0, code, "readable once it exists: %s", out)
+	code, out = s.exec(c, []string{"sh", "-c", "rm /outer/pad.txt"})
+	s.Require().Equalf(0, code, "its writer may remove it: %s", out)
+	s.sigDaemon(c, "HUP")
+	s.awaitReloads(c, 1)
+	s.exec(c, []string{"sh", "-c", "echo " + readableMarker + " | tee /outer/pad.txt"})
+	code, out = s.exec(c, []string{"sh", "-c", "cat /outer/pad.txt"})
+	s.Require().NotEqualf(0, code, "a released [readable]'s name follows the parent: %s", out)
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// awaitReloads waits until the daemon logged n completed reloads, failing on a refused one.
+func (s *IntegrationSuite) awaitReloads(c testcontainers.Container, n int) {
+	for dl := time.Now().Add(daemonShutdownTimeout); time.Now().Before(dl); {
+		l := s.readDaemonLog(c)
+		s.Require().NotContainsf(l, reloadRefused, "a reload was refused:\n%s", l)
+		if strings.Count(l, reloadEnd) >= n {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	s.Require().Failf("reload did not finish", "log:\n%s", s.readDaemonLog(c))
+}

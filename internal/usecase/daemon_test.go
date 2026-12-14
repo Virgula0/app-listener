@@ -1073,6 +1073,42 @@ func TestDaemonUseCaseReloadRefusesDroppingLiveLibDir(t *testing.T) {
 	}
 }
 
+// A [readable] its writer deleted is released like a lib_dir; a [narrow] never is (its files hold
+// secrets narrower than the parent's list).
+func TestDaemonUseCaseReloadReleasesOnlyReadableNested(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		readable bool
+	}{{"readable", true}, {"narrow", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			nested := daemonconfig.Resource{Path: "/a/f", NarrowOf: "/a", Readable: tc.readable}
+			oldA, oldN := newFakeGuardRepo(), newFakeGuardRepo()
+			oldN.anchor = guard.GuardInodeKey{Dev: 1, Ino: 10} // alive=false: its writer deleted it
+			d := startDaemon(t, newFakeVault("/a"), []daemonconfig.Resource{resource("/a"), nested},
+				[]repository.GuardRepository{oldA, oldN})
+			err := d.Reload([]daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{newFakeGuardRepo()})
+			if tc.readable != (err == nil) {
+				t.Fatalf("Reload = %v", err)
+			}
+		})
+	}
+}
+
+// A live [readable] root isn't dropped by a reload, as a [narrow]'s isn't: a restart drops it.
+func TestDaemonUseCaseReloadRefusesDroppingLiveReadable(t *testing.T) {
+	nested := daemonconfig.Resource{Path: "/a/f", NarrowOf: "/a", Readable: true}
+	oldA, oldN := newFakeGuardRepo(), newFakeGuardRepo()
+	oldN.anchor, oldN.anchorAlive = guard.GuardInodeKey{Dev: 1, Ino: 10}, true
+	d := startDaemon(t, newFakeVault("/a"), []daemonconfig.Resource{resource("/a"), nested},
+		[]repository.GuardRepository{oldA, oldN})
+	if err := d.Reload([]daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{newFakeGuardRepo()}); err == nil {
+		t.Fatal("a live [readable] must not be dropped by a reload")
+	}
+	if oldN.isStopped() {
+		t.Error("the running [readable] guard must be kept")
+	}
+}
+
 func TestDaemonUseCaseReloadThenStop(t *testing.T) {
 	vault := newFakeVault("/a", "/b")
 	old := newFakeGuardRepo()

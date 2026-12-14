@@ -121,3 +121,75 @@ func TestSyncNarrowsKeepsConfigLoadable(t *testing.T) {
 		t.Errorf("not idempotent:\n%s\n---\n%s", text, again)
 	}
 }
+
+var steamLikeEntry = CandidateDir{Name: "steamish", Readable: map[string]map[string][]string{
+	"virtualgamepadinfo.txt": {"steam": nil},
+	"libraryfolders.vdf":     {"steam": nil},
+}}
+
+var steamLikeAllow = []BinaryRule{{Path: "/usr/bin/steam"}, {Path: "/usr/bin/steamwebhelper"},
+	{Path: "/opt/steam", Events: []string{"READ"}}}
+
+func TestGeneratedReadableLoads(t *testing.T) {
+	dir := t.TempDir()
+	pad := filepath.Join(dir, "virtualgamepadinfo.txt")
+	if err := os.WriteFile(pad, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(dir, "libraryfolders.vdf")
+	if err := os.WriteFile(lib, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(lib, filepath.Join(dir, "x")); err != nil {
+		t.Fatal(err)
+	}
+	sections := steamLikeEntry.NarrowSectionsFor(dir, steamLikeAllow)
+	if len(sections) != 1 || sections[0].Path != pad || !sections[0].Readable {
+		t.Fatalf("only the single-link file is readable: %+v", sections)
+	}
+	text := GenerateConf([]Section{{Path: dir, Allow: steamLikeAllow, Narrows: sections}}, nil)
+	if !strings.Contains(text, "[readable ") {
+		t.Fatalf("no [readable] header:\n%s", text)
+	}
+	cfg := mustParse(t, text)
+	if len(cfg.Resources) != 2 || !cfg.Resources[1].Readable || cfg.Resources[1].NarrowOf != dir {
+		t.Fatalf("resources = %+v", cfg.Resources)
+	}
+	lines := slices.Concat(cfg.Resources[1].Binaries, cfg.Resources[1].PendingBinaries)
+	if len(lines) != 1 || filepath.Base(lines[0].Path) != "steam" {
+		t.Fatalf("readable lines = %+v", lines)
+	}
+}
+
+// A refresh drops the entry's [readable] whose file is gone, keeps a hand-written one, and adds it
+// back once the file exists.
+func TestSyncNarrowsReadableFollowsTarget(t *testing.T) {
+	dir := t.TempDir()
+	pad := filepath.Join(dir, "virtualgamepadinfo.txt")
+	if err := os.WriteFile(pad, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hand := filepath.Join(dir, "hand.txt")
+	if err := os.WriteFile(hand, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text := GenerateConf([]Section{{Path: dir, Allow: steamLikeAllow,
+		Narrows: steamLikeEntry.NarrowSectionsFor(dir, steamLikeAllow)}}, nil) +
+		"\n[readable \"" + hand + "\"]\n\"/usr/bin/steam\"\n"
+	mustParse(t, text)
+
+	if err := os.Remove(pad); err != nil {
+		t.Fatal(err)
+	}
+	gone := SyncNarrows(text, dir, &steamLikeEntry, steamLikeAllow)
+	if strings.Contains(gone, pad) || !strings.Contains(gone, hand) {
+		t.Fatalf("vanished target must go, hand-written one stay:\n%s", gone)
+	}
+	if err := os.WriteFile(pad, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	back := SyncNarrows(gone, dir, &steamLikeEntry, steamLikeAllow)
+	if cfg := mustParse(t, back); len(cfg.Resources) != 3 {
+		t.Fatalf("resources = %+v\n%s", cfg.Resources, back)
+	}
+}
