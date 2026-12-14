@@ -7,7 +7,8 @@ import (
 
 // A whitelisted ssh client must not hand a guarded key to its caller: ssh-add sends the keys it reads
 // to whatever agent SSH_AUTH_SOCK names (it may reach only an agent inside a guarded tree), and ssh
-// and sshd print every line of a config they can't parse (ssh -F, sshd run by anyone but root).
+// and sshd print every line of a config they can't parse (ssh -F, sshd run by anyone but root), and
+// ssh-keygen -R/-H copy the file -f names beside that name.
 func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
@@ -23,9 +24,13 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		return s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c", cmd})
 	}
 	code, out = s.exec(c, []string{"sh", "-c", "(id -u 1000 >/dev/null 2>&1 || useradd -u 1000 -m u1000) && " +
-		"mkdir -p /etc/app-listener /exploits /home/u1000 && chown 1000:1000 /home/u1000"})
+		"mkdir -p /etc/app-listener /exploits /home/u1000 && chown 1000:1000 /home/u1000 && " +
+		// ssh-keygen finds ~/.ssh/known_hosts through passwd: ubuntu's image already has a uid 1000.
+		"usermod -d /home/u1000 \"$(id -nu 1000)\""})
 	s.Require().Equalf(0, code, "setup: %s", out)
-	code, out = asUser("mkdir -m 700 -p " + ssh + " && ssh-keygen -q -t ed25519 -N '' -f " + ssh + "/id_ed25519")
+	code, out = asUser("mkdir -m 700 -p " + ssh + " && ssh-keygen -q -t ed25519 -N '' -f " + ssh + "/id_ed25519" +
+		" && echo \"x $(cut -d' ' -f1,2 " + ssh + "/id_ed25519.pub)\" > " + ssh + "/known_hosts" +
+		" && mkdir /tmp/kh && ln -s " + ssh + "/id_ed25519 /tmp/kh/k")
 	s.Require().Equalf(0, code, "keygen: %s", out)
 	_, key := s.exec(c, []string{"sed", "-n", "2p", ssh + "/id_ed25519"})
 	key = strings.TrimSpace(key)
@@ -87,6 +92,19 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		_, out = asUser(cmd + " 2>&1")
 		s.Require().NotContainsf(strings.ToLower(out), strings.ToLower(key[:24]), "%s printed the key: %s", cmd, out)
 	}
+	// -R/-H copy every line of the file -f names to a temp file beside that name, here /tmp/kh: an
+	// "invalid line" report means ssh-keygen read the key, so its copy was written there.
+	for _, cmd := range []string{
+		"ssh-keygen -R x -f /tmp/kh/k", "ssh-keygen -f /tmp/kh/k -R x", "ssh-keygen -Hf /tmp/kh/k",
+		"ssh-keygen -qRx -f/tmp/kh/k",
+	} {
+		_, out = asUser(cmd + " 2>&1")
+		s.Require().NotContainsf(out, "invalid line", "%s read the key: %s\n%s", cmd, out, s.readDaemonLog(c))
+	}
+	s.requireDaemonDenial(c, "ARGV", "ssh-keygen")
+	code, out = asUser("ssh-keygen -R x 2>&1")
+	s.Require().Equalf(0, code, "ssh-keygen -R on ~/.ssh/known_hosts: %s\n%s", out, s.readDaemonLog(c))
+	s.Require().Containsf(out, "updated", "ssh-keygen -R on ~/.ssh/known_hosts: %s", out)
 
 	s.capturePID(c, "setpriv --reuid=1000 --regid=1000 --clear-groups nohup ssh-agent -D -a "+ssh+"/agent.sock "+
 		">/tmp/agent.log 2>&1 &")
