@@ -393,7 +393,8 @@ func TestRefreshCatalogKeepsLibLinesOfLockedLookingVault(t *testing.T) {
 
 // A Retired pattern is a line an older catalog produced that is unsafe to keep (Steam's Wine
 // preloader let `wine cmd` read the tree): every refresh drops it from the whitelist and the
-// [libraries] block, though its file exists and no current pattern produces it.
+// [libraries] block, though its file exists and no current pattern produces it. An old lib_dir
+// stays: a reload refuses to drop a live one, and would reject the whole refreshed config.
 func TestRefreshCatalogDropsRetiredLines(t *testing.T) {
 	home := t.TempDir()
 	steam := filepath.Join(home, ".local/share/Steam")
@@ -433,12 +434,13 @@ func TestRefreshCatalogDropsRetiredLines(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, p := range []string{preloader, filepath.Join(proton, "files/lib"), ge} {
+		for _, p := range []string{preloader} {
 			if strings.Contains(text, `"`+p+`"`) {
 				t.Errorf("KeepExisting=%v: retired %s survived the refresh:\n%s", keep, p, text)
 			}
 		}
-		for _, l := range []string{`"` + helper + `"`, `lib_dir "` + steamui + `"`, `lib_binary "` + helper + `"`} {
+		for _, l := range []string{`"` + helper + `"`, `lib_dir "` + steamui + `"`, `lib_binary "` + helper + `"`,
+			`lib_dir "` + filepath.Join(proton, "files/lib") + `"`, `lib_dir "` + ge + `"`} {
 			if !strings.Contains(text, l) {
 				t.Errorf("KeepExisting=%v: %s was dropped:\n%s", keep, l, text)
 			}

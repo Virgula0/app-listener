@@ -123,9 +123,12 @@ keeping lines whose binary still exists. In the app's `[libraries]` block it als
 directory the updater removed). Hand-written lines stay, and nothing is dropped from an encrypted
 section that shows no library directory at all (its vault looks locked).
 
-Both refreshes always drop a line an older catalog produced and a newer one retired as unsafe,
-hand-written or not, from the whitelist and from the `[libraries]` block: Steam's Wine lines
-(`wine-preloader`, `wine64-preloader`, `wineserver`) and the Proton `lib_dir`s they loaded from.
+Both refreshes always drop a binary line an older catalog produced and a newer one retired as
+unsafe, hand-written or not, from the whitelist and from the `[libraries]` block (`lib_binary`):
+Steam's Wine lines (`wine-preloader`, `wine64-preloader`, `wineserver`). A `lib_dir` is never
+retired, since a reload refuses to stop guarding a live tree: the Proton `lib_dir`s an older catalog
+added (`steamapps/common/Proton*/files/lib`, `compatibilitytools.d`) stay read-only until you stop
+the daemon, delete those lines, and start it again.
 
 `daemon.conf` is rewritten only while it still holds the configuration the daemon runs, then
 reloaded in-process. The journal shows:

@@ -141,10 +141,10 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 // staleLibLine reports a lib_dir / lib_binary line that entry's own patterns produce and that
 // can't serve: a lib_binary that is a "#!" script (never matches), or, when vanished, a path that
 // is gone (an app version its updater removed; the refresh re-adds it if it returns), and, always,
-// a Retired one. A hand-written line, or any error but ENOENT, keeps it.
+// a Retired lib_binary. A hand-written line, or any error but ENOENT, keeps it.
 func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path string) bool {
 	return func(keyword, path string) bool {
-		if entry.retired(u, path) {
+		if keyword == daemonconfig.DirectiveLibBinary && entry.retired(u, path) {
 			return true
 		}
 		var patterns []string
