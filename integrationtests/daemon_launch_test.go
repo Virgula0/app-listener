@@ -449,25 +449,30 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 
 	const gh, tool, goread = "/opt/rt/bin/gh", "/opt/rt/bin/tool", "/opt/rt/bin/goread"
 	const gpg, kubectl, rclone = "/opt/rt/bin/gpg", "/opt/rt/bin/kubectl", "/opt/rt/bin/rclone"
-	const firefox, lncli = "/opt/rt/bin/firefox", "/opt/rt/bin/lncli"
+	const firefox, lncli, claude = "/opt/rt/bin/firefox", "/opt/rt/bin/lncli", "/opt/rt/bin/claude"
 	const corpCA = "/etc/corp-ca.pem"
 	s.exec(c, []string{"mkdir", "-p", "/exploits", "/opt/rt/bin"})
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), gh, 0o755),
 		"copy launch_probe_plain (run make -C integrationtests/exploits)")
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, goread, 0o755))
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener && printf '" + launchMarker +
-		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + kubectl + " " + rclone + " " + firefox + " " + lncli + "; do cp " + gh +
-		" $b; done && echo ca > " + corpCA + " 2>&1"})
+		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + kubectl + " " + rclone + " " + firefox + " " + lncli + " " + claude + "; do cp " + gh +
+		" $b; done && ln -s " + claude + " /tmp/rg && ln -s " + claude + " /tmp/claude-rg && echo ca > " + corpCA + " 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.startDaemon(c, "[launch_rules]\ndeny_args "+tool+" export --all\nwarn_env "+tool+" NOTE_ME\n"+
 		"deny_args "+tool+" --frob[nicate]\n"+
 		"allow_env SSL_CERT_FILE="+corpCA+"\nallow_env SSL_CERT_FILE=/tmp/user-ca.pem\n\n"+
-		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+kubectl+"\n"+rclone+"\n"+firefox+"\n"+lncli)
+		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+kubectl+"\n"+rclone+"\n"+firefox+"\n"+lncli+"\n"+claude)
 
 	run := func(cmd string) string {
 		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
 		return out
 	}
+	// as runs claude with argv[0] set to name (bash's exec -a).
+	as := func(name string) string {
+		return "bash -c 'exec -a " + name + " " + claude + " read " + launchSecret + "'"
+	}
+	longDir := "/" + strings.Repeat("d", 300)
 	check := func(when string) {
 		for what, cmd := range map[string]string{
 			"a clean launch":            gh + " read " + launchSecret,
@@ -490,6 +495,13 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"Firefox's log file alone":  firefox + " -MOZ_LOG_FILE=/tmp/l read " + launchSecret,
 			// Firefox's log switch is matched case-sensitively (LogCommandLineHandler), unlike its flags.
 			"a -moz_log Firefox ignores": firefox + " -moz_log=nsHttp:5 read " + launchSecret,
+			"a clean claude":             claude + " -p hi read " + launchSecret,
+			"claude by its own name":     as("claude"),
+			"claude by a path":           as("/usr/local/bin/claude"),
+			"claude as a name like rg":   as("rg.sh"),
+			"claude as ripgrep":          as("ripgrep"),
+			"a symlink named like rg":    "/tmp/claude-rg read " + launchSecret,
+			"another binary named rg":    "bash -c 'exec -a rg " + gh + " read " + launchSecret + "'",
 		} {
 			s.Require().Containsf(run(cmd), "STOLEN|"+launchMarker, "%s: %s must read its resource\ndaemon log:\n%s",
 				when, what, s.readDaemonLog(c))
@@ -540,6 +552,20 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"lncli sendcoins":                lncli + " sendcoins --addr x read " + launchSecret,
 			"lncli bakemacaroon":             lncli + " bakemacaroon read " + launchSecret,
 			"lncli -rpcserver=":              lncli + " -rpcserver=evil:10009 getinfo read " + launchSecret,
+			// claude runs its embedded ripgrep, ugrep and bfs by argv[0]'s basename or ARGV0.
+			"claude as rg":                 as("rg"),
+			"claude as /tmp/ugrep":         as("/tmp/ugrep"),
+			"claude as ./ug":               as("./ug"),
+			"claude as bfs":                as("bfs"),
+			"a symlink named rg":           "/tmp/rg read " + launchSecret,
+			"ARGV0 on claude":              "ARGV0=rg " + claude + " read " + launchSecret,
+			"an argv[0] past the buffer":   as(longDir + "/rg"),
+			"a long argv[0] of any name":   as(longDir + "/claude"),
+			"ANTHROPIC_BASE_URL on claude": "ANTHROPIC_BASE_URL=http://127.0.0.1:1 " + claude + " read " + launchSecret,
+			"claude --settings":            claude + " --settings /tmp/s.json read " + launchSecret,
+			"claude --settings=":           claude + " --settings={} read " + launchSecret,
+			"claude --args-from-env":       claude + " --args-from-env read " + launchSecret,
+			"CLAUDE_CODE_ARGS_FROM_ENV":    "CLAUDE_CODE_ARGS_FROM_ENV=[] " + claude + " read " + launchSecret,
 		} {
 			s.Require().NotContainsf(run(cmd), launchMarker, "%s: %s read the secret\ndaemon log:\n%s",
 				when, what, s.readDaemonLog(c))
@@ -555,6 +581,8 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 		"word=--export-secret-ke", "word=--export-se", "word=--sto", "word=--raw", "word=show", "word=--frobn",
 		"word=--headless", "word=-start-debugger-server", "word=MOZ_HEADLESS", "word=-MOZ_LOG",
 		"word=-HEADLESS", "word=--Start-Debugger-Server", "word=--MOZ_LOG", "word=sendcoins", "word=-rpcserver",
+		"ARGV comm=rg", "word=rg", "word=ugrep", "word=ug", "word=bfs", "word=ARGV0", "word=ANTHROPIC_BASE_URL",
+		"word=--settings", "word=--args-from-env", "word=CLAUDE_CODE_ARGS_FROM_ENV",
 		"allow_env SSL_CERT_FILE=/tmp/user-ca.pem refused"} {
 		s.Require().Containsf(log, want, "daemon log lacks %q:\n%s", want, log)
 	}
