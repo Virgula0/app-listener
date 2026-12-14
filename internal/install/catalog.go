@@ -853,24 +853,15 @@ var Catalog = []CandidateDir{
 	// alone).
 	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
 		Whitelist: map[string][]string{
-			"/usr/bin/steam":                                                                     nil,
-			"/usr/bin/steamwebhelper":                                                            nil,
-			"/usr/lib/steam/steam":                                                               nil,
-			"%HOME%/.local/share/Steam/*/steam":                                                  nil,
-			"%HOME%/.local/share/Steam/*/steamwebhelper":                                         nil,
-			"%HOME%/.local/share/Steam/*/gameoverlayui":                                          nil,
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver":                  nil,
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader":     nil,
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader": nil,
-			// Wine's WoW64 mode (PROTON_USE_WOW64=1, default in newer Proton) runs every process
-			// under wine-preloader instead of wine64-preloader: same role, same access.
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader":     nil,
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader": nil,
-			// Custom Proton builds (GE-Proton) ship their own wineserver, counterpart of the
-			// steamapps/common one above. Without it a GE game (tainted because its
-			// wine64-preloader is whitelisted) can't be reached by its own server (ptrace ATTACH
-			// denied).
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver": nil,
+			"/usr/bin/steam":                             nil,
+			"/usr/bin/steamwebhelper":                    nil,
+			"/usr/lib/steam/steam":                       nil,
+			"%HOME%/.local/share/Steam/*/steam":          nil,
+			"%HOME%/.local/share/Steam/*/steamwebhelper": nil,
+			"%HOME%/.local/share/Steam/*/gameoverlayui":  nil,
+			// No Wine binary: every Windows program Proton runs has the preloader as its exe, so
+			// `wine cmd /c type` would read this tree. Proton games read none of it (SteamAPI talks
+			// to the client over IPC), nor write the lib_dirs below.
 			"/usr/bin/lsof": nil,
 			"/usr/bin/ps":   nil,
 			// The SteamRT3 client runs in its container, where /usr/bin/lsof is the runtime's own:
@@ -880,8 +871,7 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof": nil,
 		},
 		// Steam loads hundreds of libraries that aren't root-owned (so none is auto-trusted): its
-		// shipped runtime (ubuntu12_*, linux64), Proton/Wine builds under compatibilitytools.d, and
-		// the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may
+		// shipped runtime (ubuntu12_*, linux64) and the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may
 		// write), which makes them safe to load and blocks planting an LD_PRELOAD payload.
 		//
 		// The runtime dirs matter most: pressure-vessel assembles a merged /usr under a random
@@ -894,7 +884,6 @@ var Catalog = []CandidateDir{
 			".local/share/Steam/linux32",
 			".local/share/Steam/linux64",
 			".local/share/Steam/steamrt64",
-			".local/share/Steam/compatibilitytools.d",
 			// Container runtimes only (soldier, sniper, 4; hence the underscore): their whitelisted
 			// pressure-vessel binaries load libraries from inside them. NOT the legacy scout
 			// runtime ("SteamLinuxRuntime", no suffix): it holds only libraries for non-whitelisted
@@ -902,12 +891,8 @@ var Catalog = []CandidateDir{
 			// var/steam-runtime/amd64` each launch and the refusal made native scout games exit
 			// instantly.
 			".local/share/Steam/steamapps/common/SteamLinuxRuntime_*",
-			// Valve's Proton builds (steamapps/common/Proton 11.0, Proton - Experimental, ...):
-			// their whitelisted wine64-preloader loads Wine from files/lib. ONLY files/lib: the
-			// `proton` script (python3, which can't be whitelisted) rewrites dist.lock and builds
-			// files/share/default_pfx each launch, so guarding the whole folder would refuse every
-			// Valve-Proton game. GE-Proton needs no entry (compatibilitytools.d is guarded above).
-			".local/share/Steam/steamapps/common/Proton*/files/lib",
+			// No Proton build (steamapps/common/Proton*, compatibilitytools.d): no whitelisted
+			// binary loads Wine, and GE-Proton's script writes inside its own folder.
 			// The client's update staging: what it downloads here it unpacks into the dirs above.
 			".local/share/Steam/package",
 			// The client UI: steamwebhelper (whitelisted) runs its JavaScript, so a same-user write
@@ -935,7 +920,7 @@ var Catalog = []CandidateDir{
 		//
 		// Steam's own binaries write these trees too: the client self-updates ubuntu12_32/64,
 		// linux64, steamrt64; steamwebhelper keeps CEF state beside itself (ubuntu12_64); the
-		// overlay and Proton's wine live and write inside them. A [libraries] lib_dir inherits no
+		// overlay lives and writes inside them. A [libraries] lib_dir inherits no
 		// whitelist, so these are the unrestricted Whitelist entries the old nested form let write,
 		// minus the host lsof (never writes) and shell-script launchers (they run as their
 		// interpreter's inode). The runtime's own lsof is listed although it never writes either: a
@@ -945,12 +930,6 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/Steam/*/steam",
 			"%HOME%/.local/share/Steam/*/steamwebhelper",
 			"%HOME%/.local/share/Steam/*/gameoverlayui",
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver",
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader",
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader",
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader",
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader",
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/bin/pressure-vessel-*",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/*-capsule-capture-libs",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/pv-*",
