@@ -254,26 +254,6 @@ func TestRuntimeEntriesNeverDeleteRoot(t *testing.T) {
 	}
 }
 
-// docker-buildx (CLI plugin at /usr/lib/docker/cli-plugins) must be whitelisted on .kube: it reads
-// ~/.kube/config for the kubernetes driver. Otherwise every docker buildx invocation is denied
-// while .kube is guarded. (~/.docker itself is deliberately not in the catalog; see catalog.go.)
-func TestBuildxWhitelistedInKube(t *testing.T) {
-	const buildx = "/usr/lib/docker/cli-plugins/docker-buildx"
-	seen := false
-	for i := range Catalog {
-		if !slices.Contains(Catalog[i].RelPaths, ".kube") {
-			continue
-		}
-		if _, ok := Catalog[i].Whitelist[buildx]; !ok {
-			t.Error(".kube entry does not whitelist docker-buildx")
-		}
-		seen = true
-	}
-	if !seen {
-		t.Error(".kube entry not found in catalog")
-	}
-}
-
 // TestSSHWhitelistIncludesModularDaemon verifies the .ssh entry whitelists
 // the modular OpenSSH server helpers (OpenSSH >= 9.8 splits sshd into a
 // dispatcher plus sshd-auth/sshd-session, the processes that actually open

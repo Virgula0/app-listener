@@ -264,8 +264,11 @@ var Catalog = []CandidateDir{
 		},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
-			"ssh":  {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw"}}},
-			"sshd": sshdRootOnly, "sshd-session": sshdRootOnly, "sshd-auth": sshdRootOnly,
+			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw"}}},
+			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
+			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
+			"ssh-keygen": {{Short: &daemonconfig.ShortOpts{Deny: "HR", Args: "CDEFIMNOPRVYZabfgmnrstwz", With: "f"}}},
+			"sshd":       sshdRootOnly, "sshd-session": sshdRootOnly, "sshd-auth": sshdRootOnly,
 		}},
 	{Name: "GNU Privacy Guard keyring", RelPaths: []string{".gnupg"},
 		// Without /run/user, gpg-agent's sockets (S.gpg-agent.ssh too) live here: ssh may connect.
@@ -603,20 +606,19 @@ var Catalog = []CandidateDir{
 		// written (FilterExistingWhitelist): the section guards the tree against everyone, gcloud too.
 		Whitelist: map[string][]string{"/usr/bin/gcloud": nil, "/usr/bin/gsutil": nil}},
 	{Name: "Kubernetes kubeconfig", RelPaths: []string{".kube"},
-		Whitelist: map[string][]string{"/usr/bin/kubectl": nil, "/usr/bin/helm": nil, "/usr/bin/oc": nil,
-			"/usr/lib/docker/cli-plugins/docker-buildx":     nil,
-			"/usr/libexec/docker/cli-plugins/docker-buildx": nil,
-			"%HOME%/.docker/cli-plugins/docker-buildx":      nil},
+		// Not docker-buildx: it ships any directory or file its caller names to the builder (the build
+		// context, --build-context, --secret src=), where a RUN prints it.
+		Whitelist: map[string][]string{"/usr/bin/kubectl": nil, "/usr/bin/helm": nil, "/usr/bin/oc": nil},
 		// Only --raw prints the inline client keys and tokens; `config view` alone redacts them.
-		// `create ... --from-file=<kubeconfig> --dry-run=client -o yaml` still prints it (docs/limitations.md).
+		// `create ... --from-file=<kubeconfig> --dry-run=client -o yaml` and helm's --set-file still
+		// print it (docs/limitations.md).
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			"kubectl": {deny("config", "view", "--raw")}, "oc": {deny("config", "view", "--raw")},
 		}},
 	// No ~/.docker entry: docker reads config.json as its ordinary job, so whitelisting docker to
 	// guard it hands the registry logins to anyone who can run docker, and no launch rule can fix a
 	// file processor whose legitimate read IS the secret. Keep the logins in the keyring instead
-	// (credsStore=secretservice, which a [secret_service] scope can gate). docker-buildx stays
-	// whitelisted on ~/.kube (it reads the kubeconfig) but nothing guards ~/.docker now.
+	// (credsStore=secretservice, which a [secret_service] scope can gate).
 	{Name: "GitHub CLI", RelPaths: []string{".config/gh"},
 		Whitelist: map[string][]string{
 			"/usr/bin/gh":                       nil,
@@ -702,8 +704,14 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/solana": nil, "/usr/bin/solana-keygen": nil}},
 	{Name: "Ethereum (geth)", RelPaths: []string{".ethereum/keystore"},
 		Whitelist: map[string][]string{"/usr/bin/geth": nil}},
+	// lncli sends admin.macaroon to the server and cert its flags name; bakemacaroon prints a new one
+	// and `profile add` copies it to ~/.lncli. 15 argv rules: one left for [launch_rules].
 	{Name: "LND (Lightning Network Daemon)", RelPaths: []string{".lnd"},
-		Whitelist: map[string][]string{"/usr/bin/lnd": nil, "/usr/bin/lncli": nil}},
+		Whitelist: map[string][]string{"/usr/bin/lnd": nil, "/usr/bin/lncli": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"lncli": slices.Concat(denyEach("sendcoins", "sendmany",
+			"sendpayment", "payinvoice", "sendtoroute", "openchannel", "batchopenchannel", "closechannel",
+			"closeallchannels", "wallet", "bakemacaroon", "profile"),
+			flagRules(false, "--rpcserver", "--tlscertpath", "--lnddir"))}},
 	{Name: "Core Lightning", RelPaths: []string{".lightning"},
 		Whitelist: map[string][]string{"/usr/bin/lightningd": nil, "/usr/bin/lightning-cli": nil},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"lightning-cli": denyEach("pay", "xpay", "renepay",

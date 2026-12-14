@@ -182,8 +182,17 @@ func encodeSetFlags(set *GuardTrustArgvSet, r *daemonconfig.LaunchRule) error {
 	if err != nil {
 		return err
 	}
+	with, err := shortMask(r.Short.With)
+	if err != nil {
+		return err
+	}
+	// short_with is one per set: merged with another Short rule it would narrow that rule too.
+	if set.ShortDeny != 0 && set.ShortWith != with {
+		return fmt.Errorf("short-option rules %q: a With letter set can't share a binary with another", r.Short.Deny)
+	}
 	set.ShortDeny |= deny
 	set.ShortArg |= args
+	set.ShortWith = with
 	return nil
 }
 
@@ -212,7 +221,7 @@ func canonLaunchRules(rules []daemonconfig.LaunchRule, allowEnv []string) (canon
 	enc := func(r daemonconfig.LaunchRule) string {
 		short := ""
 		if r.Short != nil {
-			short = r.Short.Deny + "/" + r.Short.Args
+			short = r.Short.Deny + "/" + r.Short.Args + "/" + r.Short.With
 		}
 		return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.RootOnly, short,
 			r.Profile, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))

@@ -117,27 +117,31 @@ func TestCAEnvRulesCoverNode(t *testing.T) {
 	}
 }
 
-// shortHit mirrors guard_trust.bpf.c argv_short over set's masks.
-func shortHit(set GuardTrustArgvSet, word string) bool {
-	if set.ShortDeny == 0 || len(word) < 2 || word[0] != '-' || word[1] == '-' {
-		return false
+// shortHit mirrors guard_trust.bpf.c argv_short over set's masks, judging argv's words in order.
+func shortHit(set GuardTrustArgvSet, argv ...string) bool {
+	var seen uint64
+	for _, word := range argv {
+		if set.ShortDeny == 0 || len(word) < 2 || word[0] != '-' || word[1] == '-' {
+			continue
+		}
+		for j := 1; j < len(word) && j < 32; j++ {
+			m, err := shortMask(word[j : j+1])
+			if err != nil {
+				break
+			}
+			seen |= m & (set.ShortDeny | set.ShortWith)
+			if seen&set.ShortDeny != 0 && (set.ShortWith == 0 || seen&set.ShortWith != 0) {
+				return true
+			}
+			if set.ShortArg&m != 0 {
+				break
+			}
+			if j == 31 {
+				return true
+			}
+		}
 	}
-	for j := 1; j < len(word) && j < 32; j++ {
-		m, err := shortMask(word[j : j+1])
-		if err != nil {
-			return false
-		}
-		if set.ShortDeny&m != 0 {
-			return true
-		}
-		if set.ShortArg&m != 0 {
-			return false
-		}
-		if j == len(word)-1 {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func TestShortMaskRefusesNonLetters(t *testing.T) {

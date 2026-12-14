@@ -30,8 +30,9 @@ type LaunchRule struct {
 }
 
 // ShortOpts (catalog only): getopt letters refused anywhere in an option cluster before one of
-// Args, the letters taking the rest of it as their value.
-type ShortOpts struct{ Deny, Args string }
+// Args, the letters taking the rest of it as their value. With: a Deny letter is refused only in a
+// launch whose clusters also hold one of these, in either order.
+type ShortOpts struct{ Deny, Args, With string }
 
 // MaxLaunchRuleWords, MaxLaunchWordLen, MaxLaunchRules and MaxAllowEnvLen bound rules to the
 // kernel's (guard_trust.bpf.c ARGV_WORDS, LAUNCH_KEY with its NUL, ARGV_RULES argv rules per binary,

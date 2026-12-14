@@ -28,7 +28,7 @@ var generalTools = []string{
 	"comm", "diff", "split", "csplit", "shuf", "column", "iconv", "look", "tsort", "ptx", "bat", "batcat",
 	"vi", "vim", "view", "ex", "ed", "red", "nvim", "nano", "emacs", "openssl", "nc", "ncat", "netcat",
 	"socat", "jq", "gzip", "gunzip", "zcat", "xz", "xzcat", "zstd", "zstdcat", "bzip2", "bzcat", "zip",
-	"unzip", "7z", "cpio", "pv",
+	"unzip", "7z", "cpio", "pv", "docker", "docker-buildx",
 }
 
 // ResolvesToGeneralTool reports whether path, or the file it resolves to, is named like a general

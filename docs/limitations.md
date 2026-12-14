@@ -17,7 +17,9 @@ tripwire: a CLI has more ways to print a secret than any list names.
 
 Programs that read a configuration file can disclose too: `ssh` and `sshd` print each line of a
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
-by root, the routes to a config of the caller's choosing.
+by root, the routes to a config of the caller's choosing. `ssh-keygen -R` and `-H` copy the
+known_hosts file they rewrite to a temp file beside the name they were given, so a link in `/tmp`
+to a key puts a copy of the key in `/tmp`: the catalog refuses them with `-f`.
 
 Some whitelisted CLIs also process any file they are given, so a rule only stops the one-command
 dump, never the copy:
@@ -27,8 +29,14 @@ dump, never the copy:
   [`[narrow]`](config-reference.md#narrow-path) section lets only `gpg-agent` into
   `~/.gnupg/private-keys-v1.d`, and gpg only writes `openpgp-revocs.d`. What gpg still reads (the
   public keyring, the trust database, the configuration) is what it needs.
-- `kubectl`, `oc`: `config view --raw` is refused, but
-  `kubectl create configmap x --from-file=<kubeconfig> --dry-run=client -o yaml` prints the file.
+- `kubectl`, `oc`, `helm`: `config view --raw` is refused, but
+  `kubectl create configmap x --from-file=<kubeconfig> --dry-run=client -o yaml` prints the file, and
+  so does `helm template` of a chart that prints a value `--set-file` read from it. `docker buildx`
+  is not whitelisted: it ships any directory or file it is given to the builder (`--secret
+  src=<file>`), so its Kubernetes driver can't read the kubeconfig while it is guarded.
+- `gh` with its token in `~/.config/gh/hosts.yml` (`--insecure-storage`): `gh gist create <file>`
+  and `gh api -F x=@<file>` upload any file `gh` reads. With gnome-keyring, keep the token in the
+  keyring instead, where its [secret scope](config-reference.md#secret-name) covers it.
 - `rclone`: `config show` and `config dump` are refused, but `rclone cat <rclone.conf>` prints it.
   Set a config password (`rclone config encryption set`) to keep it encrypted at rest.
 
@@ -227,6 +235,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 |---|---|---|---|
 | `ssh` | `-F <any file>`, in any option cluster (`-4F/tmp/c`), also in a remote command (`ssh host ls -F`) and through `GIT_SSH_COMMAND="ssh -F ..."` | `ssh` prints each line of a config it can't parse, a private key included | Put the settings in `~/.ssh/config`, or pass them as `-o Option=value` |
 | `sshd` | Any run by a user other than root (`sshd -t -f <file>`) | `sshd -t -f` prints the file it names line by line | Run it as root |
+| `ssh-keygen` | `-R` or `-H` with `-f <any file>`, in any option cluster (`-Hf`), also the `ssh-keygen -f ~/.ssh/known_hosts -R host` that `ssh` suggests | They copy every line of the file named, a key included, to a temp file beside that name | `ssh-keygen -R host` (no `-f`) |
 | `ssh-add` | Talking to an agent outside a guarded tree (`eval $(ssh-agent)` in `/tmp`) | It would hand the key it read to that socket | Use the catalog's `ssh-agent` |
 | Chrome, Chromium, Brave | `--headless`, `--dump-dom`, `--screenshot`, `--print-to-pdf` | A headless browser prints or renders any file it reads | Run automation on a separate profile (`--user-data-dir=/tmp/p`) |
 | Firefox | `--headless`, `--screenshot`, `MOZ_HEADLESS=1` | Same | Run automation on a separate profile (`firefox --profile /tmp/p`) |
@@ -243,6 +252,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `kubectl`, `oc` | `config view --raw` | It prints the client keys and tokens | `config view` (redacted) |
 | `rclone` | `config show`, `config dump` | They print every remote's tokens | `rclone config redacted` |
 | `lightning-cli` | Key dumps and every send or payment command | They print keys or spend funds | None today |
+| `lncli` | Send, payment, channel and `wallet` commands, `bakemacaroon`, `profile`, `--rpcserver`, `--tlscertpath`, `--lnddir` | They spend funds, or hand the macaroon to a file or server of the caller's choosing | None today |
 | JetBrains IDEs, `pi`, `opencode`, `codex` | `installPlugins`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE; keep these in the app's own config |
 | Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
 

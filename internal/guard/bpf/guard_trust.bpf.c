@@ -393,7 +393,9 @@ struct {
 
 // trust_argv_sets[set]: each rule's word count, 4 bits per rule (0: none), and the rules that only
 // log. short_deny/short_arg: getopt letters (A-Z, a-z, 0-9 = bits 0-61) refused anywhere in an
-// option cluster, and those taking the rest of it as their value (`ssh -4F/x`). ARGV_ROOT_ONLY: any
+// option cluster, and those taking the rest of it as their value (`ssh -4F/x`). short_with: if set,
+// a short_deny letter matches only once a short_with letter is in the argv too, in either order
+// (`ssh-keygen -R h -f /tmp/link`: the name -f gives is where its copy lands). ARGV_ROOT_ONLY: any
 // launch by a non-root uid matches (sshd reads a config of the caller's choosing and prints its
 // lines). Written before any guard_bin_rules row names the set, never changed after.
 #define ARGV_ROOT_ONLY 1
@@ -405,6 +407,7 @@ struct argv_set {
 	__u64 warn;
 	__u64 short_deny;
 	__u64 short_arg;
+	__u64 short_with;
 	__u64 flags;
 };
 
@@ -447,6 +450,8 @@ struct launch_scan {
 	__u64 warn;
 	__u64 short_deny;
 	__u64 short_arg;
+	__u64 short_with;
+	__u64 short_seen; // short_deny and short_with letters seen in any cluster so far
 	__u8 prog[ARGV_RULES]; // each rule's words seen so far
 	struct launch_key key;
 	struct argv_key akey;
@@ -1734,8 +1739,9 @@ static __always_inline int short_bit(char c)
 }
 
 // argv_short judges buf as a getopt cluster: a short_deny letter before any short_arg one (whose
-// value the rest is) matches. Unanchored like the word rules: `ssh host ls -F` matches too. getopt
-// reads a cluster to its end, so one longer than the scan's bound matches (fail closed).
+// value the rest is) matches, once a short_with letter was seen too when the set has any.
+// Unanchored like the word rules: `ssh host ls -F` matches too. getopt reads a cluster to its end,
+// so one longer than the scan's bound matches (fail closed).
 static __noinline void argv_short(struct launch_scan *s)
 {
 	if (!s->short_deny || s->buf[0] != '-' || s->buf[1] == '-')
@@ -1743,15 +1749,18 @@ static __noinline void argv_short(struct launch_scan *s)
 	for (int j = 1; j < 32; j++) {
 		int b = short_bit(s->buf[j]);
 		if (b < 0)
-			return;
-		if (s->short_deny & (1ULL << b)) {
+			break;
+		__u64 bit = 1ULL << b;
+		s->short_seen |= bit & (s->short_deny | s->short_with);
+		if ((s->short_seen & s->short_deny) && (!s->short_with || (s->short_seen & s->short_with))) {
 			argv_matched(s, 0);
 			return;
 		}
-		if (s->short_arg & (1ULL << b))
+		if (s->short_arg & bit)
 			return;
+		if (j == 31)
+			argv_matched(s, 0);
 	}
-	argv_matched(s, 0);
 }
 
 // argv_env judges an env string. ENV_OK is looked up first so the key a match reports is the NAME
@@ -1920,6 +1929,7 @@ int trust_exec_launch(unsigned long long *ctx)
 	s->rules = 0;
 	s->fold = 0;
 	s->argv_hit = 0;
+	s->short_seen = 0;
 	__builtin_memset(s->prog, 0, sizeof(s->prog));
 	if (set) {
 		__u32 id = *set;
@@ -1934,6 +1944,7 @@ int trust_exec_launch(unsigned long long *ctx)
 			s->warn = as->warn;
 			s->short_deny = as->short_deny;
 			s->short_arg = as->short_arg;
+			s->short_with = as->short_with;
 		}
 	}
 	struct mm_struct *mm = BPF_CORE_READ(p, mm);

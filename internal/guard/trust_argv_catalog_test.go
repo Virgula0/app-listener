@@ -48,6 +48,30 @@ func TestSSHConfigFileRefusedInEveryCluster(t *testing.T) {
 	}
 }
 
+func TestSSHKeygenHostsRewriteRefusedOnlyWithAFile(t *testing.T) {
+	_, set := encodeCatalog(t, "ssh-keygen")
+	for argv, want := range map[string]bool{
+		"-R h -f /tmp/k": true, "-f /tmp/k -R h": true, "-Rh -f/tmp/k": true, "-Hf /tmp/k": true,
+		"-qHf/tmp/k": true, "-f /tmp/k -qH": true, "-vvR h -f k": true,
+		"-R h": false, "-H": false, "-F h -f k": false, "-y -f k": false, "-p -f k": false, "-Cf -R h": false,
+		"-fR": false, "-t ed25519 -f k": false, "-l -f k -E sha256": false,
+		"-" + strings.Repeat("v", 31) + "R h": true,
+	} {
+		if got := guard.ShortRefused(set, strings.Fields(argv)...); got != want {
+			t.Errorf("ssh-keygen %s: refused = %v, want %v", argv, got, want)
+		}
+	}
+}
+
+func TestShortWithRuleSharesNoSet(t *testing.T) {
+	rules := []daemonconfig.LaunchRule{
+		{Short: &daemonconfig.ShortOpts{Deny: "R", With: "f"}}, {Short: &daemonconfig.ShortOpts{Deny: "X"}},
+	}
+	if _, _, err := guard.EncodeLaunchRules(rules); err == nil {
+		t.Fatal("a With rule merged with a plain short rule")
+	}
+}
+
 func TestSSHServerBinariesAreRootOnly(t *testing.T) {
 	for _, n := range []string{"sshd", "sshd-session", "sshd-auth"} {
 		_, set := encodeCatalog(t, n)

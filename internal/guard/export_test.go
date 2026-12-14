@@ -18,4 +18,4 @@ func EncodeLaunchRules(rules []daemonconfig.LaunchRule) (map[string]uint64, Guar
 	return words, set, err
 }
 
-func ShortRefused(set GuardTrustArgvSet, word string) bool { return shortHit(set, word) }
+func ShortRefused(set GuardTrustArgvSet, argv ...string) bool { return shortHit(set, argv...) }

@@ -223,6 +223,10 @@ file's name, in every section that whitelists a file of that name:
 - `ssh`: `-F`, in any cluster of short options (`-4F/tmp/c`): `ssh` prints every line of a
   config file it can't parse, so `ssh -F ~/.ssh/id_ed25519 -G x` would print the key. Also matched
   in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself.
+- `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
+  Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
+  file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`
+  without `-f` rewrites `~/.ssh/known_hosts` in place and still works.
 - `sshd`, `sshd-session`, `sshd-auth`: run by any uid but 0 (logged as `word=uid`): `sshd -t -f`
   prints the config it names line by line, and only root runs the server.
 - `gpg`: `--export-secret-keys`, `--export-secret-subkeys`, `--export-secret-ssh-key`, `--enarmor`
@@ -242,6 +246,11 @@ file's name, in every section that whitelists a file of that name:
   installs a plugin from any repository; the plugin then runs in the IDE.
 - `lightning-cli`: `pay`, `xpay`, `renepay`, `keysend`, `withdraw`, `sendpay`, `sendonion`,
   `fundchannel`, `multifundchannel`, `close`, `exposesecret`.
+- `lncli`: `sendcoins`, `sendmany`, `sendpayment`, `payinvoice`, `sendtoroute`, `openchannel`,
+  `batchopenchannel`, `closechannel`, `closeallchannels`, `wallet`, `bakemacaroon` (prints a new
+  macaroon), `profile` (`profile add` copies the macaroon to `~/.lncli`), and `--rpcserver`,
+  `--tlscertpath`, `--lnddir` with one or two dashes (`lncli` sends `admin.macaroon` to the server
+  and certificate they name).
 - Every whitelisted binary (built into the daemon, not the catalog): `SSL_CERT_FILE` or `SSL_CERT_DIR` (Go, OpenSSL, GnuTLS) or
   `NODE_EXTRA_CA_CERTS` (Node, Bun) set, which would make its TLS stack trust a certificate its
   caller chose and send its token to that server, and `NODE_TLS_REJECT_UNAUTHORIZED`, which can turn
@@ -257,7 +266,7 @@ A rule's words match in order anywhere in the arguments, with anything between t
 value can't split them (`gh auth --hostname x token`). Add your own with
 [`[launch_rules]`](config-reference.md#launch_rules).
 
-The rules are a tripwire. Except for `ssh`'s, they don't see combined short flags (`-th`), aliases, a script that
+The rules are a tripwire. Except for `ssh`'s and `ssh-keygen`'s, they don't see combined short flags (`-th`), aliases, a script that
 feeds the CLI its arguments another way, or a token the CLI reads from the keyring rather than a
 guarded file: with keyring storage, `gh auth token` still prints it.
 
