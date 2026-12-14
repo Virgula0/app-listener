@@ -158,8 +158,15 @@ type watchSet struct {
 	now   func() time.Time
 	dirs  map[int32]*watchDir
 	temps int
+	// configured reports a path of the running config (a line or resource) at or under path; nil
+	// counts every path. Only such a departure below a pattern's last level has lines to drop.
+	configured func(path string) bool
 	// set by handle: what the event asks for
 	refresh, resync, rebuild bool
+	// cause is the first event asking for a refresh since takeCause, causes how many did: shown in
+	// the log only, never trusted.
+	cause  string
+	causes int
 }
 
 func newWatchSet(add func(string) (int32, error), rm func(int32), now func() time.Time) *watchSet {
@@ -177,9 +184,9 @@ func (s *watchSet) build(plan []*watchPattern) {
 // trigger: a home file schedules the refresh, and a binary written there the re-sync too: an
 // updater replacing a whitelisted path in place (Proton's wineserver) leaves the config unchanged,
 // so only the re-sync admits the new inode, and it must not wait for the periodic sweep.
-func (s *watchSet) trigger(p *watchPattern) {
+func (s *watchSet) trigger(p *watchPattern, path, what string) {
 	if p.home {
-		s.refresh = true
+		s.askRefresh(path, what)
 	}
 	if !p.home || !p.dir {
 		s.resync = true
@@ -218,7 +225,7 @@ func (s *watchSet) watch(dir string, pos watchPos, temp bool) bool {
 // already inside it (a version dir moved in whole, or entries created before the watch).
 func (s *watchSet) follow(dir string, pos watchPos) {
 	if !s.watch(dir, pos, true) {
-		s.trigger(pos.p)
+		s.trigger(pos.p, dir, "too many new directories to follow")
 		return
 	}
 	f, err := os.Open(dir)
@@ -242,7 +249,8 @@ func (s *watchSet) match(dir string, pos watchPos, mask uint32, name string) {
 	if ok, err := filepath.Match(comps[pos.next], name); err != nil || !ok {
 		return
 	}
-	if s.departed(pos, mask) {
+	path := filepath.Join(dir, name)
+	if s.departed(pos, mask, path) {
 		return
 	}
 	isDir := mask&unix.IN_ISDIR != 0
@@ -250,12 +258,12 @@ func (s *watchSet) match(dir string, pos watchPos, mask uint32, name string) {
 	switch last := pos.next == len(comps)-1; {
 	case last && pos.p.dir:
 		if isDir && arrived {
-			s.trigger(pos.p)
+			s.trigger(pos.p, path, "directory appeared")
 		}
 	case last:
 		if !isDir && (mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0 ||
-			mask&unix.IN_CREATE != 0 && isSymlink(filepath.Join(dir, name))) {
-			s.trigger(pos.p)
+			mask&unix.IN_CREATE != 0 && isSymlink(path)) {
+			s.trigger(pos.p, path, "binary written")
 		}
 	case isDir && arrived:
 		s.follow(filepath.Join(dir, name), watchPos{pos.p, pos.next + 1})
@@ -264,14 +272,32 @@ func (s *watchSet) match(dir string, pos watchPos, mask uint32, name string) {
 
 // departed: a match leaving. A home one (an updater removing its old version after the new one was
 // admitted) schedules the refresh that drops its vanished lines and lib_dir: no arrival follows it.
-func (s *watchSet) departed(pos watchPos, mask uint32) bool {
+// Below the last level only a departure holding a configured path has any: a temp file an app
+// renames inside a glob root (Chromium's Preferences) leaves none.
+func (s *watchSet) departed(pos watchPos, mask uint32, path string) bool {
 	if mask&(unix.IN_DELETE|unix.IN_MOVED_FROM) == 0 {
 		return false
 	}
-	if pos.p.home {
-		s.refresh = true
+	last := pos.next == len(pos.p.comps)-1
+	if pos.p.home && (last || s.configured == nil || s.configured(path)) {
+		s.askRefresh(path, "removed or moved away")
 	}
 	return true
+}
+
+func (s *watchSet) askRefresh(path, what string) {
+	s.refresh = true
+	if s.causes == 0 {
+		s.cause = path + " (" + what + ")"
+	}
+	s.causes++
+}
+
+// takeCause returns and clears what asked for the refreshes taken since the last call.
+func (s *watchSet) takeCause() (cause string, n int) {
+	cause, n = s.cause, s.causes
+	s.cause, s.causes = "", 0
+	return cause, n
 }
 
 func isSymlink(path string) bool {
@@ -282,7 +308,8 @@ func isSymlink(path string) bool {
 // handle applies one inotify event.
 func (s *watchSet) handle(wd int32, mask uint32, name string) {
 	if mask&unix.IN_Q_OVERFLOW != 0 {
-		s.refresh, s.resync, s.rebuild = true, true, true
+		s.askRefresh("inotify", "event queue overflow")
+		s.resync, s.rebuild = true, true
 		return
 	}
 	d := s.dirs[wd]

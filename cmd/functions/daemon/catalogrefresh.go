@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -130,9 +131,13 @@ type catalogRefresher struct {
 	editActive func() bool
 	listUsers  func() ([]install.User, error)
 
-	mu   sync.Mutex
-	cfg  *daemonconfig.Config // the running config: Raw for the compare-and-swap, the plan's source
-	plan []*watchPattern
+	mu         sync.Mutex
+	cfg        *daemonconfig.Config // the running config: Raw for the compare-and-swap, the plan's source
+	plan       []*watchPattern
+	configured func(path string) bool // watchSet.configured for cfg
+	// cause and causes: what asked for the next refresh run (watchSet.takeCause), for its log line.
+	cause  string
+	causes int
 
 	refreshes *debouncer
 	resyncs   *debouncer
@@ -159,7 +164,32 @@ func newCatalogRefresher(configPath string, cfg *daemonconfig.Config, reload fun
 // start watches and runs the startup refresh.
 func (r *catalogRefresher) start() {
 	go r.watchLoop()
+	r.noteCause("daemon start", 1)
 	r.refreshes.now()
+}
+
+func (r *catalogRefresher) noteCause(cause string, n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.causes == 0 {
+		r.cause = cause
+	}
+	r.causes += n
+}
+
+// takeCause describes what asked for the run starting now, and clears it.
+func (r *catalogRefresher) takeCause() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cause, n := r.cause, r.causes
+	r.cause, r.causes = "", 0
+	switch {
+	case n == 0:
+		return "no recorded trigger"
+	case n > 1:
+		return fmt.Sprintf("%s, +%d more event(s)", logging.SanitizeText(cause), n-1)
+	}
+	return logging.SanitizeText(cause)
 }
 
 func (r *catalogRefresher) stop() {
@@ -181,8 +211,9 @@ func (r *catalogRefresher) setConfig(cfg *daemonconfig.Config) {
 		log.Warnf("daemon: catalog watch: listing users (%v) — watching nothing until the next reload", err)
 	}
 	plan := catalogWatchPlan(cfg, users)
+	configured := configuredUnder(cfg)
 	r.mu.Lock()
-	r.cfg, r.plan = cfg, plan
+	r.cfg, r.plan, r.configured = cfg, plan, configured
 	r.mu.Unlock()
 	r.poke()
 }
@@ -240,6 +271,7 @@ func (r *catalogRefresher) watchOnce() bool {
 		time.Now)
 	r.mu.Lock()
 	plan := r.plan
+	set.configured = r.configured
 	r.mu.Unlock()
 	set.build(plan)
 	log.Infof("daemon: catalog watch: %d pattern(s), %d director(ies) watched", len(plan), len(set.dirs))
@@ -260,6 +292,7 @@ func (r *catalogRefresher) watchOnce() bool {
 		set.expire()
 		refresh, resync, rebuild := set.take()
 		if refresh {
+			r.noteCause(set.takeCause())
 			r.refreshes.poke()
 		}
 		if resync {
@@ -316,12 +349,13 @@ func (r *catalogRefresher) refresh() {
 	r.mu.Lock()
 	cfg := r.cfg
 	r.mu.Unlock()
-	if err := r.refreshOnce(cfg); err != nil {
-		log.Errorf("daemon: catalog refresh: %v — keeping the running configuration", err)
+	cause := r.takeCause()
+	if err := r.refreshOnce(cfg, cause); err != nil {
+		log.Errorf("daemon: catalog refresh (%s): %v — keeping the running configuration", cause, err)
 	}
 }
 
-func (r *catalogRefresher) refreshOnce(cfg *daemonconfig.Config) error {
+func (r *catalogRefresher) refreshOnce(cfg *daemonconfig.Config, cause string) error {
 	cur, err := os.ReadFile(r.configPath)
 	if err != nil {
 		return err
@@ -344,6 +378,7 @@ func (r *catalogRefresher) refreshOnce(cfg *daemonconfig.Config) error {
 	text, changes, err := install.RefreshCatalog(string(cur), cfg, users,
 		install.RefreshOptions{Live: true, KeepExisting: true, Scan: live, Admit: refreshAdmits})
 	if errors.Is(err, install.ErrNoCatalogMatch) || (err == nil && text == string(cur)) {
+		log.Infof("daemon: catalog refresh (%s): no change", cause)
 		return nil
 	}
 	if err != nil {
@@ -354,8 +389,10 @@ func (r *catalogRefresher) refreshOnce(cfg *daemonconfig.Config) error {
 		return fmt.Errorf("the refreshed configuration does not parse: %w", err)
 	}
 	if sameConfig(next, cfg) {
+		log.Infof("daemon: catalog refresh (%s): no change", cause)
 		return nil // only formatting moved: no reload for nothing
 	}
+	log.Infof("daemon: catalog refresh (%s): applying %d changed section(s)", cause, len(changes))
 	if err := r.swap(cur, []byte(text)); err != nil {
 		return err
 	}
@@ -389,6 +426,25 @@ func refreshAdmits(u install.User, b install.BinaryRule) bool {
 	}
 	f.Close()
 	return true
+}
+
+// configuredUnder reports whether a path of cfg (a binary line, its link, a resource) lies at or
+// under path: a departure there has lines for the refresh to drop.
+func configuredUnder(cfg *daemonconfig.Config) func(string) bool {
+	var paths []string
+	for i := range cfg.Resources {
+		r := &cfg.Resources[i]
+		paths = append(paths, r.Path)
+		for _, b := range slices.Concat(r.Binaries, r.PendingBinaries) {
+			paths = append(paths, b.Path)
+			if b.Link != "" {
+				paths = append(paths, b.Link)
+			}
+		}
+	}
+	return func(path string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return p == path || strings.HasPrefix(p, path+"/") })
+	}
 }
 
 func sameConfig(a, b *daemonconfig.Config) bool {

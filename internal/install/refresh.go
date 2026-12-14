@@ -102,7 +102,6 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 		fresh = keepExisting(fresh, r)
 	}
 	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool { return entry.retired(*user, b.Path) })
-	log.Infof("re-scanned %s (%s) — %d whitelisted binaries", sectionPath, entry.Name, len(fresh))
 	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
 		return "", change, false, fmt.Errorf("live re-scan of %s produced an empty whitelist while the config "+
 			"lists binaries for it: the vault appears locked or this installer is not the running daemon's "+
@@ -135,6 +134,12 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	vanished := opts.KeepExisting && (!encrypted || len(block.LibDirs) > 0)
 	text, gone := PruneLibraryBlock(text, block.Name, staleLibLine(entry, *user, vanished))
 	change.Dropped = append(change.Dropped, gone...)
+	// Every refresh re-scans every section: only one whose text moved is worth a line.
+	logf := log.Debugf
+	if text != confText {
+		logf = log.Infof
+	}
+	logf("re-scanned %s (%s) — %d whitelisted binaries", sectionPath, entry.Name, len(fresh))
 	return text, change, true, nil
 }
 

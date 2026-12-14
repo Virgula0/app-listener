@@ -124,7 +124,8 @@ To add catalog directories that appeared after you installed (a newly installed 
 The daemon keeps the catalog whitelists current by itself. It watches the catalog's directories
 (inotify, as a hint only) and re-expands the catalog whitelists at startup, whenever a binary
 is written below a catalog pattern, and whenever a match of a home pattern is deleted or moved
-away, with the same rules as `install catalog refresh`,
+away (below the pattern's last component, only one holding a path of the running config), with
+the same rules as `install catalog refresh`,
 keeping lines whose binary still exists. In the app's `[libraries]` block it also drops the
 `lib_dir` and `lib_binary` lines a catalog pattern produced whose path is gone (an old version
 directory the updater removed). Hand-written lines stay, and nothing is dropped from an encrypted
@@ -136,6 +137,11 @@ Steam's Wine lines (`wine-preloader`, `wine64-preloader`, `wineserver`). A `lib_
 retired, since a reload refuses to stop guarding a live tree: the Proton `lib_dir`s an older catalog
 added (`steamapps/common/Proton*/files/lib`, `compatibilitytools.d`) stay read-only until you stop
 the daemon, delete those lines, and start it again.
+
+Each run logs one line naming the first event that asked for it, for example `catalog refresh
+(/home/alice/.local/share/Steam/steamrt64/pv-runtime/.../pv-adverb (binary written), +9 more
+event(s)): no change`, and a `re-scanned` line only for a section whose text changed. Steam
+redeploys its container runtime at every start and game launch, so a run follows each.
 
 `daemon.conf` is rewritten only while it still holds the configuration the daemon runs, then
 reloaded in-process. The journal shows:
