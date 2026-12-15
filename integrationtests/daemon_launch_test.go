@@ -453,19 +453,20 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	const gpg, aws = "/opt/rt/bin/gpg", "/opt/rt/bin/aws"
 	const firefox, claude = "/opt/rt/bin/firefox", "/opt/rt/bin/claude"
 	const opencode = "/opt/rt/bin/opencode"
+	const vscode, idea, discord = "/opt/rt/bin/code", "/opt/rt/bin/idea", "/opt/rt/bin/Discord"
 	const corpCA = "/etc/corp-ca.pem"
 	s.exec(c, []string{"mkdir", "-p", "/exploits", "/opt/rt/bin"})
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), gh, 0o755),
 		"copy launch_probe_plain (run make -C integrationtests/exploits)")
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, goread, 0o755))
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener && printf '" + launchMarker +
-		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + " " + opencode + "; do cp " + gh +
+		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + " " + opencode + " " + vscode + " " + idea + " " + discord + "; do cp " + gh +
 		" $b; done && ln -s " + claude + " /tmp/rg && ln -s " + claude + " /tmp/claude-rg && echo ca > " + corpCA + " 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.startDaemon(c, "[launch_rules]\ndeny_args "+tool+" export --all\nwarn_env "+tool+" NOTE_ME\n"+
 		"deny_args "+tool+" --frob[nicate]\ndeny_args "+tool+" config view --raw\n"+
 		"allow_env SSL_CERT_FILE="+corpCA+"\nallow_env SSL_CERT_FILE=/tmp/user-ca.pem\n\n"+
-		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude+"\n"+opencode)
+		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude+"\n"+opencode+"\n"+vscode+"\n"+idea+"\n"+discord)
 
 	run := func(cmd string) string {
 		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
@@ -501,12 +502,16 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"opencode run":               opencode + " run hi read " + launchSecret,
 			"opencode attach":            opencode + " attach http://127.0.0.1:4096 read " + launchSecret,
 			"opencode --log-level DEBUG": opencode + " --log-level DEBUG read " + launchSecret,
-			"claude by its own name":     as("claude"),
-			"claude by a path":           as("/usr/local/bin/claude"),
-			"claude as a name like rg":   as("rg.sh"),
-			"claude as ripgrep":          as("ripgrep"),
-			"a symlink named like rg":    "/tmp/claude-rg read " + launchSecret,
-			"another binary named rg":    "bash -c 'exec -a rg " + gh + " read " + launchSecret + "'",
+			// HOME and the XDG dirs at a user's own values (root's here) move nothing.
+			"code in root's HOME":      "HOME=/root XDG_CONFIG_HOME=/root/.config " + vscode + " read " + launchSecret,
+			"idea in root's XDG dirs":  "XDG_CONFIG_HOME=/root/.config XDG_DATA_HOME=/root/.local/share " + idea + " read " + launchSecret,
+			"Discord with no XDG dir":  "env -u XDG_CONFIG_HOME " + discord + " read " + launchSecret,
+			"claude by its own name":   as("claude"),
+			"claude by a path":         as("/usr/local/bin/claude"),
+			"claude as a name like rg": as("rg.sh"),
+			"claude as ripgrep":        as("ripgrep"),
+			"a symlink named like rg":  "/tmp/claude-rg read " + launchSecret,
+			"another binary named rg":  "bash -c 'exec -a rg " + gh + " read " + launchSecret + "'",
 		} {
 			s.Require().Containsf(run(cmd), "STOLEN|"+launchMarker, "%s: %s must read its resource\ndaemon log:\n%s",
 				when, what, s.readDaemonLog(c))
@@ -569,6 +574,17 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"opencode --hostname":      opencode + " --hostname=0.0.0.0 read " + launchSecret,
 			"opencode --mdns":          opencode + " --mdns read " + launchSecret,
 			"opencode --cors":          opencode + " --cors x read " + launchSecret,
+			// Each moves the extensions, plugins, vmoptions or modules the app loads to a caller's dir.
+			"code in another HOME":      "HOME=/tmp/h " + vscode + " read " + launchSecret,
+			"code, XDG_CONFIG_HOME":     "XDG_CONFIG_HOME=/tmp/h " + vscode + " read " + launchSecret,
+			"code, VSCODE_EXTENSIONS":   "VSCODE_EXTENSIONS=/tmp/e " + vscode + " read " + launchSecret,
+			"code, VSCODE_PORTABLE":     "VSCODE_PORTABLE=/tmp/p " + vscode + " read " + launchSecret,
+			"code, VSCODE_APPDATA":      "VSCODE_APPDATA=/tmp/a " + vscode + " read " + launchSecret,
+			"code, a home with a slash": "HOME=/root/ " + vscode + " read " + launchSecret,
+			"idea, XDG_CONFIG_HOME":     "XDG_CONFIG_HOME=/tmp/c " + idea + " read " + launchSecret,
+			"idea, XDG_DATA_HOME":       "XDG_DATA_HOME=/tmp/d " + idea + " read " + launchSecret,
+			"idea in another HOME":      "HOME=/tmp/h " + idea + " read " + launchSecret,
+			"Discord, XDG_CONFIG_HOME":  "XDG_CONFIG_HOME=/tmp/c " + discord + " read " + launchSecret,
 			// claude runs its embedded ripgrep, ugrep and bfs by argv[0]'s basename or ARGV0.
 			"claude as rg":                 as("rg"),
 			"claude as /tmp/ugrep":         as("/tmp/ugrep"),
