@@ -1178,6 +1178,8 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
 		"idea":   {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
 		"studio": {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
+		// --command runs an editor command (open_file, select_all, copy: the file on the clipboard).
+		"sublime_text": flagRules(false, "--command"),
 		// .NET host and runtime knobs that load the caller's code into the process.
 		"wassabee": {{Env: "DOTNET_STARTUP_HOOKS"}, {Env: "DOTNET_ADDITIONAL_DEPS"}, {Env: "DOTNET_DiagnosticPorts"},
 			{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"}},
