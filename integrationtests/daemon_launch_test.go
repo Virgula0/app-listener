@@ -111,6 +111,8 @@ func (s *IntegrationSuite) TestDaemon_LaunchScan_RiskyLaunchRefusedSecretAndCode
 		// Chromium trims ASCII whitespace off each argument: still a switch.
 		{"a space before --load-extension", "", launchProbe, []string{"' --load-extension=/tmp/ext'"}},
 		{"a tab before --remote-debugging-port", "", launchProbe, []string{"\"$(printf '\\t--remote-debugging-port=9222')\""}},
+		{"a space after --headless", "", launchProbe, []string{"'--headless '", "'--dump-dom '"}},
+		{"a tab after -dump-dom", "", launchProbe, []string{"\"$(printf -- '-dump-dom\\t')\""}},
 		{"--disable-extensions-except", "", launchProbe, []string{"--disable-extensions-except=/tmp/ext"}},
 		{"-load-apps", "", launchProbe, []string{"-load-apps=/tmp/app"}},
 		{"--ignore-certificate-errors", "", launchProbe, []string{"--ignore-certificate-errors"}},
