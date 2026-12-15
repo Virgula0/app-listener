@@ -450,19 +450,20 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	const gh, tool, goread = "/opt/rt/bin/gh", "/opt/rt/bin/tool", "/opt/rt/bin/goread"
 	const gpg, aws = "/opt/rt/bin/gpg", "/opt/rt/bin/aws"
 	const firefox, claude = "/opt/rt/bin/firefox", "/opt/rt/bin/claude"
+	const opencode = "/opt/rt/bin/opencode"
 	const corpCA = "/etc/corp-ca.pem"
 	s.exec(c, []string{"mkdir", "-p", "/exploits", "/opt/rt/bin"})
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), gh, 0o755),
 		"copy launch_probe_plain (run make -C integrationtests/exploits)")
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, goread, 0o755))
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener && printf '" + launchMarker +
-		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + "; do cp " + gh +
+		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + " " + opencode + "; do cp " + gh +
 		" $b; done && ln -s " + claude + " /tmp/rg && ln -s " + claude + " /tmp/claude-rg && echo ca > " + corpCA + " 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.startDaemon(c, "[launch_rules]\ndeny_args "+tool+" export --all\nwarn_env "+tool+" NOTE_ME\n"+
 		"deny_args "+tool+" --frob[nicate]\ndeny_args "+tool+" config view --raw\n"+
 		"allow_env SSL_CERT_FILE="+corpCA+"\nallow_env SSL_CERT_FILE=/tmp/user-ca.pem\n\n"+
-		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude)
+		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude+"\n"+opencode)
 
 	run := func(cmd string) string {
 		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
@@ -495,6 +496,9 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			// Firefox's log switch is matched case-sensitively (LogCommandLineHandler), unlike its flags.
 			"a -moz_log Firefox ignores": firefox + " -moz_log=nsHttp:5 read " + launchSecret,
 			"a clean claude":             claude + " -p hi read " + launchSecret,
+			"opencode run":               opencode + " run hi read " + launchSecret,
+			"opencode attach":            opencode + " attach http://127.0.0.1:4096 read " + launchSecret,
+			"opencode --log-level DEBUG": opencode + " --log-level DEBUG read " + launchSecret,
 			"claude by its own name":     as("claude"),
 			"claude by a path":           as("/usr/local/bin/claude"),
 			"claude as a name like rg":   as("rg.sh"),
@@ -548,6 +552,21 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"firefox -JSDebugger":            firefox + " -JSDebugger read " + launchSecret,
 			"firefox --MOZ_LOG":              firefox + " --MOZ_LOG=nsHttp:5 read " + launchSecret,
 			"SSLKEYLOGFILE on firefox":       "SSLKEYLOGFILE=/tmp/k " + firefox + " read " + launchSecret,
+			// opencode's debug tools read files and print its config, db runs SQL (VACUUM INTO copies
+			// the database), export prints sessions, and its servers serve any file (/file/content).
+			"opencode debug file read": opencode + " debug file read " + launchSecret,
+			"opencode debug rg search": opencode + " debug rg search x read " + launchSecret,
+			"opencode debug config":    opencode + " debug config read " + launchSecret,
+			"opencode db":              opencode + " db x read " + launchSecret,
+			"opencode export":          opencode + " export read " + launchSecret,
+			"opencode serve":           opencode + " serve read " + launchSecret,
+			"opencode web":             opencode + " web read " + launchSecret,
+			"opencode acp":             opencode + " acp read " + launchSecret,
+			"opencode --port":          opencode + " --port 5000 read " + launchSecret,
+			"opencode run --port=":     opencode + " run --port=0 hi read " + launchSecret,
+			"opencode --hostname":      opencode + " --hostname=0.0.0.0 read " + launchSecret,
+			"opencode --mdns":          opencode + " --mdns read " + launchSecret,
+			"opencode --cors":          opencode + " --cors x read " + launchSecret,
 			// claude runs its embedded ripgrep, ugrep and bfs by argv[0]'s basename or ARGV0.
 			"claude as rg":                 as("rg"),
 			"claude as /tmp/ugrep":         as("/tmp/ugrep"),
