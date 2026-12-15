@@ -210,7 +210,8 @@ whitelisted binary with launch rules, and a match marks the process the same way
 name the binary, who ran it and the word that matched:
 `TRUST DENIED  op=ARGV  comm=... commFullPath=<its exe>  parentFullPath=<who ran it> ... path=<the secret>  word=<the word>`.
 From the catalog (each entry's `LaunchRules` in `internal/install/catalog.go`), by the whitelisted
-file's name, in every section that whitelists a file of that name:
+file's name, in every section that whitelists a file of that name, and on a new install the daemon
+admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
 
 - `gh`: `auth token`, `auth status` (its `-t` hides in any flag cluster), `auth git-credential`,
   `alias set`, `alias import`.

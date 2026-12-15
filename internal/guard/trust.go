@@ -81,9 +81,11 @@ type TrustGuard struct {
 	apps   map[string]bool
 	// rootWriterMu serializes WithRootWriter: a nested caller must not delete the row early.
 	rootWriterMu sync.Mutex
-	// argvByPath, allowEnv: SetLaunchRules; argvSets: canonical rule set -> its trust_argv set id.
+	// argvByPath, argvByName, allowEnv: SetLaunchRules; argvSets: canonical rule set -> its
+	// trust_argv set id.
 	argvMu     sync.Mutex
 	argvByPath map[string][]daemonconfig.LaunchRule
+	argvByName func(string) []daemonconfig.LaunchRule
 	allowEnv   []string
 	argvSets   map[string]uint64
 }

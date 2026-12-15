@@ -2,6 +2,7 @@ package guard
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -291,12 +292,15 @@ func canonLaunchRules(rules []daemonconfig.LaunchRule, allowEnv []string) (canon
 }
 
 // SetLaunchRules sets each whitelisted binary's argv/env rules by resolved path, applied by the next
-// SetTrusted and by live admissions; every binary also gets caEnvRules. allowEnv: the vetted
-// NAME=value strings no env rule matches.
-func (t *TrustGuard) SetLaunchRules(byPath map[string][]daemonconfig.LaunchRule, allowEnv []string) {
+// SetTrusted and by live admissions; every binary also gets caEnvRules. byName gives the rules of a
+// path no config line names (a live-admitted catalog glob match) by its basename. allowEnv: the
+// vetted NAME=value strings no env rule matches.
+func (t *TrustGuard) SetLaunchRules(byPath map[string][]daemonconfig.LaunchRule,
+	byName func(string) []daemonconfig.LaunchRule, allowEnv []string) {
 	t.argvMu.Lock()
 	defer t.argvMu.Unlock()
 	t.argvByPath = byPath
+	t.argvByName = byName
 	t.allowEnv = allowEnv
 }
 
@@ -316,13 +320,21 @@ func CheckLaunchRules(rules []daemonconfig.LaunchRule) error {
 	return nil
 }
 
+// rulesFor returns a copy of path's rules: its config lines', else its basename's (argvByName).
+func (t *TrustGuard) rulesFor(path string) []daemonconfig.LaunchRule {
+	if own, named := t.argvByPath[path]; named || t.argvByName == nil {
+		return slices.Clone(own)
+	}
+	return slices.Clone(t.argvByName(filepath.Base(path)))
+}
+
 // launchSet returns the trust_argv set of the binary at path, writing a new set first. Rules that
 // don't fit are an error, never a binary admitted without them. Sets are never rewritten nor
 // reused, so a row always names the rules it was given.
 func (t *TrustGuard) launchSet(path string) (uint64, error) {
 	t.argvMu.Lock()
 	defer t.argvMu.Unlock()
-	rules, allowed, canon := canonLaunchRules(append(slices.Clone(t.argvByPath[path]), caEnvRules...), t.allowEnv)
+	rules, allowed, canon := canonLaunchRules(append(t.rulesFor(path), caEnvRules...), t.allowEnv)
 	if known, ok := t.argvSets[canon]; ok {
 		return known, nil
 	}

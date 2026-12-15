@@ -354,3 +354,25 @@ func TestKeywordRuleEncoding(t *testing.T) {
 		t.Fatal("a Line letter outside Args: getopt would take no value for it")
 	}
 }
+
+// A path no config line names (a live-admitted glob match) takes its basename's catalog rules.
+func TestRulesForFallsBackToTheBasename(t *testing.T) {
+	starter := daemonconfig.LaunchRule{Words: []string{"installPlugins"}}
+	own := daemonconfig.LaunchRule{Words: []string{"--own"}}
+	tg := &TrustGuard{argvByPath: map[string][]daemonconfig.LaunchRule{"/opt/idea/bin/idea": {own}}}
+	tg.argvByName = func(base string) []daemonconfig.LaunchRule {
+		if base == "idea" {
+			return []daemonconfig.LaunchRule{starter}
+		}
+		return nil
+	}
+	if got := tg.rulesFor("/opt/idea-ce/bin/idea"); len(got) != 1 || got[0].Words[0] != "installPlugins" {
+		t.Errorf("an unnamed match got %+v, want the basename's rules", got)
+	}
+	if got := tg.rulesFor("/opt/idea/bin/idea"); len(got) != 1 || got[0].Words[0] != "--own" {
+		t.Errorf("a config line's rules were replaced: %+v", got)
+	}
+	if got := (&TrustGuard{}).rulesFor("/opt/x/idea"); len(got) != 0 {
+		t.Errorf("no rules set, got %+v", got)
+	}
+}
