@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -305,6 +306,26 @@ var commands = map[string]func(args []string) int{
 	"unix-server": func(args []string) int {
 		needArgs(args, 1)
 		unixServer(args[0])
+		return 0
+	},
+	// unix-send writes its args NUL-joined to a stream socket, half-closes, and prints the reply:
+	// Chromium's SingletonSocket takes `START\0<cwd>\0<argv...>` and answers ACK.
+	"unix-send": func(args []string) int {
+		needArgs(args, 2)
+		conn, err := net.DialTimeout("unix", args[0], 5*time.Second)
+		if err != nil {
+			fmt.Printf("dial error: %v\n", err)
+			return 1
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := conn.Write([]byte(strings.Join(args[1:], "\x00"))); err != nil {
+			fmt.Printf("write error: %v\n", err)
+			return 1
+		}
+		_ = conn.(*net.UnixConn).CloseWrite()
+		b, _ := io.ReadAll(conn)
+		fmt.Printf("REPLY|%s\n", b)
 		return 0
 	},
 	// read prints a file as launch_probe does: a Go binary for the guard's Go-only launch rules.

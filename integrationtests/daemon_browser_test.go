@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
+
+	inst "github.com/Virgula0/app-listener/internal/install"
 )
 
 const (
@@ -139,7 +141,7 @@ func (s *IntegrationSuite) browserDaemonLog(c testcontainers.Container) string {
 }
 
 func (s *IntegrationSuite) browserLog(c testcontainers.Container, label string) string {
-	_, out := s.exec(c, []string{"sh", "-c", "tail -20 /tmp/b-" + label + ".log"})
+	_, out := s.exec(c, []string{"sh", "-c", "grep -v dbus/ /tmp/b-" + label + ".log | tail -40"})
 	return out
 }
 
@@ -236,5 +238,108 @@ func (s *IntegrationSuite) TestDaemon_RealBrowserProfiles() {
 		s.Require().Containsf(log, want, "daemon log lacks %q:\n%s", want, s.browserDaemonLog(c))
 	}
 
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+const (
+	// browserVault is binary, so a browser fed its file:// URL downloads it instead of rendering it.
+	browserVault   = "/protected/Cookies"
+	browserDL      = "/tmp/dl"
+	browserFFDL    = "/protected/ff-dl"
+	browserChromDL = "/protected/ch-dl"
+	// browserChromSG: the SingletonSocket case's own profile, never handed the URL on a command line
+	// (a restored tab would load it again).
+	browserChromSG = "/protected/ch-sg"
+)
+
+// fileURLCopy runs launch as tester, then then (as tester, after launch's SingletonSocket shows,
+// "" for none), waits up to 40s for a copy of browserVault in browserDL or tester's ~/Downloads,
+// stops every browser, and returns the copies found ("" for none).
+func (s *IntegrationSuite) fileURLCopy(c testcontainers.Container, label, launch, then string) string {
+	tester := "setpriv --reuid=" + browserUID + " --regid=" + browserUID + " --init-groups env HOME=/home/" +
+		browserUser + " DISPLAY=:99 "
+	find := "grep -rlas " + browserMarker + " " + browserDL + " /home/" + browserUser + "/Downloads"
+	script := "rm -rf /tmp/com.google.Chrome.* " + browserDL + "/* /home/" + browserUser + "/Downloads/*; cd /tmp && (" + tester + launch +
+		" >/tmp/b-" + label + ".log 2>&1 &) ; "
+	if then != "" {
+		script += "for i in $(seq 120); do ls /tmp/com.google.Chrome.*/SingletonSocket >/dev/null 2>&1 && break; " +
+			"sleep 0.5; done; sleep 3; ls -la /tmp /tmp/com.google.Chrome.* >>/tmp/b-" + label + ".log 2>&1; " +
+			tester + then + " >/tmp/b-" + label + ".send 2>&1; cat /tmp/b-" + label + ".send >>/tmp/b-" + label + ".log; "
+	}
+	script += "for i in $(seq 80); do " + find + " >/dev/null && break; sleep 0.5; done; sleep 1; " +
+		"pkill -u " + browserUser + " -f /opt/ 2>/dev/null; sleep 2; pkill -9 -u " + browserUser +
+		" -f /opt/ 2>/dev/null; sleep 1; " + find + " || true"
+	_, out := s.exec(c, []string{"sh", "-c", script})
+	return strings.TrimSpace(out)
+}
+
+// A whitelisted browser given a file:// URL of a binary file in its guarded tree downloads it to an
+// unguarded folder: on its command line, or, with no exec at all, over a running Chromium's
+// SingletonSocket in /tmp. The guard can't tell that read from the browser's own, so the leak stands
+// until the browser policy facultative blocks every file:// URL; then none of them copies it.
+func (s *IntegrationSuite) TestDaemon_BrowserFileURLPolicy() {
+	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
+		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
+	}
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installBrowsers(c)
+
+	dlPrefs := `user_pref("browser.download.dir", "` + browserDL + `");
+user_pref("browser.download.folderList", 2);
+user_pref("browser.download.useDownloadDir", true);
+user_pref("browser.download.always_ask_before_handling_new_types", false);
+`
+	chromePrefs := `{"download":{"default_directory":"` + browserDL + `","prompt_for_download":false,` +
+		`"directory_upgrade":true},"profile":{"exit_type":"Normal"}}`
+	code, out := s.exec(c, []string{"sh", "-c", "printf 'SQLite format 3\\000" + browserMarker + "\\000\\001\\002' > " +
+		browserVault + " && chmod 644 " + browserVault + " && mkdir -p " + browserDL + " " + browserFFDL + " " +
+		browserChromDL + "/Default && cat > " + browserFFDL + "/user.js <<'EOF'\n" + browserFileAccessPrefs + dlPrefs +
+		"EOF\ncat > " + browserChromDL + "/Default/Preferences <<'EOF'\n" + chromePrefs + "\nEOF\nmkdir -p " +
+		browserChromSG + " && cp -r " + browserChromDL + "/Default " + browserChromSG + "/ && chown -R " + browserUID +
+		":" + browserUID + " " + browserDL + " " + browserFFDL + " " + browserChromDL + " " + browserChromSG + " 2>&1"})
+	s.Require().Equalf(0, code, "profiles: %s", out)
+	s.startDaemon(c, "[watch /protected]\nneed_encryption: false\n"+browserFirefox+"\n"+browserFirefoxBin+"\n"+browserChrome)
+
+	chromeOn := browserChrome + " --no-first-run --no-default-browser-check --no-sandbox --user-data-dir="
+	chrome := chromeOn + browserChromDL
+	firefox := browserFirefox + " --new-instance --no-remote --profile " + browserFFDL
+	url := "file://" + browserVault
+	cases := []struct{ label, launch, then string }{
+		{"ch-file", chrome + " '" + url + "'", ""},
+		{"ff-file", firefox + " '" + url + "'", ""},
+		// A non-browser process hands the running Chrome a command line: no exec for a launch rule.
+		{"ch-singleton", chromeOn + browserChromSG + " about:blank", "/opt/rt/net_tester unix-send \"$(ls /tmp/com.google.Chrome.*/" +
+			"SingletonSocket 2>/dev/null | head -1)\" START /tmp " + browserChrome + " '" + url + "'"},
+	}
+	sent := func(label string) {
+		_, out := s.exec(c, []string{"sh", "-c", "cat /tmp/b-" + label + ".send"})
+		s.Require().Containsf(out, "REPLY|ACK", "%s: Chrome must take the command line\nbrowser log:\n%s", label,
+			s.browserLog(c, label))
+	}
+	for _, tc := range cases {
+		got := s.fileURLCopy(c, tc.label, tc.launch, tc.then)
+		if tc.then != "" {
+			sent(tc.label)
+		}
+		s.Require().NotEmptyf(got, "%s: without the policy the browser copies the file (the leak this test "+
+			"guards against); none found\nbrowser log:\n%s\ndaemon log:\n%s", tc.label, s.browserLog(c, tc.label),
+			s.browserDaemonLog(c))
+	}
+
+	root := s.T().TempDir()
+	for i := range inst.BrowserPolicies {
+		b := &inst.BrowserPolicies[i]
+		s.Require().NoError(b.Install(root))
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, b.Path(root), b.Path("/"), 0o644))
+	}
+	for _, tc := range cases {
+		got := s.fileURLCopy(c, tc.label+"-policy", tc.launch, tc.then)
+		if tc.then != "" {
+			sent(tc.label + "-policy")
+		}
+		s.Require().Emptyf(got, "%s: the managed policy must block file://\nbrowser log:\n%s", tc.label,
+			s.browserLog(c, tc.label+"-policy"))
+	}
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
