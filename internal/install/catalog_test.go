@@ -1400,3 +1400,22 @@ func TestCatalogWhitelistsInstalledBinaries(t *testing.T) {
 		}
 	}
 }
+
+// bw keeps its vault, and the tokens that sync it, in ~/.config/Bitwarden CLI. Only the native
+// binary reads it: snap's /snap/bin/bw is snap itself, which runs every snap.
+func TestCatalogBitwardenCLI(t *testing.T) {
+	bw := catalogEntry(t, "Bitwarden CLI")
+	if !slices.Contains(bw.RelPaths, ".config/Bitwarden CLI") {
+		t.Errorf("Bitwarden CLI guards %v, not its data dir", bw.RelPaths)
+	}
+	for _, p := range []string{"/usr/local/bin/bw", "%HOME%/.local/bin/bw"} {
+		if _, ok := bw.Whitelist[p]; !ok {
+			t.Errorf("Bitwarden CLI does not whitelist %s", p)
+		}
+	}
+	for p := range bw.Whitelist {
+		if strings.HasPrefix(p, "/snap/") {
+			t.Errorf("Bitwarden CLI whitelists %s: snap runs every snap", p)
+		}
+	}
+}
