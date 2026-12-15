@@ -188,6 +188,15 @@ var firefoxRules = slices.Concat(flagRules(true,
 		{Env: "MOZ_HEADLESS"}, {Env: "MOZ_MARIONETTE"}, {Env: "MOZ_LOG"}, {Env: "SSLKEYLOGFILE"}},
 	firefoxAnchors)
 
+// dotnetCodeLoaders: DOTNET_STARTUP_HOOKS runs an assembly before Main, DOTNET_ADDITIONAL_DEPS adds
+// dependency manifests, DOTNET_DiagnosticPorts (COMPlus_ too) connects the runtime to its caller's
+// diagnostics socket, which can apply a startup hook, and DOTNET_BUNDLE_EXTRACT_BASE_DIR points a
+// single-file bundle at assemblies its caller extracted.
+var dotnetCodeLoaders = []daemonconfig.LaunchRule{
+	{Env: "DOTNET_STARTUP_HOOKS"}, {Env: "DOTNET_ADDITIONAL_DEPS"}, {Env: "DOTNET_DiagnosticPorts"},
+	{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"},
+}
+
 // catalogLaunchRules indexes every entry's LaunchRules by basename.
 var catalogLaunchRules = func() map[string][]daemonconfig.LaunchRule {
 	m := map[string][]daemonconfig.LaunchRule{}
@@ -689,8 +698,11 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/electrum": nil, "/usr/local/bin/electrum": nil}},
 	{Name: "Sparrow", RelPaths: []string{".sparrow"},
 		Whitelist: map[string][]string{"/usr/bin/sparrow": nil}},
+	// A .NET app: the host and runtime load its caller's managed code (JIT-compiled from anonymous
+	// memory, which the trust guard never judges) from these variables; see dotnetCodeLoaders.
 	{Name: "Wasabi Wallet", RelPaths: []string{".walletwasabi"},
-		Whitelist: map[string][]string{"/usr/bin/wassabee": nil}},
+		Whitelist:   map[string][]string{"/usr/bin/wassabee": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"wassabee": dotnetCodeLoaders}},
 	{Name: "Ledger Live", RelPaths: []string{".config/Ledger Live"},
 		Whitelist: map[string][]string{"/usr/bin/ledger-live": nil, "/opt/Ledger Live/ledger-live": nil}},
 	{Name: "Trezor Suite", RelPaths: []string{".config/@trezor"},

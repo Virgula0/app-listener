@@ -249,6 +249,11 @@ file's name, in every section that whitelists a file of that name:
   as Chromium's.
 - JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins`, which
   installs a plugin from any repository; the plugin then runs in the IDE.
+- `wassabee` (Wasabi Wallet, a .NET app): the variables `DOTNET_STARTUP_HOOKS` (an assembly run
+  before the app), `DOTNET_ADDITIONAL_DEPS`, `DOTNET_DiagnosticPorts` and `COMPlus_DiagnosticPorts`
+  (the runtime connects to a diagnostics socket its caller listens on, which can apply a startup
+  hook) and `DOTNET_BUNDLE_EXTRACT_BASE_DIR` (a single-file bundle's assemblies from its caller's
+  folder). The code they load runs JIT-compiled, out of the trust guard's sight.
 - Every whitelisted binary (built into the daemon, not the catalog): `SSL_CERT_FILE` or `SSL_CERT_DIR` (Go, OpenSSL, GnuTLS) or
   `NODE_EXTRA_CA_CERTS` (Node, Bun) set, which would make its TLS stack trust a certificate its
   caller chose and send its token to that server, and `NODE_TLS_REJECT_UNAUTHORIZED`, which can turn
