@@ -136,7 +136,8 @@ A launch is **risky** when it has any of:
 - file access flags: `--allow-file-access-from-files`, `--disable-web-security` (a `file://` page
   reads any other file the browser can read and sends it out, with or without a window);
 - for Node/Electron and Chromium, an argument starting with whitespace: Chromium trims it off and
-  reads what follows as a switch;
+  reads what follows as a switch. Whitespace after a switch name ends it, as Chromium trims that
+  too: `'--headless '` matches `--headless`;
 - child-process launchers: `--renderer-cmd-prefix`, `--utility-cmd-prefix`,
   `--zygote-cmd-prefix`, `--gpu-launcher`, `--browser-subprocess-path`;
 - VS Code extension flags: `--extensions-dir`, `--extensionDevelopmentPath`,

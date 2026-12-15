@@ -1629,7 +1629,9 @@ static __noinline struct launch_rule *launch_rule_at(struct launch_scan *s, __u3
 				c = '-';
 			if (c == '-' && j >= 2 && words)
 				dashes++;
+			// Chromium trims ASCII whitespace off an argument: '--headless ' is --headless.
 			if (c == 0 || (c == '=' && kind != LAUNCH_APP) || (words && dashes == words) ||
+			    (kind == LAUNCH_ARG && (c == ' ' || (c >= '\t' && c <= '\r'))) ||
 			    (kind == LAUNCH_OPT && (c == ' ' || (j == 4 && c >= '0' && c <= '9')))) {
 				done = 1;
 				c = 0;
