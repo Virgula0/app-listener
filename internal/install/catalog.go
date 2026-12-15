@@ -626,6 +626,8 @@ var Catalog = []CandidateDir{
 	{Name: "Zed editor", RelPaths: []string{".config/zed", ".local/share/zed"},
 		Whitelist: map[string][]string{
 			"/usr/bin/zed": nil, "/usr/local/bin/zed": nil,
+			// The zed CLI starts the editor, a separate binary: it is what reads the token.
+			"/usr/lib/zed/zed-editor": nil, "/usr/libexec/zed-editor": nil,
 			"%HOME%/.local/bin/zed": nil,
 		}},
 	{Name: "Sublime Text", RelPaths: []string{".config/sublime-text"},
@@ -639,7 +641,8 @@ var Catalog = []CandidateDir{
 		}},
 	// Insomnia loads plugins, and Discord its modules, from their user data dir (XDG_CONFIG_HOME).
 	{Name: "Insomnia API client", RelPaths: []string{".config/Insomnia"},
-		Whitelist:   map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil},
+		Whitelist: map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil,
+			"/opt/Insomnia/insomnia": nil},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"insomnia": homeRelocation}},
 	{Name: "Postman API client", RelPaths: []string{".config/Postman"},
 		Whitelist: map[string][]string{"/usr/bin/postman": nil, "/opt/postman/postman": nil}},
@@ -811,7 +814,7 @@ var Catalog = []CandidateDir{
 	{Name: "Brave profile", RelPaths: []string{".config/BraveSoftware"},
 		Whitelist: map[string][]string{
 			"/usr/bin/brave-browser": nil, "/usr/bin/brave": nil,
-			"/opt/brave/brave": nil, "/opt/brave-bin/brave": nil,
+			"/opt/brave/brave": nil, "/opt/brave-bin/brave": nil, "/opt/brave.com/brave/brave": nil,
 		},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"brave": chromiumAnchors}},
 	{Name: "Discord", RelPaths: []string{".config/discord"},

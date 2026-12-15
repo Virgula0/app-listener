@@ -1387,3 +1387,16 @@ func TestCatalogHomeRelocationRules(t *testing.T) {
 		}
 	}
 }
+
+// The binary that reads each app's files where its packages install it, not only its launcher.
+func TestCatalogWhitelistsInstalledBinaries(t *testing.T) {
+	for name, path := range map[string]string{
+		"Brave profile":       "/opt/brave.com/brave/brave",
+		"Insomnia API client": "/opt/Insomnia/insomnia",
+		"Zed editor":          "/usr/lib/zed/zed-editor",
+	} {
+		if _, ok := catalogEntry(t, name).Whitelist[path]; !ok {
+			t.Errorf("%s does not whitelist %s", name, path)
+		}
+	}
+}
