@@ -12,7 +12,7 @@ import (
 )
 
 // generalTools run attacker-chosen code or copy attacker-chosen bytes from their arguments (`git`,
-// `node -e`, `java -cp`, `cp`). Identity is the exe inode, so a resource whitelisting one is
+// `node -e`, `java -cp`, `cp`, `rclone cat`). Identity is the exe inode, so a resource whitelisting one is
 // readable by any script run through it (issue #79). Matched on the basename, also without a
 // trailing version (python3.12, gawk-5.4.0) or a Debian alternative's suffix (nc.openbsd, vim.basic).
 var generalTools = []string{
@@ -29,6 +29,8 @@ var generalTools = []string{
 	"vi", "vim", "view", "ex", "ed", "red", "nvim", "nano", "emacs", "openssl", "nc", "ncat", "netcat",
 	"socat", "jq", "gzip", "gunzip", "zcat", "xz", "xzcat", "zstd", "zstdcat", "bzip2", "bzcat", "zip",
 	"unzip", "7z", "cpio", "pv", "docker", "docker-buildx",
+	// Their whole job is reading the secret they hold, which any argument list turns into a copy.
+	"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn",
 }
 
 // ResolvesToGeneralTool reports whether path, or the file it resolves to, is named like a general

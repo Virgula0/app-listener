@@ -7,8 +7,8 @@ catalog (`internal/install/catalog.go`) of sensitive directories with a ready-ma
 each, and offers the ones that exist on your host. It covers, among others:
 
 - **Keys and credentials:** SSH, GnuPG (and the `ssh-agent`, gcr `ssh` and `gpg-agent` sockets in
-  `/run/user/<uid>`, guarded as [runtime sections](config-reference.md#runtime)), AWS, Google Cloud, Azure, Kubernetes,
-  GitHub CLI, adb keys, rclone, pip
+  `/run/user/<uid>`, guarded as [runtime sections](config-reference.md#runtime)), AWS, Google Cloud, Azure,
+  GitHub CLI, pip
 - **AI agents and editors:** Claude Code, Gemini CLI and Antigravity (CLI, 2.0 and IDE), OpenAI
   Codex CLI, pi, opencode, Codeium, Cursor, GitHub Copilot (and Copilot CLI), VS Code (and Insiders, server, VSCodium), JetBrains IDEs, Zed, Sublime Text
 - **API and database clients:** Insomnia, Postman, DBeaver
@@ -16,9 +16,9 @@ each, and offers the ones that exist on your host. It covers, among others:
 - **Browsers:** Firefox, Chrome, Chromium, Brave (see the [`file://` block](installation.md#browser-file-block)
   facultative: without it a browser can be handed a `file://` URL of its own profile)
 - **Messaging and apps:** Discord, Telegram, Signal, Element, Steam
-- **VPNs:** NordVPN, Mullvad, ProtonVPN, OpenVPN, WireGuard
+- **VPNs:** NordVPN, Mullvad, ProtonVPN, WireGuard
 - **Crypto wallets:** Monero, Electrum, Sparrow, Wasabi, Ledger Live,
-  Trezor Suite, Exodus, Solana CLI, geth, LND, Core Lightning, Foundry
+  Trezor Suite, Exodus, Solana CLI, geth, Foundry
 - **Keyring items** ([secret scopes](config-reference.md#secret-name)): the `gh`, Codex
   and Antigravity CLI tokens, `git`'s libsecret credentials and the Chrome and Chromium Safe Storage keys, plus gnome-keyring's
   sockets as a runtime section. Offered when gnome-keyring and one of the binaries are installed.

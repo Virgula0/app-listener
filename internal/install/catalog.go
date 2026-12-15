@@ -139,15 +139,6 @@ func warn(words ...string) daemonconfig.LaunchRule {
 	return daemonconfig.LaunchRule{Words: words, Warn: true}
 }
 
-// denyEach is one single-word deny rule per word.
-func denyEach(words ...string) []daemonconfig.LaunchRule {
-	out := make([]daemonconfig.LaunchRule, 0, len(words))
-	for _, w := range words {
-		out = append(out, deny(w))
-	}
-	return out
-}
-
 // flagRules is one single-word deny rule per flag, matched after one or two dashes, ignoring ASCII
 // case when fold (the parser's own comparison, per flag).
 func flagRules(fold bool, flags ...string) []daemonconfig.LaunchRule {
@@ -604,8 +595,7 @@ var Catalog = []CandidateDir{
 	{Name: "DBeaver database client", RelPaths: []string{".local/share/DBeaverData"},
 		// /usr/bin/dbeaver is a wrapper; the real binary lives in /usr/lib.
 		Whitelist: map[string][]string{"/usr/bin/dbeaver": nil, "/usr/lib/dbeaver/dbeaver": nil}},
-	{Name: "Android adb keys", RelPaths: []string{".android"},
-		Whitelist: map[string][]string{"/usr/bin/adb": nil}},
+	// No ~/.android entry: `adb push` sends adbkey to a device its caller connected (docs/limitations.md).
 	// The adb server has no authentication: whoever reaches it drives every connected device (shell,
 	// pull). adb is both server and client; Android Studio's launcher (its JVM) talks to it directly.
 	{Name: "adb server", Ports: []uint16{5037},
@@ -627,16 +617,8 @@ var Catalog = []CandidateDir{
 		// Python launchers: the exe is the interpreter, so these lines never match and are never
 		// written (FilterExistingWhitelist): the section guards the tree against everyone, gcloud too.
 		Whitelist: map[string][]string{"/usr/bin/gcloud": nil, "/usr/bin/gsutil": nil}},
-	{Name: "Kubernetes kubeconfig", RelPaths: []string{".kube"},
-		// Not docker-buildx: it ships any directory or file its caller names to the builder (the build
-		// context, --build-context, --secret src=), where a RUN prints it.
-		Whitelist: map[string][]string{"/usr/bin/kubectl": nil, "/usr/bin/helm": nil, "/usr/bin/oc": nil},
-		// Only --raw prints the inline client keys and tokens; `config view` alone redacts them.
-		// `create ... --from-file=<kubeconfig> --dry-run=client -o yaml` and helm's --set-file still
-		// print it (docs/limitations.md).
-		LaunchRules: map[string][]daemonconfig.LaunchRule{
-			"kubectl": {deny("config", "view", "--raw")}, "oc": {deny("config", "view", "--raw")},
-		}},
+	// No ~/.kube or rclone entry: kubectl create --from-file, helm --set-file and rclone cat print
+	// any file they read, their own config too (docs/limitations.md).
 	// No ~/.docker entry: docker reads config.json as its ordinary job, so whitelisting docker to
 	// guard it hands the registry logins to anyone who can run docker, and no launch rule can fix a
 	// file processor whose legitimate read IS the secret. Keep the logins in the keyring instead
@@ -658,11 +640,6 @@ var Catalog = []CandidateDir{
 	// A Python app: its lines never match (see Google Cloud SDK).
 	{Name: "Azure CLI", RelPaths: []string{".azure", ".config/azure"},
 		Whitelist: map[string][]string{"/usr/bin/az": nil}},
-	{Name: "rclone config", RelPaths: []string{".config/rclone"},
-		Whitelist: map[string][]string{"/usr/bin/rclone": nil},
-		// The remotes' tokens and passwords (obscured, which `rclone reveal` undoes). `rclone cat` of the
-		// config still prints it (docs/limitations.md).
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"rclone": {deny("config", "show"), deny("config", "dump")}}},
 	{Name: "Ollama config", RelPaths: []string{".ollama"},
 		Whitelist: map[string][]string{"/usr/bin/ollama": nil}},
 	// No authentication: any local process can run, pull or delete models. Other clients (a web UI,
@@ -699,8 +676,7 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/keepassxc": nil}},
 	{Name: "GNOME keyring", RelPaths: []string{".local/share/keyrings", ".keyring"},
 		Whitelist: map[string][]string{"/usr/bin/gnome-keyring-daemon": nil, "/usr/bin/gnome-keyring": nil}},
-	{Name: "Chezmoi state", RelPaths: []string{".local/share/chezmoi"},
-		Whitelist: map[string][]string{"/usr/bin/chezmoi": nil}},
+	// No chezmoi entry: chezmoi cat and archive print its source state, the guarded files.
 
 	// --- Wallets and crypto -------------------------------------------------------
 	// Surface only once the wallet is installed. Solana keeps its keypair as a plaintext id.json.
@@ -726,18 +702,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/solana": nil, "/usr/bin/solana-keygen": nil}},
 	{Name: "Ethereum (geth)", RelPaths: []string{".ethereum/keystore"},
 		Whitelist: map[string][]string{"/usr/bin/geth": nil}},
-	// lncli sends admin.macaroon to the server and cert its flags name; bakemacaroon prints a new one
-	// and `profile add` copies it to ~/.lncli. 15 argv rules: one left for [launch_rules].
-	{Name: "LND (Lightning Network Daemon)", RelPaths: []string{".lnd"},
-		Whitelist: map[string][]string{"/usr/bin/lnd": nil, "/usr/bin/lncli": nil},
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"lncli": slices.Concat(denyEach("sendcoins", "sendmany",
-			"sendpayment", "payinvoice", "sendtoroute", "openchannel", "batchopenchannel", "closechannel",
-			"closeallchannels", "wallet", "bakemacaroon", "profile"),
-			flagRules(false, "--rpcserver", "--tlscertpath", "--lnddir"))}},
-	{Name: "Core Lightning", RelPaths: []string{".lightning"},
-		Whitelist: map[string][]string{"/usr/bin/lightningd": nil, "/usr/bin/lightning-cli": nil},
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"lightning-cli": denyEach("pay", "xpay", "renepay",
-			"keysend", "withdraw", "sendpay", "sendonion", "fundchannel", "multifundchannel", "close", "exposesecret")}},
+	// No LND or Core Lightning: lnd and lightningd started by anyone run on the real datadir for
+	// their caller, the macaroons and hsm_secret included (docs/limitations.md).
 	// Binaries live inside the guarded dir next to the keystores: glob needed.
 	{Name: "Foundry", RelPaths: []string{".foundry"},
 		Whitelist: map[string][]string{"%HOME%/.foundry/bin/*": nil}},
@@ -752,8 +718,8 @@ var Catalog = []CandidateDir{
 	// A Python app: its lines never match (see Google Cloud SDK).
 	{Name: "ProtonVPN config", RelPaths: []string{".config/protonvpn"},
 		Whitelist: map[string][]string{"/usr/bin/protonvpn": nil, "/usr/bin/protonvpn-cli": nil}},
-	{Name: "OpenVPN config", RelPaths: []string{".config/openvpn"},
-		Whitelist: map[string][]string{"/usr/bin/openvpn": nil}},
+	// No ~/.config/openvpn entry: openvpn's auth-user-pass sends a file's first two lines to the
+	// server its caller names (docs/limitations.md).
 	{Name: "WireGuard config (per-user)", RelPaths: []string{".config/wireguard"},
 		// wg-quick is a bash script (never matches); wg reads the config.
 		Whitelist: map[string][]string{"/usr/bin/wg": nil}},

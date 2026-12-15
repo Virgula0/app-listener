@@ -12,7 +12,7 @@ authorizes which executable opens the file, not why. Any process that can run th
 binary with arguments of its choosing gets whatever that binary prints.
 
 [Launch rules](binary-trust.md#launch-rules) refuse the secret to the known disclosure commands
-(`gh auth token`, `aws configure export-credentials`, `kubectl config view --raw`), but they are a
+(`gh auth token`, `aws configure export-credentials`, `gpg --export-secret-keys`), but they are a
 tripwire: a CLI has more ways to print a secret than any list names.
 
 Programs that read a configuration file can disclose too: `ssh` and `sshd` print each line of a
@@ -29,16 +29,9 @@ dump, never the copy:
   [`[narrow]`](config-reference.md#narrow-path) section lets only `gpg-agent` into
   `~/.gnupg/private-keys-v1.d`, and gpg only writes `openpgp-revocs.d`. What gpg still reads (the
   public keyring, the trust database, the configuration) is what it needs.
-- `kubectl`, `oc`, `helm`: `config view --raw` is refused, but
-  `kubectl create configmap x --from-file=<kubeconfig> --dry-run=client -o yaml` prints the file, and
-  so does `helm template` of a chart that prints a value `--set-file` read from it. `docker buildx`
-  is not whitelisted: it ships any directory or file it is given to the builder (`--secret
-  src=<file>`), so its Kubernetes driver can't read the kubeconfig while it is guarded.
 - `gh` with its token in `~/.config/gh/hosts.yml` (`--insecure-storage`): `gh gist create <file>`
   and `gh api -F x=@<file>` upload any file `gh` reads. With gnome-keyring, keep the token in the
   keyring instead, where its [secret scope](config-reference.md#secret-name) covers it.
-- `rclone`: `config show` and `config dump` are refused, but `rclone cat <rclone.conf>` prints it.
-  Set a config password (`rclone config encryption set`) to keep it encrypted at rest.
 
 When a tool's whole job is to read the secret it holds, guarding the directory and whitelisting the
 tool protects nothing: whoever can run the tool reads the secret through it, and no launch rule
@@ -58,6 +51,25 @@ sense of protection:
 - **`age`** (`~/.config/age`): `age -d` decrypts with the identity it reads, and `age -e -r
   <recipient>` re-encrypts that identity to any key the caller names. A file guard cannot stop age
   from handing out the key it is meant to use.
+- **Kubernetes** (`~/.kube`): `kubectl create configmap x --from-file=<kubeconfig> --dry-run=client
+  -o yaml` prints the file, and so does `helm template` of a chart that prints a value `--set-file`
+  read from it. Prefer an exec credential plugin or short-lived tokens over keys in the kubeconfig.
+- **`rclone`** (`~/.config/rclone`): `rclone cat` prints any file rclone reads, its config too, and
+  `rclone copy` copies it anywhere. Set a config password (`rclone config encryption set`) to keep
+  the tokens encrypted at rest.
+- **`chezmoi`** (`~/.local/share/chezmoi`): `chezmoi cat` and `chezmoi archive` print the source
+  state, which is the directory itself.
+- **OpenVPN** (`~/.config/openvpn`): a config of the caller's choosing makes `openvpn` send the
+  first two lines of any file it reads (`auth-user-pass <file>`) to the caller's server.
+- **adb keys** (`~/.android`): `adb push ~/.android/adbkey` hands the private key to a device the
+  caller connected (`adb connect` to a listener of its own). The `adb` server's port section stays.
+- **LND, Core Lightning** (`~/.lnd`, `~/.lightning`): `lnd` and `lightningd` started by another
+  program, once the running node is stopped, open the real data directory and serve the node over
+  that program's RPC.
+
+The installer and the daemon warn about a section an older catalog wrote for `rclone`, `kubectl`,
+`oc`, `helm`, `chezmoi` or `openvpn`, which now count as general tools (see below). Remove such a
+section, or keep it knowing what it doesn't stop.
 
 Python- and Node-launched tools are the opposite case: because a `#!` script runs as its
 interpreter, a whitelist line naming the tool never matches, so the directory is locked against
@@ -93,7 +105,7 @@ proxy setting: both are your own to change.
 ## Unix sockets
 
 A unix socket bound inside a guarded tree (an SSH agent or ControlMaster socket in `~/.ssh`,
-`~/.1password/agent.sock`, Core Lightning's `lightning-rpc`) is guarded like a file: connecting,
+`~/.1password/agent.sock`) is guarded like a file: connecting,
 sending a datagram, or sending and receiving on a connection handed to another program counts as
 `CONNECT`, judged by the program doing it. A daemon.conf line with an explicit event list needs
 `CONNECT` for a program that talks to such a socket. What stays outside:
@@ -259,10 +271,6 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `gh` | `auth token`, `auth status`, `auth git-credential`, `alias set`, `alias import` | They print the token (`auth status -t`, also as `-tt` or `-at`; `git-credential` to anyone who asks), or make `gh` run a command of the caller's choosing | `gh api user -q .login` shows who is logged in. `gh` can't be git's credential helper (`gh auth setup-git`): push over SSH |
 | `aws` | `configure export-credentials`, `configure get` | They print the keys | Read `~/.aws` with an editor through `edit-protected` |
 | `gpg` | `--export-secret-keys`, `--export-secret-subkeys`, `--export-secret-ssh-key`, `--enarmor`, `--store`, in every abbreviation | They print the secret keys, or wrap any file `gpg` reads | None today |
-| `kubectl`, `oc` | `config view --raw` | It prints the client keys and tokens | `config view` (redacted) |
-| `rclone` | `config show`, `config dump` | They print every remote's tokens | `rclone config redacted` |
-| `lightning-cli` | Key dumps and every send or payment command | They print keys or spend funds | None today |
-| `lncli` | Send, payment, channel and `wallet` commands, `bakemacaroon`, `profile`, `--rpcserver`, `--tlscertpath`, `--lnddir` | They spend funds, or hand the macaroon to a file or server of the caller's choosing | None today |
 | `claude` | Run as `rg`, `ugrep`, `ug` or `bfs` (`exec -a`, a link of that name, `ARGV0`): its Bash tool's `rg`, `grep` and `find` in a guarded tree; `ANTHROPIC_BASE_URL`, `--settings`, `--args-from-env`, `CLAUDE_CODE_ARGS_FROM_ENV` | `claude` is also ripgrep, ugrep and bfs, which print any file it reads, its token included; the rest send the token to a server of the caller's choosing | Search `~/.claude` through `edit-protected`; set the base URL in `~/.claude/settings.json` |
 | JetBrains IDEs, `pi`, `opencode`, `codex` | `installPlugins`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE; keep these in the app's own config |
 | Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |

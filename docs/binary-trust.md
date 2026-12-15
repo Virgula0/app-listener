@@ -241,8 +241,6 @@ file's name, in every section that whitelists a file of that name:
   name: gpg runs any unambiguous prefix of a long option). The first three print secret keys,
   the last two wrap any file gpg reads; the secret keys themselves are out of gpg's reach
   ([what they miss](limitations.md#whitelisted-programs-that-disclose-on-request)).
-- `kubectl`, `oc`: `config view --raw` (plain `config view` redacts keys and tokens).
-- `rclone`: `config show`, `config dump` (every remote's tokens and passwords).
 - `firefox` (not a Chromium runtime, so the launch scan doesn't judge it): `--headless`,
   `--screenshot`, `--remote-debugging-port`, `--marionette`, `--start-debugger-server`,
   `--jsdebugger` and `--MOZ_LOG`, each with one or two dashes and, but for `--MOZ_LOG`, in any
@@ -251,13 +249,6 @@ file's name, in every section that whitelists a file of that name:
   as Chromium's.
 - JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins`, which
   installs a plugin from any repository; the plugin then runs in the IDE.
-- `lightning-cli`: `pay`, `xpay`, `renepay`, `keysend`, `withdraw`, `sendpay`, `sendonion`,
-  `fundchannel`, `multifundchannel`, `close`, `exposesecret`.
-- `lncli`: `sendcoins`, `sendmany`, `sendpayment`, `payinvoice`, `sendtoroute`, `openchannel`,
-  `batchopenchannel`, `closechannel`, `closeallchannels`, `wallet`, `bakemacaroon` (prints a new
-  macaroon), `profile` (`profile add` copies the macaroon to `~/.lncli`), and `--rpcserver`,
-  `--tlscertpath`, `--lnddir` with one or two dashes (`lncli` sends `admin.macaroon` to the server
-  and certificate they name).
 - Every whitelisted binary (built into the daemon, not the catalog): `SSL_CERT_FILE` or `SSL_CERT_DIR` (Go, OpenSSL, GnuTLS) or
   `NODE_EXTRA_CA_CERTS` (Node, Bun) set, which would make its TLS stack trust a certificate its
   caller chose and send its token to that server, and `NODE_TLS_REJECT_UNAUTHORIZED`, which can turn

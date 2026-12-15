@@ -574,9 +574,9 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	log := s.readDaemonLog(c)
 	for _, want := range []string{"word=token", "word=status", "word=--all", "word=SSL_CERT_FILE",
 		"ARGV comm=tool", "word=git-credential", "word=NOTE_ME", "word=SSL_CERT_DIR",
-		"word=--export-secret-ke", "word=--export-se", "word=--sto", "word=--raw", "word=show", "word=--frobn",
+		"word=--export-secret-ke", "word=--export-se", "word=--sto", "word=--raw", "word=get", "word=export-credentials", "word=--frobn",
 		"word=--headless", "word=-start-debugger-server", "word=MOZ_HEADLESS", "word=-MOZ_LOG",
-		"word=-HEADLESS", "word=--Start-Debugger-Server", "word=--MOZ_LOG", "word=sendcoins", "word=-rpcserver",
+		"word=-HEADLESS", "word=--Start-Debugger-Server", "word=--MOZ_LOG",
 		"word=argv0", "word=rg", "word=ugrep", "word=ug", "word=bfs", "word=ARGV0", "word=ANTHROPIC_BASE_URL",
 		"word=--settings", "word=--args-from-env", "word=CLAUDE_CODE_ARGS_FROM_ENV",
 		"allow_env SSL_CERT_FILE=/tmp/user-ca.pem refused"} {

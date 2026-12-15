@@ -474,8 +474,8 @@ One path per line:
 ```ini
 [launch_rules]
 deny_args /usr/bin/gh repo delete
-warn_args /usr/bin/kubectl config view --raw
-deny_env /usr/bin/kubectl HTTPS_PROXY
+warn_args /usr/bin/aws configure list
+deny_env /usr/bin/aws HTTPS_PROXY
 warn_env /usr/bin/terraform TF_LOG
 allow_env SSL_CERT_FILE=/etc/corp/ca-bundle.pem
 ```
@@ -494,7 +494,7 @@ nothing and is logged. Each rule once.
 
 ```ini
 deny_args /usr/bin/gh auth token
-warn_args /usr/bin/kubectl config view --raw
+warn_args /usr/bin/aws configure list
 ```
 
 `deny_args <binary> <word>...` marks a launch whose arguments hold the 1 to 4 words in this order,
@@ -517,7 +517,7 @@ anything between them. `warn_args` only logs the match (`ARGV comm=... word=...`
 ### `deny_env`, `warn_env`
 
 ```ini
-deny_env /usr/bin/kubectl HTTPS_PROXY
+deny_env /usr/bin/aws HTTPS_PROXY
 ```
 
 `deny_env <binary> <NAME>` marks a launch with the variable `NAME` set, whatever its value;
