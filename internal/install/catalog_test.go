@@ -1084,9 +1084,9 @@ func TestCatalogLaunchRulesKeyedByWhitelistBasename(t *testing.T) {
 			}
 		}
 	}
-	a := CatalogLaunchRules("kubectl")
+	a := CatalogLaunchRules("aws")
 	a[0].Words = []string{"mine"}
-	if CatalogLaunchRules("oc")[0].Words[0] == "mine" || CatalogLaunchRules("kubectl")[0].Words[0] == "mine" {
+	if CatalogLaunchRules("aws")[0].Words[0] == "mine" {
 		t.Fatal("CatalogLaunchRules must return a copy")
 	}
 }
@@ -1097,11 +1097,19 @@ func TestCatalogLaunchRulesKeyedByWhitelistBasename(t *testing.T) {
 // cookie its config includes. Proposing them would offer a false sense of protection.
 func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 	out := []string{"docker", "age", "bitcoind", "bitcoin-qt", "bitcoin-cli", "bitcoin-tx", "bitcoin-node",
-		"bitcoin-gui", "litecoind", "litecoin-qt", "litecoin-cli"}
+		"bitcoin-gui", "litecoind", "litecoin-qt", "litecoin-cli",
+		// rclone copies or cats any file (its config too), kubectl create --from-file and helm --set-file
+		// print one, chezmoi cat/archive print its source state, openvpn's auth-user-pass sends a file's
+		// lines to the caller's server, lnd and lightningd run on the real datadir for their caller.
+		"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn", "lnd", "lncli", "lightningd", "lightning-cli"}
+	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
+	// the client of its own port.
+	fileOut := []string{"adb"}
 	for i := range Catalog {
-		for p := range Catalog[i].Whitelist {
-			if slices.Contains(out, filepath.Base(p)) {
-				t.Errorf("%s whitelists %s", Catalog[i].Name, p)
+		c := &Catalog[i]
+		for p := range c.Whitelist {
+			if slices.Contains(out, filepath.Base(p)) || len(c.Ports) == 0 && slices.Contains(fileOut, filepath.Base(p)) {
+				t.Errorf("%s whitelists %s", c.Name, p)
 			}
 		}
 	}
@@ -1163,10 +1171,7 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		"codex":    {{Env: "OPENAI_BASE_URL"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
-		"kubectl": {deny("config", "view", "--raw")},
-		"oc":      {deny("config", "view", "--raw")},
-		"rclone":  {deny("config", "show"), deny("config", "dump")},
-		"idea":    {deny("installPlugins")},
+		"idea": {deny("installPlugins")},
 		"firefox": {{Words: []string{"-headless"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-remote-debugging-port"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-MOZ_LOG"}, EitherDash: true}, {Env: "MOZ_HEADLESS"}},

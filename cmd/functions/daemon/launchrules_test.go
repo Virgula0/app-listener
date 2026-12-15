@@ -11,7 +11,7 @@ import (
 )
 
 func TestLaunchRulesByPath(t *testing.T) {
-	const pending = "/home/u/.local/bin/lightning-cli"
+	const pending = "/home/u/.local/bin/aws"
 	cfg := &daemonconfig.Config{
 		Resources: []daemonconfig.Resource{
 			{Binaries: []daemonconfig.BinaryRule{
@@ -36,7 +36,7 @@ func TestLaunchRulesByPath(t *testing.T) {
 	if ssh := got["/usr/bin/ssh"]; len(ssh) != 2 || ssh[0].Short == nil || ssh[1].Env != "SSH_ASKPASS" {
 		t.Errorf("ssh = %+v", ssh)
 	}
-	if want := install.CatalogLaunchRules("lightning-cli"); len(want) == 0 || len(got[pending]) != len(want) {
+	if want := install.CatalogLaunchRules("aws"); len(want) == 0 || len(got[pending]) != len(want) {
 		t.Errorf("a pending binary gets its catalog rules: %+v", got[pending])
 	}
 	if _, ok := got["/usr/bin/gh-helper"]; ok {

@@ -448,21 +448,21 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	defer c.Terminate(s.ctx)
 
 	const gh, tool, goread = "/opt/rt/bin/gh", "/opt/rt/bin/tool", "/opt/rt/bin/goread"
-	const gpg, kubectl, rclone = "/opt/rt/bin/gpg", "/opt/rt/bin/kubectl", "/opt/rt/bin/rclone"
-	const firefox, lncli, claude = "/opt/rt/bin/firefox", "/opt/rt/bin/lncli", "/opt/rt/bin/claude"
+	const gpg, aws = "/opt/rt/bin/gpg", "/opt/rt/bin/aws"
+	const firefox, claude = "/opt/rt/bin/firefox", "/opt/rt/bin/claude"
 	const corpCA = "/etc/corp-ca.pem"
 	s.exec(c, []string{"mkdir", "-p", "/exploits", "/opt/rt/bin"})
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), gh, 0o755),
 		"copy launch_probe_plain (run make -C integrationtests/exploits)")
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, goread, 0o755))
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener && printf '" + launchMarker +
-		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + kubectl + " " + rclone + " " + firefox + " " + lncli + " " + claude + "; do cp " + gh +
+		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + "; do cp " + gh +
 		" $b; done && ln -s " + claude + " /tmp/rg && ln -s " + claude + " /tmp/claude-rg && echo ca > " + corpCA + " 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.startDaemon(c, "[launch_rules]\ndeny_args "+tool+" export --all\nwarn_env "+tool+" NOTE_ME\n"+
-		"deny_args "+tool+" --frob[nicate]\n"+
+		"deny_args "+tool+" --frob[nicate]\ndeny_args "+tool+" config view --raw\n"+
 		"allow_env SSL_CERT_FILE="+corpCA+"\nallow_env SSL_CERT_FILE=/tmp/user-ca.pem\n\n"+
-		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+kubectl+"\n"+rclone+"\n"+firefox+"\n"+lncli+"\n"+claude)
+		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude)
 
 	run := func(cmd string) string {
 		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
@@ -475,24 +475,23 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	longDir := "/" + strings.Repeat("d", 300)
 	check := func(when string) {
 		for what, cmd := range map[string]string{
-			"a clean launch":            gh + " read " + launchSecret,
-			"a partial rule":            gh + " auth read " + launchSecret,
-			"rule words out of order":   gh + " token auth read " + launchSecret,
-			"another binary's built-in": tool + " auth token read " + launchSecret,
-			"a warn env rule":           "NOTE_ME=1 " + tool + " read " + launchSecret,
-			"a clean Go launch":         goread + " read " + launchSecret,
-			"the system CA bundle":      "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt " + gh + " read " + launchSecret,
-			"the system CA dir on Go":   "SSL_CERT_DIR=/etc/ssl/certs " + goread + " read " + launchSecret,
-			"a root-placed allow_env":   "SSL_CERT_FILE=" + corpCA + " " + goread + " read " + launchSecret,
-			"gpg's public export":       gpg + " --export --export-ssh-key read " + launchSecret,
-			"gpg -e":                    gpg + " -e -r x read " + launchSecret,
-			"an ambiguous gpg prefix":   gpg + " --export-s --st read " + launchSecret,
-			"a redacted kubeconfig":     kubectl + " config view read " + launchSecret,
-			"a redacted rclone config":  rclone + " config redacted read " + launchSecret,
-			"an abbreviation too short": tool + " --fro read " + launchSecret,
-			"a Firefox window":          firefox + " --new-tab -P default read " + launchSecret,
-			"lncli getinfo":             lncli + " getinfo read " + launchSecret,
-			"Firefox's log file alone":  firefox + " -MOZ_LOG_FILE=/tmp/l read " + launchSecret,
+			"a clean launch":              gh + " read " + launchSecret,
+			"a partial rule":              gh + " auth read " + launchSecret,
+			"rule words out of order":     gh + " token auth read " + launchSecret,
+			"another binary's built-in":   tool + " auth token read " + launchSecret,
+			"a warn env rule":             "NOTE_ME=1 " + tool + " read " + launchSecret,
+			"a clean Go launch":           goread + " read " + launchSecret,
+			"the system CA bundle":        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt " + gh + " read " + launchSecret,
+			"the system CA dir on Go":     "SSL_CERT_DIR=/etc/ssl/certs " + goread + " read " + launchSecret,
+			"a root-placed allow_env":     "SSL_CERT_FILE=" + corpCA + " " + goread + " read " + launchSecret,
+			"gpg's public export":         gpg + " --export --export-ssh-key read " + launchSecret,
+			"gpg -e":                      gpg + " -e -r x read " + launchSecret,
+			"an ambiguous gpg prefix":     gpg + " --export-s --st read " + launchSecret,
+			"a rule's words but its flag": tool + " config view read " + launchSecret,
+			"aws configure list":          aws + " configure list read " + launchSecret,
+			"an abbreviation too short":   tool + " --fro read " + launchSecret,
+			"a Firefox window":            firefox + " --new-tab -P default read " + launchSecret,
+			"Firefox's log file alone":    firefox + " -MOZ_LOG_FILE=/tmp/l read " + launchSecret,
 			// Firefox's log switch is matched case-sensitively (LogCommandLineHandler), unlike its flags.
 			"a -moz_log Firefox ignores": firefox + " -moz_log=nsHttp:5 read " + launchSecret,
 			"a clean claude":             claude + " -p hi read " + launchSecret,
@@ -528,9 +527,9 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"gpg --enarmo":                  gpg + " --enarmo read " + launchSecret,
 			"gpg --enarmour":                gpg + " --enarmour read " + launchSecret,
 			"gpg --sto":                     gpg + " --sto read " + launchSecret,
-			"kubectl config view --raw":     kubectl + " config view --minify --raw read " + launchSecret,
-			"rclone config show":            rclone + " config show read " + launchSecret,
-			"rclone config dump":            rclone + " config dump read " + launchSecret,
+			"a rule's flag among others":    tool + " config view --minify --raw read " + launchSecret,
+			"aws configure get":             aws + " configure get aws_secret_access_key read " + launchSecret,
+			"aws export-credentials":        aws + " configure export-credentials read " + launchSecret,
 			"a [launch_rules] abbreviation": tool + " --frobn read " + launchSecret,
 			"firefox --headless":            firefox + " --headless --screenshot read " + launchSecret,
 			"firefox -screenshot":           firefox + " -screenshot /tmp/s.png read " + launchSecret,
@@ -549,9 +548,6 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"firefox -JSDebugger":            firefox + " -JSDebugger read " + launchSecret,
 			"firefox --MOZ_LOG":              firefox + " --MOZ_LOG=nsHttp:5 read " + launchSecret,
 			"SSLKEYLOGFILE on firefox":       "SSLKEYLOGFILE=/tmp/k " + firefox + " read " + launchSecret,
-			"lncli sendcoins":                lncli + " sendcoins --addr x read " + launchSecret,
-			"lncli bakemacaroon":             lncli + " bakemacaroon read " + launchSecret,
-			"lncli -rpcserver=":              lncli + " -rpcserver=evil:10009 getinfo read " + launchSecret,
 			// claude runs its embedded ripgrep, ugrep and bfs by argv[0]'s basename or ARGV0.
 			"claude as rg":                 as("rg"),
 			"claude as /tmp/ugrep":         as("/tmp/ugrep"),
