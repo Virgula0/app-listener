@@ -1295,3 +1295,48 @@ need_encryption: false
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
+
+// GoLand unpacked in ~/.goland loads the JARs, the JBR and the vmoptions there into the whitelisted
+// launcher: after the catalog refresh, no other process may plant a -javaagent or a library in it.
+func (s *IntegrationSuite) TestDaemon_GolandHomeInstallIsReadOnly() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		goland    = "/root/.goland"
+		launcher  = goland + "/bin/goland"
+		vmoptions = goland + "/bin/goland64.vmoptions"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.config/JetBrains " + goland +
+		"/bin " + goland + "/lib && cp " + launchProbeSrc + " " + launcher + " && echo -Xmx2g > " + vmoptions +
+		" && echo jar > " + goland + "/lib/app.jar" +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.config/JetBrains]\nneed_encryption: false\n"+launcher)
+
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	if code == 0 {
+		s.awaitLog(c, "configuration reloaded", 60*time.Second)
+	}
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	for _, attack := range []string{
+		"echo -javaagent:/tmp/a.jar >> " + vmoptions,
+		"echo evil > " + goland + "/lib/app.jar",
+		"echo evil > " + goland + "/lib/evil.jar",
+	} {
+		code, out = s.exec(c, []string{"sh", "-c", attack + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: a non-writer changed GoLand's install: %s\nrefresh (exit %d):\n%s\n"+
+			"daemon.conf:\n%s", attack, out, code, refresh, conf)
+	}
+	s.Require().Equal("-Xmx2g", s.steamFile(c, vmoptions))
+
+	// Control: GoLand itself still writes its install.
+	code, out = s.exec(c, []string{launcher, "write", vmoptions})
+	s.Require().Equalf(0, code, "GoLand must write its own install: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
