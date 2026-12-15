@@ -18,6 +18,7 @@ func TestNamedGeneralTool(t *testing.T) {
 		"/usr/bin/tclsh8.6", "/usr/bin/sort", "/usr/bin/sqlite3", "/usr/bin/batcat", "/usr/bin/zcat",
 		"/usr/bin/docker", "/usr/lib/docker/cli-plugins/docker-buildx",
 		"/usr/bin/rclone", "/usr/bin/kubectl", "/usr/bin/oc", "/usr/bin/helm", "/usr/bin/chezmoi", "/usr/sbin/openvpn",
+		"/usr/bin/dbeaver", "/usr/lib/dbeaver/dbeaver",
 	} {
 		if !namedGeneralTool(p) {
 			t.Errorf("%s must be a general tool", p)

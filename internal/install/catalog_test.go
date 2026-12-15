@@ -1103,7 +1103,10 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		// lines to the caller's server, lnd and lightningd run on the real datadir for their caller.
 		"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn", "lnd", "lncli", "lightningd", "lightning-cli",
 		// solana spends with the plaintext id.json for whoever runs it, in more commands than rules can name.
-		"solana", "solana-keygen"}
+		"solana", "solana-keygen",
+		// dbeaver's picocli expands @argfiles, so `-translate-sql-script dialect,<file>` (prints the
+		// file) hides from every argv rule; its OSGi configuration area sits in unguarded ~/.eclipse.
+		"dbeaver"}
 	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
 	// the client of its own port.
 	fileOut := []string{"adb"}
