@@ -839,11 +839,12 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/element-desktop": nil}},
 
 	// --- Gaming ----------------------------------------------------------------------
-	// Steam keeps login credentials in config/*.vdf under the data dir and registry.vdf under the
-	// legacy ~/.steam: one resource, both locations guarded, one whitelist. The rest of the tree
-	// holds no secrets; legacy ssfn* sentries stay unprotected (dirs-only guarding, low value
-	// alone).
-	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
+	// Steam keeps login credentials in config/*.vdf under the data dir, registry.vdf under the
+	// legacy ~/.steam, and the cached login token (ConnectCache, keyed by the account name) in
+	// local.vdf: one resource, every location guarded, one whitelist. The rest of the tree holds no
+	// secrets; legacy ssfn* sentries stay unprotected (dirs-only guarding, low value alone).
+	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf",
+		".local/share/Steam/local.vdf"},
 		Whitelist: map[string][]string{
 			"/usr/bin/steam":                             nil,
 			"/usr/bin/steamwebhelper":                    nil,
