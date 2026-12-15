@@ -30,7 +30,7 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	s.Require().Equalf(0, code, "setup: %s", out)
 	code, out = asUser("mkdir -m 700 -p " + ssh + " && ssh-keygen -q -t ed25519 -N '' -f " + ssh + "/id_ed25519" +
 		" && echo \"x $(cut -d' ' -f1,2 " + ssh + "/id_ed25519.pub)\" > " + ssh + "/known_hosts" +
-		" && mkdir /tmp/kh && ln -s " + ssh + "/id_ed25519 /tmp/kh/k")
+		" && mkdir /tmp/kh && for n in k c1 c2 p; do ln -s " + ssh + "/id_ed25519 /tmp/kh/$n; done")
 	s.Require().Equalf(0, code, "keygen: %s", out)
 	_, key := s.exec(c, []string{"sed", "-n", "2p", ssh + "/id_ed25519"})
 	key = strings.TrimSpace(key)
@@ -97,9 +97,25 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	for _, cmd := range []string{
 		"ssh-keygen -R x -f /tmp/kh/k", "ssh-keygen -f /tmp/kh/k -R x", "ssh-keygen -Hf /tmp/kh/k",
 		"ssh-keygen -qRx -f/tmp/kh/k",
+		// -g is getopt's no-argument flag (the first `g` of the optstring): R and H stay options.
+		"ssh-keygen -gR x -f /tmp/kh/k", "ssh-keygen -gHf /tmp/kh/k",
 	} {
 		_, out = asUser(cmd + " 2>&1")
 		s.Require().NotContainsf(out, "invalid line", "%s read the key: %s\n%s", cmd, out, s.readDaemonLog(c))
+	}
+	// -c and -p load the key, wait on a prompt, then save it to the NAME: a link swapped meanwhile
+	// puts the plaintext key outside the tree. Without -f the name comes from stdin.
+	code, out = asUser("printf '#!/bin/sh\\nln -sfn /tmp/kh/out /tmp/kh/p\\necho\\n' > /tmp/kh/swap && chmod +x /tmp/kh/swap")
+	s.Require().Equalf(0, code, "setup -c/-p: %s", out)
+	for _, cmd := range []string{
+		"(sleep 1; ln -sfn /tmp/kh/out /tmp/kh/c1; echo c) | ssh-keygen -c -f /tmp/kh/c1",
+		"(echo /tmp/kh/c2; sleep 1; ln -sfn /tmp/kh/out /tmp/kh/c2; echo c) | ssh-keygen -c",
+		"SSH_ASKPASS=/tmp/kh/swap SSH_ASKPASS_REQUIRE=force ssh-keygen -p -f /tmp/kh/p </dev/null",
+	} {
+		asUser(cmd + " >/dev/null 2>&1")
+		_, out = s.exec(c, []string{"sh", "-c", "cat /tmp/kh/out; rm -f /tmp/kh/out"})
+		s.Require().NotContainsf(out, key[:24], "%s wrote the key outside the tree: %s\n%s", cmd, out,
+			s.readDaemonLog(c))
 	}
 	s.requireDaemonDenial(c, "ARGV", "ssh-keygen")
 	code, out = asUser("ssh-keygen -R x 2>&1")

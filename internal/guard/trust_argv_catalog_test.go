@@ -48,17 +48,45 @@ func TestSSHConfigFileRefusedInEveryCluster(t *testing.T) {
 	}
 }
 
-func TestSSHKeygenHostsRewriteRefusedOnlyWithAFile(t *testing.T) {
+func TestSSHKeygenRewritesToANameRefused(t *testing.T) {
 	_, set := encodeCatalog(t, "ssh-keygen")
 	for argv, want := range map[string]bool{
 		"-R h -f /tmp/k": true, "-f /tmp/k -R h": true, "-Rh -f/tmp/k": true, "-Hf /tmp/k": true,
-		"-qHf/tmp/k": true, "-f /tmp/k -qH": true, "-vvR h -f k": true,
-		"-R h": false, "-H": false, "-F h -f k": false, "-y -f k": false, "-p -f k": false, "-Cf -R h": false,
+		"-qHf/tmp/k": true, "-f /tmp/k -qH": true, "-vvR h -f k": true, "-gR h -f k": true, "-gHf k": true,
+		"-c": true, "-p": true, "-c -f k": true, "-qp -f k": true, "-f k -c": true, "-pN x": true,
+		"-R h": false, "-H": false, "-F h -f k": false, "-y -f k": false, "-Cf -R h": false, "-Cp -f k": false,
 		"-fR": false, "-t ed25519 -f k": false, "-l -f k -E sha256": false,
 		"-" + strings.Repeat("v", 31) + "R h": true,
 	} {
 		if got := guard.ShortRefused(set, strings.Fields(argv)...); got != want {
 			t.Errorf("ssh-keygen %s: refused = %v, want %v", argv, got, want)
+		}
+	}
+}
+
+// getopt takes a letter's first occurrence: ssh-keygen's `g` is a flag, its later `g:` dead.
+func TestShortArgsMatchShippedOptstrings(t *testing.T) {
+	for name, optstring := range map[string]string{
+		"ssh":        "1246ab:c:e:fgi:kl:m:no:p:qstvxAB:CD:E:F:GI:J:KL:MNO:P:Q:R:S:TVw:W:XYy",
+		"ssh-keygen": "ABHKLQUXceghiklopquvyC:D:E:F:I:M:N:O:P:R:V:Y:Z:a:b:f:g:m:n:r:s:t:w:z:",
+	} {
+		takesArg := map[byte]bool{}
+		for i := 0; i < len(optstring); i++ {
+			if c := optstring[i]; c != ':' {
+				if _, seen := takesArg[c]; !seen {
+					takesArg[c] = i+1 < len(optstring) && optstring[i+1] == ':'
+				}
+			}
+		}
+		for _, r := range install.CatalogLaunchRules(name) {
+			if r.Short == nil {
+				continue
+			}
+			for c, arg := range takesArg {
+				if got := strings.IndexByte(r.Short.Args, c) >= 0; got != arg {
+					t.Errorf("%s -%c: in Args = %v, getopt takes an argument = %v", name, c, got, arg)
+				}
+			}
 		}
 	}
 }
