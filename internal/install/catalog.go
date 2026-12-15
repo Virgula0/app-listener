@@ -624,8 +624,9 @@ var Catalog = []CandidateDir{
 			"%HOME%/.goland/bin/fsnotifier": nil,
 		}, nil),
 		// Plugins run inside the IDE: read-only to everything but the IDEs and Toolbox, which installs
-		// and updates them.
-		LibDirRelPaths: []string{".local/share/JetBrains"},
+		// and updates them. So is a GoLand unpacked in ~/.goland: its launcher loads the JARs, JBR and
+		// vmoptions there (-javaagent), and its updater (the JBR's java) can't write it.
+		LibDirRelPaths: []string{".local/share/JetBrains", ".goland"},
 		LibDirWriters: append(jetbrainsLauncherPaths(),
 			"%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"),
 		// Starters that run the caller's code or files: see jetbrainsStarters.

@@ -183,6 +183,9 @@ read-only `lib_dir`s that only the app's own binaries may change:
 - Discord's `app-*` version dirs (inside its vault, guarded once unlocked)
 - `~/.vscode`, `~/.vscode-insiders`, `~/.vscode-oss` (extensions)
 - `~/.local/share/JetBrains` (plugins)
+- `~/.goland`, a GoLand unpacked there: its launcher loads the JARs, runtime and `.vmoptions` in it.
+  GoLand's own updater runs as the bundled `java`, which is not a writer, so its patches fail while
+  the daemon runs: update through Toolbox, or unpack the new version with the daemon stopped
 - Steam's update staging `~/.local/share/Steam/package`
 
 Discord's updater inputs (`settings.json`, which names the update endpoint, and `installer.db`)
