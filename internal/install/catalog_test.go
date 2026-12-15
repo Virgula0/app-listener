@@ -1186,7 +1186,14 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 			{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"}},
 		"firefox": {{Words: []string{"-headless"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-remote-debugging-port"}, FoldCase: true, EitherDash: true},
-			{Words: []string{"-MOZ_LOG"}, EitherDash: true}, {Env: "MOZ_HEADLESS"}},
+			{Words: []string{"-MOZ_LOG"}, EitherDash: true}, {Env: "MOZ_HEADLESS"},
+			// Chrome JS or a XUL app of the caller's (-xpcshell, -app, XUL_APP_FILE), chrome code from
+			// an omni.ja it chose (-greomni, -appomni); MOZ_LOG's older names log cookie headers too.
+			{Words: []string{"-xpcshell"}, FoldCase: true, EitherDash: true},
+			{Words: []string{"-app"}, FoldCase: true, EitherDash: true},
+			{Words: []string{"-greomni"}, FoldCase: true, EitherDash: true},
+			{Words: []string{"-appomni"}, FoldCase: true, EitherDash: true},
+			{Env: "XUL_APP_FILE"}, {Env: "MOZ_LOG_MODULES"}, {Env: "NSPR_LOG_MODULES"}},
 	} {
 		for _, want := range rules {
 			if !has(name, want) {
@@ -1326,4 +1333,22 @@ func TestAgentSocketsIn(t *testing.T) {
 			t.Errorf("%s: %v, want %v", root, got, want)
 		}
 	}
+}
+
+// Firefox's crash reporter uploads the "minidump" it is given (a link to cookies.sqlite) to the URL
+// its .extra file names, and crashhelper reads a crashed Firefox's memory: neither may read the
+// profile.
+func TestFirefoxCrashHelpersReadNoProfile(t *testing.T) {
+	for i := range Catalog {
+		if Catalog[i].Name != "Firefox profile" {
+			continue
+		}
+		for path := range Catalog[i].Whitelist {
+			if b := filepath.Base(path); b == "crashreporter" || b == "crashhelper" || b == "minidump-analyzer" {
+				t.Errorf("%s whitelisted for the Firefox profile", path)
+			}
+		}
+		return
+	}
+	t.Fatal("no Firefox profile entry")
 }

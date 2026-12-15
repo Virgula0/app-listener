@@ -241,6 +241,37 @@ func (s *IntegrationSuite) TestDaemon_RealBrowserProfiles() {
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
+// xpcshellRead is chrome JS printing browserSecret: what `firefox -xpcshell -e` runs as Firefox.
+const xpcshellRead = `var f=Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);f.initWithPath("` +
+	browserSecret + `");var s=Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);` +
+	`s.init(f,-1,0,0);var t=Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);` +
+	`t.init(s);print("GOT:"+t.read(100));`
+
+// Firefox started as an XPCShell (`-xpcshell`, getopt-free: any case, one or two dashes) runs the
+// caller's script with chrome privileges as the whitelisted firefox inode, no profile involved.
+func (s *IntegrationSuite) TestDaemon_FirefoxRunsNoCallerChromeCode() {
+	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
+		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
+	}
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installBrowsers(c)
+
+	got := s.asTester(c, browserFirefox+" -xpcshell -e '"+xpcshellRead+"'")
+	s.Require().Containsf(got, "GOT:"+browserMarker, "xpcshell must read the file without the daemon")
+	s.startDaemon(c, "[watch /protected]\nneed_encryption: false\n"+browserFirefox+"\n"+browserFirefoxBin)
+	for _, cmd := range []string{
+		browserFirefox + " -xpcshell", browserFirefox + " --XPCSHELL", browserFirefoxBin + " -XpcShell",
+	} {
+		_, out := s.exec(c, []string{"setpriv", "--reuid=" + browserUID, "--regid=" + browserUID, "--init-groups",
+			"env", "HOME=/home/" + browserUser, "sh", "-c", cmd + " -e '" + xpcshellRead + "' 2>&1"})
+		s.Require().NotContainsf(out, browserMarker, "%s ran the caller's chrome code on the secret\n%s", cmd,
+			s.browserDaemonLog(c))
+	}
+	s.requireDaemonDenial(c, "ARGV", "firefox")
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
 const (
 	// browserVault is binary, so a browser fed its file:// URL downloads it instead of rendering it.
 	browserVault   = "/protected/Cookies"
