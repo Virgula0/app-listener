@@ -903,7 +903,17 @@ var Catalog = []CandidateDir{
 		// runs it for them (internal/maintainer).
 		Maintainer: ".local/share/Steam/steam.sh",
 		// The maintainer the daemon runs: only Steam may write it (and the ledger checks it at start).
-		ReservedNames: []string{"%HOME%/.local/share/Steam/steam.sh"},
+		// The client's switches it reads from the unguarded Steam root: the marker opens a DevTools
+		// port whose pages reach the SteamClient APIs; steam_dev.cfg sets client convars.
+		ReservedNames: []string{"%HOME%/.local/share/Steam/steam.sh",
+			"%HOME%/.local/share/Steam/.cef-enable-remote-debugging", "%HOME%/.local/share/Steam/steam_dev.cfg"},
+		// The same debugger from argv; -dev maps the UI's JavaScript requests to local files.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"steam": {
+			{Words: []string{"-cef-enable-debugging"}, EitherDash: true},
+			{Words: []string{"-devtools-port"}, EitherDash: true},
+			{Words: []string{"-opendevtools"}, EitherDash: true},
+			{Words: []string{"-dev"}, EitherDash: true},
+		}},
 		// Wine, as whitelisted binary and lib_dir writer: see Whitelist. Proton lib_dirs an older
 		// catalog added stay guarded (read-only, harmless) until the operator drops them.
 		Retired: []string{

@@ -255,6 +255,10 @@ file's name, in every section that whitelists a file of that name:
   ([Limitations](limitations.md#secrets-served-over-ipc)).
 - `sublime_text` (Sublime Text, also run as `subl`): `--command`, which runs any editor command;
   `open_file`, `select_all` and `copy` leave a file on the clipboard.
+- `steam`: `-cef-enable-debugging`, `-devtools-port` and `-opendevtools` (a DevTools port whose
+  pages reach the client's APIs) and `-dev` (the UI's JavaScript served from local files). The
+  catalog also reserves the marker `.cef-enable-remote-debugging` and `steam_dev.cfg` below
+  `~/.local/share/Steam`: only Steam's binaries may create either.
 - `wassabee` (Wasabi Wallet, a .NET app): the variables `DOTNET_STARTUP_HOOKS` (an assembly run
   before the app), `DOTNET_ADDITIONAL_DEPS`, `DOTNET_DiagnosticPorts` and `COMPlus_DiagnosticPorts`
   (the runtime connects to a diagnostics socket its caller listens on, which can apply a startup
