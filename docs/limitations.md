@@ -63,6 +63,10 @@ sense of protection:
   first two lines of any file it reads (`auth-user-pass <file>`) to the caller's server.
 - **adb keys** (`~/.android`): `adb push ~/.android/adbkey` hands the private key to a device the
   caller connected (`adb connect` to a listener of its own). The `adb` server's port section stays.
+- **Solana CLI** (`~/.config/solana`): `id.json` is a plaintext keypair, and `solana transfer`, the
+  withdraw commands, the authority changes and `program` spend with it for whoever runs them: more
+  commands than launch rules can name. Keep the key on a hardware wallet (`usb://ledger`), or have
+  the CLI ask for the seed phrase each time (`--keypair prompt://`) instead of keeping `id.json`.
 - **LND, Core Lightning** (`~/.lnd`, `~/.lightning`): `lnd` and `lightningd` started by another
   program, once the running node is stopped, open the real data directory and serve the node over
   that program's RPC.

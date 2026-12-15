@@ -18,7 +18,7 @@ each, and offers the ones that exist on your host. It covers, among others:
 - **Messaging and apps:** Discord, Telegram, Signal, Element, Steam
 - **VPNs:** NordVPN, Mullvad, ProtonVPN, WireGuard
 - **Crypto wallets:** Monero, Electrum, Sparrow, Wasabi, Ledger Live,
-  Trezor Suite, Exodus, Solana CLI, geth, Foundry
+  Trezor Suite, Exodus, geth, Foundry
 - **Keyring items** ([secret scopes](config-reference.md#secret-name)): the `gh`, Codex
   and Antigravity CLI tokens, `git`'s libsecret credentials and the Chrome and Chromium Safe Storage keys, plus gnome-keyring's
   sockets as a runtime section. Offered when gnome-keyring and one of the binaries are installed.

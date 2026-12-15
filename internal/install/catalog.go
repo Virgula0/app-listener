@@ -688,7 +688,7 @@ var Catalog = []CandidateDir{
 	// No chezmoi entry: chezmoi cat and archive print its source state, the guarded files.
 
 	// --- Wallets and crypto -------------------------------------------------------
-	// Surface only once the wallet is installed. Solana keeps its keypair as a plaintext id.json.
+	// Surface only once the wallet is installed.
 	// No Bitcoin or Litecoin Core: bitcoind run under another HOME serves the real walletdir over its
 	// caller's RPC, and prints a cookie its config includes (docs/limitations.md).
 	{Name: "Monero", RelPaths: []string{".bitmonero/wallets"},
@@ -709,9 +709,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/trezor-suite": nil, "/opt/Trezor Suite/trezor-suite": nil}},
 	{Name: "Exodus", RelPaths: []string{".config/Exodus"},
 		Whitelist: map[string][]string{"/usr/bin/exodus": nil, "/opt/Exodus/exodus": nil}},
-	// id.json is a plaintext keypair — the highest-value target of the set.
-	{Name: "Solana CLI", RelPaths: []string{".config/solana"},
-		Whitelist: map[string][]string{"/usr/bin/solana": nil, "/usr/bin/solana-keygen": nil}},
+	// No Solana CLI: solana spends with the plaintext id.json for whoever runs it, in more commands
+	// (transfer, withdraws, authority changes, program) than a binary's 16 argument rules can name.
 	{Name: "Ethereum (geth)", RelPaths: []string{".ethereum/keystore"},
 		Whitelist: map[string][]string{"/usr/bin/geth": nil}},
 	// No LND or Core Lightning: lnd and lightningd started by anyone run on the real datadir for
