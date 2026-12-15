@@ -1278,6 +1278,25 @@ func TestCatalogSteamReadable(t *testing.T) {
 	}
 }
 
+// Steam's debugger switches: the marker file and steam_dev.cfg are read from the unguarded Steam
+// root, so only Steam may create them; the flags are refused on the client's own argv.
+func TestCatalogSteamDebugInputs(t *testing.T) {
+	e := catalogEntry(t, "Steam")
+	for _, n := range []string{".cef-enable-remote-debugging", "steam_dev.cfg"} {
+		if !slices.Contains(e.ReservedNames, "%HOME%/.local/share/Steam/"+n) {
+			t.Errorf("%s is not reserved: %v", n, e.ReservedNames)
+		}
+	}
+	rules := CatalogLaunchRules("steam")
+	for _, f := range []string{"-cef-enable-debugging", "-devtools-port", "-opendevtools", "-dev"} {
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
+			return slices.Equal(r.Words, []string{f}) && r.EitherDash && r.Env == "" && !r.Warn
+		}) {
+			t.Errorf("steam %s is not refused: %v", f, rules)
+		}
+	}
+}
+
 // Every browser's main binary carries its profile anchors: bare names that fit the kernel's key.
 func TestCatalogBrowserProfileAnchors(t *testing.T) {
 	for name, want := range map[string]string{"firefox": "user.js", "firefox-bin": "user.js", "chrome": "SingletonLock",
