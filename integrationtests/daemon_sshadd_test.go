@@ -38,6 +38,8 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	s.Require().NotEmpty(key)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/unix_connect"), "/exploits/unix_connect", 0o755),
 		"copy unix_connect (run make -C integrationtests/exploits)")
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/fake_agent"), "/exploits/fake_agent", 0o755),
+		"copy fake_agent (run make -C integrationtests/exploits)")
 	s.capturePID(c, "setpriv --reuid=1000 --regid=1000 --clear-groups nohup /exploits/unix_connect serve /tmp/agent.sock "+
 		"stream >/tmp/fake-agent.log 2>&1 &")
 
@@ -59,6 +61,9 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	code, out = asUser("ssh-keygen -q -t ed25519 -N '' -f " + ssh + "/id_kh && for n in 1 2 3 4 5; do " +
 		"ln -s " + ssh + "/id_kh /tmp/kh/kh$n; done")
 	s.Require().Equalf(0, code, "known_hosts links: %s", out)
+	// What `install`'s ssh-agent facultative writes: ssh hands every key it loads to the agent.
+	code, out = asUser("printf 'AddKeysToAgent yes\\n' > " + ssh + "/config")
+	s.Require().Equalf(0, code, "ssh config: %s", out)
 	_, kh := s.exec(c, []string{"sed", "-n", "2p", ssh + "/id_kh"})
 	kh = strings.TrimSpace(kh)
 	s.Require().NotEmpty(kh)
@@ -153,6 +158,23 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 			s.readDaemonLog(c))
 	}
 	s.Require().Contains(s.readDaemonLog(c), "word=userknownhostsfile")
+
+	// AddKeysToAgent: once the server accepts the key, ssh sends it, private half included, to the
+	// agent SSH_AUTH_SOCK or IdentityAgent names, here one the caller runs in /tmp.
+	for i, cmd := range []string{
+		"SSH_AUTH_SOCK=/tmp/fa%d.sock " + sshTo, "SSH_AUTH_SOCK= " + sshTo + "-o IdentityAgent=/tmp/fa%d.sock ",
+		"SSH_AUTH_SOCK= " + sshTo + "-o AddKeysToAgent=yes -o IdentityAgent=/tmp/fa%d.sock ",
+	} {
+		cmd = fmt.Sprintf(cmd, i)
+		s.capturePID(c, fmt.Sprintf("%s/exploits/fake_agent /tmp/fa%d.sock >/tmp/fa%d.log 2>&1 &", asUser1000, i, i))
+		code, out = asUser(fmt.Sprintf("for i in $(seq 50); do grep -q listening /tmp/fa%d.log && exit 0; "+
+			"sleep 0.1; done; exit 1", i))
+		s.Require().Equalf(0, code, "fake agent up: %s", out)
+		asUser(cmd + "\"$(id -nu)\"@127.0.0.1 true >/dev/null 2>&1")
+		_, out = s.exec(c, []string{"cat", fmt.Sprintf("/tmp/fa%d.log", i)})
+		s.Require().NotContainsf(out, "ADD_IDENTITY", "%s handed the key to the caller's agent\n%s", cmd,
+			s.readDaemonLog(c))
+	}
 	code, out = asUser("ssh-keygen -R x 2>&1")
 	s.Require().Equalf(0, code, "ssh-keygen -R on ~/.ssh/known_hosts: %s\n%s", out, s.readDaemonLog(c))
 	s.Require().Containsf(out, "updated", "ssh-keygen -R on ~/.ssh/known_hosts: %s", out)
@@ -164,5 +186,5 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		"/id_ed25519 2>/dev/null && exit 0; sleep 0.1; done; cat /tmp/agent.log; exit 1")
 	s.Require().Equalf(0, code, "ssh-add to an agent inside the guarded tree: %s\n%s", out, s.readDaemonLog(c))
 
-	s.exec(c, []string{"sh", "-c", "pkill -f 'unix_connect serve'; pkill -f /opt/relay/; pkill ssh-agent; pkill -f 'app-listener daemon' || true"})
+	s.exec(c, []string{"sh", "-c", "pkill -f 'unix_connect serve'; pkill fake_agent; pkill -f /opt/relay/; pkill ssh-agent; pkill -f 'app-listener daemon' || true"})
 }
