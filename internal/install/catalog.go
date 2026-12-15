@@ -601,9 +601,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil}},
 	{Name: "Postman API client", RelPaths: []string{".config/Postman"},
 		Whitelist: map[string][]string{"/usr/bin/postman": nil, "/opt/postman/postman": nil}},
-	{Name: "DBeaver database client", RelPaths: []string{".local/share/DBeaverData"},
-		// /usr/bin/dbeaver is a wrapper; the real binary lives in /usr/lib.
-		Whitelist: map[string][]string{"/usr/bin/dbeaver": nil, "/usr/lib/dbeaver/dbeaver": nil}},
+	// No DBeaver entry: `-translate-sql-script <dialect>,<file>` prints the file, its picocli reads
+	// argv from @argfiles no rule sees, and its OSGi configuration area sits in unguarded ~/.eclipse.
 	// No ~/.android entry: `adb push` sends adbkey to a device its caller connected (docs/limitations.md).
 	// The adb server has no authentication: whoever reaches it drives every connected device (shell,
 	// pull). adb is both server and client; Android Studio's launcher (its JVM) talks to it directly.

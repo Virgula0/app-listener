@@ -11,7 +11,7 @@ each, and offers the ones that exist on your host. It covers, among others:
   GitHub CLI, pip
 - **AI agents and editors:** Claude Code, Gemini CLI and Antigravity (CLI, 2.0 and IDE), OpenAI
   Codex CLI, pi, opencode, Codeium, Cursor, GitHub Copilot (and Copilot CLI), VS Code (and Insiders, server, VSCodium), JetBrains IDEs, Zed, Sublime Text
-- **API and database clients:** Insomnia, Postman, DBeaver
+- **API clients:** Insomnia, Postman
 - **Password managers:** pass, gopass, Bitwarden, 1Password, KeePassXC, GNOME keyring, KDE Wallet
 - **Browsers:** Firefox, Chrome, Chromium, Brave (see the [`file://` block](installation.md#browser-file-block)
   facultative: without it a browser can be handed a `file://` URL of its own profile)

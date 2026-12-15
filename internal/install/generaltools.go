@@ -31,6 +31,8 @@ var generalTools = []string{
 	"unzip", "7z", "cpio", "pv", "docker", "docker-buildx",
 	// Their whole job is reading the secret they hold, which any argument list turns into a copy.
 	"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn",
+	// Prints any file it can read (-translate-sql-script), from argv no launch rule sees (@argfiles).
+	"dbeaver",
 }
 
 // ResolvesToGeneralTool reports whether path, or the file it resolves to, is named like a general

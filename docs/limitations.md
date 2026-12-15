@@ -70,9 +70,15 @@ sense of protection:
 - **LND, Core Lightning** (`~/.lnd`, `~/.lightning`): `lnd` and `lightningd` started by another
   program, once the running node is stopped, open the real data directory and serve the node over
   that program's RPC.
+- **DBeaver** (`~/.local/share/DBeaverData`): `dbeaver -translate-sql-script <dialect>,<file>`
+  prints the file, `credentials-config.json` included (its key is public), and DBeaver reads its
+  options from `@file` arguments, where no launch rule sees them. Its OSGi configuration area
+  (`~/.eclipse/org.jkiss.dbeaver.product_*`) is outside the data directory too, and a bundle
+  planted there runs in DBeaver. Keep database passwords out of DBeaver (it asks for them when
+  "Save password" is off) or in a password manager.
 
 The installer and the daemon warn about a section an older catalog wrote for `rclone`, `kubectl`,
-`oc`, `helm`, `chezmoi` or `openvpn`, which now count as general tools (see below). Remove such a
+`oc`, `helm`, `chezmoi`, `openvpn` or `dbeaver`, which now count as general tools (see below). Remove such a
 section, or keep it knowing what it doesn't stop.
 
 Python- and Node-launched tools are the opposite case: because a `#!` script runs as its
