@@ -79,6 +79,18 @@ need_encryption: false
 	s.Require().Truef(ok, "a root-installed match of /opt/*/bin/idea was not admitted: %s\ndaemon log:\n%s",
 		out, s.readDaemonLog(c))
 	s.Require().NotContains(s.readDaemonLog(c), "configuration reloaded", "admission must need no reload")
+	// A match carries the catalog's launch rules for its name, as a config line naming it would.
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), "/tmp/idea-ce", 0o755),
+		"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	s.exec(c, []string{"sh", "-c", "mkdir -p /opt/idea-ce/bin && cp /tmp/idea-ce /opt/idea-ce/bin/idea"})
+	ok, out = s.awaitStolen(c, "/opt/idea-ce/bin/idea read", secret, marker, 40*time.Second)
+	s.Require().Truef(ok, "a second match was not admitted: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+	starter := func(when string) {
+		_, out := s.exec(c, []string{"sh", "-c", "/opt/idea-ce/bin/idea installPlugins read " + secret + " 2>&1"})
+		s.Require().NotContainsf(out, marker, "%s: the live-admitted idea read its resource launched with "+
+			"installPlugins: %s", when, out)
+	}
+	starter("admitted")
 
 	// A reload rebuilds the trusted set from config paths, which do not name the match: it must
 	// keep its library allowlist (TRUSTED_BINARY), or a user's LD_PRELOAD runs inside it.
@@ -89,6 +101,7 @@ need_encryption: false
 	s.reloadAndAwait(c)
 	ok, out = s.awaitStolen(c, "/opt/idea-ultimate/bin/idea", secret, marker, 10*time.Second)
 	s.Require().Truef(ok, "after a reload the live-admitted match lost its resource: %s", out)
+	starter("after a reload")
 	_, out = s.exec(c, []string{"sh", "-c", "LD_PRELOAD=/tmp/u/evil.so /opt/idea-ultimate/bin/idea " + secret + " 2>&1"})
 	s.Require().NotContainsf(out, libProbeMarker, "after a reload a user library preloaded into the live-admitted "+
 		"match: %s", out)
