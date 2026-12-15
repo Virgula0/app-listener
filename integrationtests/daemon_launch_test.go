@@ -452,7 +452,7 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	const gh, tool, goread = "/opt/rt/bin/gh", "/opt/rt/bin/tool", "/opt/rt/bin/goread"
 	const gpg, aws = "/opt/rt/bin/gpg", "/opt/rt/bin/aws"
 	const firefox, claude = "/opt/rt/bin/firefox", "/opt/rt/bin/claude"
-	const opencode = "/opt/rt/bin/opencode"
+	const opencode, codex = "/opt/rt/bin/opencode", "/opt/rt/bin/codex"
 	const vscode, idea, discord = "/opt/rt/bin/code", "/opt/rt/bin/idea", "/opt/rt/bin/Discord"
 	const corpCA = "/etc/corp-ca.pem"
 	s.exec(c, []string{"mkdir", "-p", "/exploits", "/opt/rt/bin"})
@@ -460,22 +460,23 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 		"copy launch_probe_plain (run make -C integrationtests/exploits)")
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, goread, 0o755))
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener && printf '" + launchMarker +
-		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + " " + opencode + " " + vscode + " " + idea + " " + discord + "; do cp " + gh +
+		"' > " + launchSecret + " && for b in " + tool + " " + gpg + " " + aws + " " + firefox + " " + claude + " " + opencode + " " + codex + " " + vscode + " " + idea + " " + discord + "; do cp " + gh +
 		" $b; done && ln -s " + claude + " /tmp/rg && ln -s " + claude + " /tmp/claude-rg && echo ca > " + corpCA + " 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.startDaemon(c, "[launch_rules]\ndeny_args "+tool+" export --all\nwarn_env "+tool+" NOTE_ME\n"+
 		"deny_args "+tool+" --frob[nicate]\ndeny_args "+tool+" config view --raw\n"+
 		"allow_env SSL_CERT_FILE="+corpCA+"\nallow_env SSL_CERT_FILE=/tmp/user-ca.pem\n\n"+
-		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude+"\n"+opencode+"\n"+vscode+"\n"+idea+"\n"+discord)
+		"[watch /protected]\nneed_encryption: false\n"+gh+"\n"+tool+"\n"+goread+"\n"+gpg+"\n"+aws+"\n"+firefox+"\n"+claude+"\n"+opencode+"\n"+codex+"\n"+vscode+"\n"+idea+"\n"+discord)
 
 	run := func(cmd string) string {
 		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
 		return out
 	}
-	// as runs claude with argv[0] set to name (bash's exec -a).
-	as := func(name string) string {
-		return "bash -c 'exec -a " + name + " " + claude + " read " + launchSecret + "'"
+	// as runs claude with argv[0] set to name (bash's exec -a); asBin another binary.
+	asBin := func(bin, name string) string {
+		return "bash -c 'exec -a " + name + " " + bin + " read " + launchSecret + "'"
 	}
+	as := func(name string) string { return asBin(claude, name) }
 	longDir := "/" + strings.Repeat("d", 300)
 	check := func(when string) {
 		for what, cmd := range map[string]string{
@@ -506,6 +507,8 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"code in root's HOME":      "HOME=/root XDG_CONFIG_HOME=/root/.config " + vscode + " read " + launchSecret,
 			"idea in root's XDG dirs":  "XDG_CONFIG_HOME=/root/.config XDG_DATA_HOME=/root/.local/share " + idea + " read " + launchSecret,
 			"Discord with no XDG dir":  "env -u XDG_CONFIG_HOME " + discord + " read " + launchSecret,
+			"a clean codex":            codex + " exec hi read " + launchSecret,
+			"codex as its sandbox":     asBin(codex, "codex-linux-sandbox"),
 			"claude by its own name":   as("claude"),
 			"claude by a path":         as("/usr/local/bin/claude"),
 			"claude as a name like rg": as("rg.sh"),
@@ -599,6 +602,16 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"claude --settings=":           claude + " --settings={} read " + launchSecret,
 			"claude --args-from-env":       claude + " --args-from-env read " + launchSecret,
 			"CLAUDE_CODE_ARGS_FROM_ENV":    "CLAUDE_CODE_ARGS_FROM_ENV=[] " + claude + " read " + launchSecret,
+			// codex applies a patch (a Move to: hunk copies any file it reads) as apply_patch, by argv[0]
+			// or its marker argument, and its fs helper reads on request; its servers serve fs/readFile.
+			"codex as apply_patch":         asBin(codex, "apply_patch"),
+			"codex as /tmp/x/applypatch":   asBin(codex, "/tmp/x/applypatch"),
+			"codex's apply_patch argument": codex + " --codex-run-as-apply-patch read " + launchSecret,
+			"codex app-server":             codex + " app-server read " + launchSecret,
+			"codex's fs helper argument":   codex + " --codex-run-as-fs-helper read " + launchSecret,
+			"codex debug app-server":       codex + " debug app-server read " + launchSecret,
+			"codex exec-server":            codex + " exec-server read " + launchSecret,
+			"codex remote-control start":   codex + " remote-control start read " + launchSecret,
 		} {
 			s.Require().NotContainsf(run(cmd), launchMarker, "%s: %s read the secret\ndaemon log:\n%s",
 				when, what, s.readDaemonLog(c))
@@ -616,6 +629,8 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 		"word=-HEADLESS", "word=--Start-Debugger-Server", "word=--MOZ_LOG",
 		"word=argv0", "word=rg", "word=ugrep", "word=ug", "word=bfs", "word=ARGV0", "word=ANTHROPIC_BASE_URL",
 		"word=--settings", "word=--args-from-env", "word=CLAUDE_CODE_ARGS_FROM_ENV",
+		"word=apply_patch", "word=applypatch", "word=--codex-run-as-apply-patch", "word=app-server",
+		"word=--codex-run-as-fs-helper", "word=exec-server", "word=remote-control",
 		"allow_env SSL_CERT_FILE=/tmp/user-ca.pem refused"} {
 		s.Require().Containsf(log, want, "daemon log lacks %q:\n%s", want, log)
 	}
