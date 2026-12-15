@@ -719,8 +719,11 @@ var Catalog = []CandidateDir{
 	// can't be both whitelisted and protected; no launch rule closes it.
 	{Name: "KeePassXC", RelPaths: []string{".local/share/keepassxc"},
 		Whitelist: map[string][]string{"/usr/bin/keepassxc": nil}},
+	// gnome-keyring-daemon keeps its keyrings below XDG_DATA_HOME (or HOME): on a dir of its
+	// caller's, as the Secret Service provider, it would store what apps save where the caller reads.
 	{Name: "GNOME keyring", RelPaths: []string{".local/share/keyrings", ".keyring"},
-		Whitelist: map[string][]string{"/usr/bin/gnome-keyring-daemon": nil, "/usr/bin/gnome-keyring": nil}},
+		Whitelist:   map[string][]string{"/usr/bin/gnome-keyring-daemon": nil, "/usr/bin/gnome-keyring": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"gnome-keyring-daemon": homeRelocation}},
 	// No chezmoi entry: chezmoi cat and archive print its source state, the guarded files.
 
 	// --- Wallets and crypto -------------------------------------------------------

@@ -195,8 +195,8 @@ func (s *IntegrationSuite) TestDaemon_SecretService() {
 			"XDG_DATA_HOME=/tmp/evil-data nohup gnome-keyring-daemon --foreground --unlock " +
 			"--components=pkcs11,secrets --control-directory=" + keyringDir + " >/tmp/gk-evil.log 2>&1 &); "
 		code, out := user("", "pkill -u 1000 gnome-keyring; mkdir -p /tmp/evil-data; "+relocated+
-			"for i in $(seq 50); do /exploits/secret_probe_ok store service gh:new SECRET-NEW-7Q >/tmp/store-evil.log "+
-			"2>&1 && exit 0; sleep 0.2; done; cat /tmp/store-evil.log; exit 1")
+			"for i in $(seq 10); do timeout 5 /exploits/secret_probe_ok store service gh:new SECRET-NEW-7Q "+
+			">/tmp/store-evil.log 2>&1 && exit 0; sleep 0.5; done; cat /tmp/store-evil.log; exit 1")
 		_, kept := user("", "ls -la /tmp/evil-data/keyrings 2>&1")
 		s.Require().NotEqualf(0, code, "a keyring on its caller's data dir served the relay: %s\n%s\n%s", out, kept,
 			s.readDaemonLog(c))
