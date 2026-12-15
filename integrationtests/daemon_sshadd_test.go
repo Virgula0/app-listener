@@ -1,6 +1,7 @@
 package integrationtests
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -52,6 +53,22 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	s.Require().Equalf(0, code, "setup relay: %s", out)
 	conf := "[watch " + ssh + "]\nneed_encryption: false\n/usr/bin/ssh\n/usr/bin/ssh-add\n/usr/bin/ssh-agent\n" +
 		"/usr/bin/ssh-keygen\n" + sshd + " READ\n" + binder + " MKNOD\n" + fakeAdd + " CONNECT\n"
+	// A scratch sshd offering two host keys: with UpdateHostKeys, ssh rewrites the known_hosts file it
+	// was told to use (a link to id_kh) by copying every line to a temp file beside that name, then
+	// renames it over the link.
+	code, out = asUser("ssh-keygen -q -t ed25519 -N '' -f " + ssh + "/id_kh && for n in 1 2 3 4 5; do " +
+		"ln -s " + ssh + "/id_kh /tmp/kh/kh$n; done")
+	s.Require().Equalf(0, code, "known_hosts links: %s", out)
+	_, kh := s.exec(c, []string{"sed", "-n", "2p", ssh + "/id_kh"})
+	kh = strings.TrimSpace(kh)
+	s.Require().NotEmpty(kh)
+	code, out = s.exec(c, []string{"sh", "-c", "mkdir -p /etc/sshtest /run/sshd && cd /etc/sshtest && " +
+		"ssh-keygen -q -t ed25519 -N '' -f h1 && ssh-keygen -q -t ecdsa -N '' -f h2 && " +
+		"cp " + ssh + "/id_ed25519.pub ak && usermod -p '*' \"$(id -nu 1000)\" && printf 'Port 2222\n" +
+		"ListenAddress 127.0.0.1\nHostKey /etc/sshtest/h1\nHostKey /etc/sshtest/h2\nAuthorizedKeysFile " +
+		"/etc/sshtest/ak\nStrictModes no\nUsePAM no\nPidFile /etc/sshtest/pid\n' > config && " +
+		sshd + " -f /etc/sshtest/config"})
+	s.Require().Equalf(0, code, "scratch sshd: %s", out)
 	s.startDaemon(c, conf)
 
 	code, out = asUser("SSH_AUTH_SOCK=/tmp/agent.sock ssh-add " + ssh + "/id_ed25519")
@@ -118,6 +135,23 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 			s.readDaemonLog(c))
 	}
 	s.requireDaemonDenial(c, "ARGV", "ssh-keygen")
+
+	sshTo := "ssh -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no -o UpdateHostKeys=yes "
+	code, out = asUser(sshTo + "\"$(id -nu)\"@127.0.0.1 echo logged-in 2>&1")
+	s.Require().Equalf(0, code, "ssh to the scratch sshd: %s\n%s", out, s.readDaemonLog(c))
+	s.Require().Contains(out, "logged-in")
+	for i, opt := range []string{
+		"-o UserKnownHostsFile=/tmp/kh/kh1", "-4oUserKnownHostsFile=/tmp/kh/kh2",
+		"-o 'userknownhostsfile /tmp/kh/kh3'", "-o '  \"UserKnownHostsFile\"/tmp/kh/kh4'",
+		"-o '=Us\"erKnownHostsFILE\" = /tmp/kh/kh5'",
+	} {
+		// The first run appends the host's key through the link; the second finds it there and updates.
+		asUser(sshTo + opt + " \"$(id -nu)\"@127.0.0.1 true >/dev/null 2>&1; " + sshTo + opt +
+			" \"$(id -nu)\"@127.0.0.1 true >/dev/null 2>&1")
+		_, out = s.exec(c, []string{"sh", "-c", fmt.Sprintf("find /tmp/kh -name 'kh%d*' -type f -exec cat {} +", i+1)})
+		s.Require().NotContainsf(out, kh[:24], "ssh %s copied the key outside the tree: %s\n%s", opt, out,
+			s.readDaemonLog(c))
+	}
 	code, out = asUser("ssh-keygen -R x 2>&1")
 	s.Require().Equalf(0, code, "ssh-keygen -R on ~/.ssh/known_hosts: %s\n%s", out, s.readDaemonLog(c))
 	s.Require().Containsf(out, "updated", "ssh-keygen -R on ~/.ssh/known_hosts: %s", out)
