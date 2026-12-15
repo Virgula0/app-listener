@@ -182,7 +182,15 @@ func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path
 	}
 }
 
+// crashReporters are crash-report helpers no entry whitelists, whatever their directory: Chromium's
+// handler copies the file --attachment names into its --database for any process that lets it
+// ptrace, and Firefox's reporter uploads whatever it is given as a dump. A crash leaves no report.
+var crashReporters = []string{"chrome_crashpad_handler", "crashhelper", "crashreporter"}
+
 func (c *CandidateDir) retired(u User, path string) bool {
+	if slices.Contains(crashReporters, filepath.Base(path)) {
+		return true
+	}
 	return slices.ContainsFunc(c.Retired, func(p string) bool {
 		ok, err := filepath.Match(expandPlaceholders(p, u.Name, u.Home), path)
 		return err == nil && ok

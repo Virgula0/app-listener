@@ -110,8 +110,9 @@ type CandidateDir struct {
 	ReservedLibs []string
 	// Retired are %HOME% patterns of whitelist and lib_binary lines an older catalog produced that
 	// are unsafe to keep: every refresh drops a matching line, hand-written or not (a refresh
-	// otherwise keeps a line no current pattern produces). Never a lib_dir: a reload refuses to
-	// drop a live one (DaemonUseCase.Reload), which would reject the whole refreshed config.
+	// otherwise keeps a line no current pattern produces), as it drops crashReporters in every entry.
+	// Never a lib_dir: a reload refuses to drop a live one (DaemonUseCase.Reload), which would
+	// reject the whole refreshed config.
 	Retired []string
 	// ReservedNames are %HOME% patterns "<dir>/<name>" (as ReservedLibs) for files an app's code or
 	// updater trusts as input: reserved below dir for the entry's binaries (guard_trust.bpf.c #3), so
@@ -478,14 +479,13 @@ var Catalog = []CandidateDir{
 	{Name: "Antigravity", RelPaths: []string{".config/Antigravity", ".config/antigravity"},
 		Whitelist: map[string][]string{
 			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
-			"/opt/Antigravity/chrome_crashpad_handler": nil,
-			"/usr/share/antigravity/antigravity":       nil,
-			"/usr/bin/agy":                             nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
+			"/usr/share/antigravity/antigravity": nil,
+			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 		}},
 	// The IDE keeps its Google OAuth token in plain text in User/globalStorage/state.vscdb.
 	{Name: "Antigravity IDE", RelPaths: []string{".config/Antigravity IDE"},
 		Whitelist: map[string][]string{
-			"/opt/antigravity-ide/antigravity-ide": nil, "/opt/antigravity-ide/chrome_crashpad_handler": nil,
+			"/opt/antigravity-ide/antigravity-ide": nil,
 		},
 		LibDirRelPaths: []string{".antigravity-ide"},
 		LibDirWriters:  []string{"/opt/antigravity-ide/antigravity-ide"}},
@@ -544,8 +544,6 @@ var Catalog = []CandidateDir{
 			"/usr/bin/code": nil, "/usr/local/bin/code": nil,
 			"%HOME%/.local/bin/code":       nil,
 			"/opt/visual-studio-code/code": nil, "/usr/share/code/code": nil, "/opt/visual-studio-code/bin/code": nil,
-			// Code's separate crash-dump writer process.
-			"/opt/visual-studio-code/chrome_crashpad_handler": nil, "/usr/share/code/chrome_crashpad_handler": nil,
 			// Code's extension-signature verifier (checks CachedExtensionVSIXs/*.sigzip on
 			// install/update).
 			"/opt/visual-studio-code/resources/app/node_modules/@vscode/vsce-sign/bin/vsce-sign": nil,
@@ -570,12 +568,9 @@ var Catalog = []CandidateDir{
 			"/usr/bin/code": nil, "/usr/local/bin/code": nil,
 			"%HOME%/.local/bin/code":       nil,
 			"/opt/visual-studio-code/code": nil, "/usr/share/code/code": nil,
-			// Code's separate crash-dump writer process.
-			"/opt/visual-studio-code/chrome_crashpad_handler": nil, "/usr/share/code/chrome_crashpad_handler": nil,
 		}},
 	{Name: "VSCodium config", RelPaths: []string{".config/VSCodium"},
-		Whitelist: map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil,
-			"/opt/vscodium/chrome_crashpad_handler": nil, "/usr/share/vscodium/chrome_crashpad_handler": nil},
+		Whitelist:      map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil},
 		LibDirRelPaths: []string{".vscode-oss"},
 		LibDirWriters:  []string{"/opt/vscodium/codium", "/usr/share/vscodium/codium", "/usr/local/bin/codium"}},
 	{Name: "JetBrains IDEs", RelPaths: []string{".config/JetBrains"},
@@ -753,8 +748,7 @@ var Catalog = []CandidateDir{
 
 	// --- Browsers and messaging -----------------------------------------------------
 	// Browser binaries are shell wrappers, so the whitelist matches the executed ELF under /usr/lib
-	// and /opt. Firefox's crashhelper and the chrome_crashpad_handler family write Crash Reports
-	// separately.
+	// and /opt. No crash reporter: see crashReporters.
 	{Name: "Firefox profile", RelPaths: []string{".mozilla/firefox", ".config/mozilla/firefox"},
 		Whitelist: map[string][]string{
 			"/usr/bin/firefox":         nil,
@@ -767,31 +761,24 @@ var Catalog = []CandidateDir{
 		// server and Marionette drive the browser (cookies, file:// navigation); MOZ_LOG=nsHttp logs
 		// cookie headers and SSLKEYLOGFILE the TLS keys. -xpcshell, -app and XUL_APP_FILE run chrome
 		// JS of the caller's. Not -greomni/-appomni: Firefox starts every child with them, and only a
-		// child reads them. Each switch takes one or two dashes; see firefoxRules. No crashreporter (it uploads the "minidump" it is
-		// given, a link to cookies.sqlite, to the URL its .extra names) nor crashhelper (it reads a
-		// crashed Firefox's memory): Firefox's crash reports go unwritten.
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"firefox": firefoxRules, "firefox-bin": firefoxRules},
-		Retired:     []string{"/usr/lib/firefox/crashhelper", "/usr/lib/firefox/crashreporter"}},
+		// child reads them. Each switch takes one or two dashes; see firefoxRules.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"firefox": firefoxRules, "firefox-bin": firefoxRules}},
 	{Name: "Google Chrome profile", RelPaths: []string{".config/google-chrome"},
 		Whitelist: map[string][]string{
 			"/usr/bin/google-chrome": nil, "/usr/bin/google-chrome-stable": nil,
 			"/opt/google/chrome/chrome": nil, "/usr/lib/chromium/chrome": nil,
-			"/opt/google/chrome/chrome_crashpad_handler": nil,
 		},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"chrome": chromiumAnchors}},
 	{Name: "Chromium profile", RelPaths: []string{".config/chromium"},
 		Whitelist: map[string][]string{
 			"/usr/bin/chromium": nil, "/usr/bin/chromium-browser": nil,
 			"/usr/lib/chromium/chrome": nil, "/usr/lib/chromium/chromium": nil,
-			"/usr/lib/chromium/chrome_crashpad_handler": nil,
 		},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"chromium": chromiumAnchors, "chrome": chromiumAnchors}},
 	{Name: "Brave profile", RelPaths: []string{".config/BraveSoftware"},
 		Whitelist: map[string][]string{
 			"/usr/bin/brave-browser": nil, "/usr/bin/brave": nil,
 			"/opt/brave/brave": nil, "/opt/brave-bin/brave": nil,
-			"/opt/brave-bin/chrome_crashpad_handler":         nil,
-			"/usr/lib/brave-browser/chrome_crashpad_handler": nil,
 		},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"brave": chromiumAnchors}},
 	{Name: "Discord", RelPaths: []string{".config/discord"},
@@ -814,8 +801,7 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{
 			"%HOME%/.config/discord/*/Discord": nil,
 			// Versioned app dir; the wildcard covers every release.
-			"%HOME%/.config/discord/*/chrome-sandbox":          nil,
-			"%HOME%/.config/discord/*/chrome_crashpad_handler": nil,
+			"%HOME%/.config/discord/*/chrome-sandbox": nil,
 		},
 		// The versioned app dirs hold code the whitelisted Discord runs (resources/app.asar, modules/,
 		// V8 snapshots): read-only to everything but Discord, and only Discord may create one (the
@@ -847,9 +833,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/signal-desktop": nil}},
 	{Name: "Signal Beta", RelPaths: []string{".config/Signal Beta"},
 		Whitelist: map[string][]string{
-			"/usr/bin/signal-desktop-beta":             nil,
-			"/opt/Signal Beta/signal-desktop-beta":     nil,
-			"/opt/Signal Beta/chrome_crashpad_handler": nil,
+			"/usr/bin/signal-desktop-beta":         nil,
+			"/opt/Signal Beta/signal-desktop-beta": nil,
 		}},
 	{Name: "Element", RelPaths: []string{".config/Element"},
 		Whitelist: map[string][]string{"/usr/bin/element-desktop": nil}},

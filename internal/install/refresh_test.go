@@ -447,3 +447,44 @@ func TestRefreshCatalogDropsRetiredLines(t *testing.T) {
 		}
 	}
 }
+
+// A crash handler line an older catalog wrote goes at the next refresh, in any entry and directory.
+func TestRefreshCatalogDropsCrashReporters(t *testing.T) {
+	home := t.TempDir()
+	prof := filepath.Join(home, ".config/discord")
+	app := filepath.Join(prof, "0.0.99")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	discord, handler := filepath.Join(app, "Discord"), filepath.Join(app, "chrome_crashpad_handler")
+	for _, f := range []string{discord, handler} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := GenerateConf([]Section{{Path: prof, Allow: []BinaryRule{{Path: discord}, {Path: handler}}}}, nil)
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, keep := range []bool{true, false} {
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text, handler) {
+			t.Errorf("KeepExisting=%v: %s survived the refresh:\n%s", keep, handler, text)
+		}
+		if !strings.Contains(text, discord) {
+			t.Errorf("KeepExisting=%v: Discord itself was dropped:\n%s", keep, text)
+		}
+	}
+}

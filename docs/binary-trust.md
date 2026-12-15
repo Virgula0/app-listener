@@ -261,9 +261,12 @@ file's name, in every section that whitelists a file of that name:
   output, remote-control and log routes as Chromium's. Also `--xpcshell` (`firefox -xpcshell -e
   '<js>'` runs a script with chrome privileges, which reads any file Firefox can), `--app` and
   `XUL_APP_FILE` (start an application of the caller's in Firefox); `XUL_APP_FILE` set empty, as
-  Firefox sets it for its own child processes, passes. Firefox's crash helpers (`crashreporter`,
-  `crashhelper`) are not whitelisted: the reporter uploads whatever file it is given as a crash
-  dump, and a refresh drops the lines an older catalog added.
+  Firefox sets it for its own child processes, passes.
+- No crash reporter is whitelisted, in any entry: Chromium's `chrome_crashpad_handler` (Chrome,
+  Chromium, Brave and every Electron app) copies the file `--attachment` names into its
+  `--database` when it dumps a process that lets it, and Firefox's `crashreporter` uploads whatever
+  it is given as a dump. A refresh drops the `chrome_crashpad_handler`, `crashhelper` and
+  `crashreporter` lines an older catalog added, or that you wrote, in any directory.
 - JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` (a
   plugin from any repository, which then runs in the IDE), `ideScript` (runs script files in the
   IDE), `mcpServer` (serves a project's files to MCP clients, headless) and `inspect` (analyzes a

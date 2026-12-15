@@ -1333,22 +1333,16 @@ func TestAgentSocketsIn(t *testing.T) {
 	}
 }
 
-// Firefox's crash reporter uploads the "minidump" it is given (a link to cookies.sqlite) to the URL
-// its .extra file names, and crashhelper reads a crashed Firefox's memory: neither may read the
-// profile.
-func TestFirefoxCrashHelpersReadNoProfile(t *testing.T) {
+// No entry whitelists a crash reporter (crashReporters): Chromium's handler copies the file
+// --attachment names into its database, Firefox's reporter uploads the "minidump" it is given.
+func TestCatalogWhitelistsNoCrashReporter(t *testing.T) {
 	for i := range Catalog {
-		if Catalog[i].Name != "Firefox profile" {
-			continue
-		}
 		for path := range Catalog[i].Whitelist {
-			if b := filepath.Base(path); b == "crashreporter" || b == "crashhelper" || b == "minidump-analyzer" {
-				t.Errorf("%s whitelisted for the Firefox profile", path)
+			if slices.Contains(crashReporters, filepath.Base(path)) {
+				t.Errorf("%s: %s whitelisted", Catalog[i].Name, path)
 			}
 		}
-		return
 	}
-	t.Fatal("no Firefox profile entry")
 }
 
 // Firefox starts each content process as firefox-bin with these words: a rule on one marks every tab.
