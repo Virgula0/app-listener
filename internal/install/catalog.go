@@ -727,6 +727,12 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/gopass": nil}},
 	{Name: "Bitwarden", RelPaths: []string{".config/Bitwarden"},
 		Whitelist: map[string][]string{"/usr/bin/bitwarden": nil, "/usr/local/bin/bitwarden": nil}},
+	// The CLI's vault and sync tokens (data.json). The npm, Homebrew and Arch builds of bw are node
+	// scripts (no line is written for them); /snap/bin/bw is snap itself, which runs every snap.
+	{Name: "Bitwarden CLI", RelPaths: []string{".config/Bitwarden CLI"},
+		Whitelist: map[string][]string{
+			"/usr/bin/bw": nil, "/usr/local/bin/bw": nil, "%HOME%/.local/bin/bw": nil, "%HOME%/bin/bw": nil,
+		}},
 	{Name: "1Password", RelPaths: []string{".1password"}, AgentSocket: "agent.sock",
 		// ssh and ssh-add only talk to the SSH agent socket (IdentityAgent ~/.1password/agent.sock).
 		Whitelist: map[string][]string{"/usr/bin/1password": nil, "/usr/bin/op": nil, "/usr/local/bin/op": nil,

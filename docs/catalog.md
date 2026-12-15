@@ -12,7 +12,7 @@ each, and offers the ones that exist on your host. It covers, among others:
 - **AI agents and editors:** Claude Code, Gemini CLI and Antigravity (CLI, 2.0 and IDE), OpenAI
   Codex CLI, pi, opencode, Codeium, Cursor, GitHub Copilot (and Copilot CLI), VS Code (and Insiders, server, VSCodium), JetBrains IDEs, Zed, Sublime Text
 - **API clients:** Insomnia, Postman
-- **Password managers:** pass, gopass, Bitwarden, 1Password, KeePassXC, GNOME keyring, KDE Wallet
+- **Password managers:** pass, gopass, Bitwarden (and its CLI), 1Password, KeePassXC, GNOME keyring, KDE Wallet
 - **Browsers:** Firefox, Chrome, Chromium, Brave (see the [`file://` block](installation.md#browser-file-block)
   facultative: without it a browser can be handed a `file://` URL of its own profile)
 - **Messaging and apps:** Discord, Telegram, Signal, Element, Steam
@@ -70,6 +70,11 @@ with the catalog, never in the guard. Add your own in
   `pressure-vessel-unruntime` and `pv-locale-gen` match its helper globs) is dropped by every
   refresh; a hand-written one stays. The installer and the daemon warn about every script line left,
   once per set of lines with every section that lists it.
+- **Bitwarden CLI sessions.** The entry guards `~/.config/Bitwarden CLI` for the native `bw` (the
+  npm, Homebrew and Arch builds are node scripts, so their section has no whitelist line). `bw` itself
+  prints the vault to whoever holds a session key: a `BW_SESSION` exported in your shell's
+  environment, which your other programs can read, lets any of them run `bw list items`. Pass the
+  key to one command at a time, and run `bw lock` when done.
 - **`~/.claude.json`.** Claude Code keeps MCP server tokens and headers there, but saves it by
   writing a temporary file in your home and renaming it over, which a single-file watch refuses (the
   rename would move a file into the section): the Claude Code entry guards only `~/.claude` and
