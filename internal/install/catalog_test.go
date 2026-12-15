@@ -1101,7 +1101,9 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		// rclone copies or cats any file (its config too), kubectl create --from-file and helm --set-file
 		// print one, chezmoi cat/archive print its source state, openvpn's auth-user-pass sends a file's
 		// lines to the caller's server, lnd and lightningd run on the real datadir for their caller.
-		"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn", "lnd", "lncli", "lightningd", "lightning-cli"}
+		"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn", "lnd", "lncli", "lightningd", "lightning-cli",
+		// solana spends with the plaintext id.json for whoever runs it, in more commands than rules can name.
+		"solana", "solana-keygen"}
 	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
 	// the client of its own port.
 	fileOut := []string{"adb"}
