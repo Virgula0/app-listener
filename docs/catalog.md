@@ -70,6 +70,11 @@ with the catalog, never in the guard. Add your own in
   `pressure-vessel-unruntime` and `pv-locale-gen` match its helper globs) is dropped by every
   refresh; a hand-written one stays. The installer and the daemon warn about every script line left,
   once per set of lines with every section that lists it.
+- **`~/.claude.json`.** Claude Code keeps MCP server tokens and headers there, but saves it by
+  writing a temporary file in your home and renaming it over, which a single-file watch refuses (the
+  rename would move a file into the section): the Claude Code entry guards only `~/.claude` and
+  `~/.config/claude`. Prefer MCP servers that sign in with OAuth, whose tokens Claude Code keeps
+  under `~/.claude`, over a token written into a server's `env` or `headers`.
 - **opencode snapshots.** opencode 2 keeps provider credentials in
   `~/.local/share/opencode/opencode.db`, which the entry guards. opencode runs `git` on its snapshot
   repositories in the same directory, and `git` is never whitelisted (it would print the database), so
