@@ -260,6 +260,18 @@ func (c *CandidateDir) RuntimePath(u User) string {
 
 // codexBinaries are Codex's native binaries: the standalone install, distro and Homebrew packages,
 // and the binary npm's node launcher runs.
+// codexLaunchRules: codex runs as its own inode, under argv[0] apply_patch/applypatch or the
+// --codex-run-as-* markers, its patch tool (a `*** Move to:` hunk copies any file it reads) and
+// sandboxed fs helper; app-server and exec-server serve fs/readFile and fs/copy to their client, and
+// remote-control starts an app-server. Its TUI and exec run the app-server embedded. -c overrides any
+// config key, base URLs included: too common to refuse, so logged.
+var codexLaunchRules = []daemonconfig.LaunchRule{
+	{Argv0: "apply_patch"}, {Argv0: "applypatch"},
+	deny("--codex-run-as-apply-patch"), deny("--codex-run-as-fs-helper"),
+	deny("app-server"), deny("exec-server"), deny("remote-control"),
+	{Env: "OPENAI_BASE_URL"}, warn("-c"), warn("--config"),
+}
+
 var codexBinaries = map[string][]string{
 	"%HOME%/.local/bin/codex":                             nil,
 	"%HOME%/.codex/packages/standalone/current/bin/codex": nil,
@@ -519,10 +531,7 @@ var Catalog = []CandidateDir{
 		// beside it: seeded, so a caller can't create either outside the watch.
 		SeedWatchPaths: map[string]string{".codex/config.toml": "\n", ".codex/.env": "\n"},
 		Whitelist:      codexBinaries,
-		// -c overrides any config key, base URLs included: too common to refuse, so logged.
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"codex": {
-			{Env: "OPENAI_BASE_URL"}, warn("-c"), warn("--config"),
-		}}},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"codex": codexLaunchRules}},
 	// pi's installer and npm install a node script (its own install lives in ~/.pi/agent/install), so
 	// only the release tarball's Bun binary matches; otherwise pi is denied like gcloud. pi runs, in its
 	// own process, every extension in extensions/, the packages in npm/ and git/, and a trusted

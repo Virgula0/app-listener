@@ -225,8 +225,15 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   `--hostname`, `--mdns` and `--cors`: each server serves any file at `/file/content`, without
   authentication, on port 4096 or, when another instance holds it, on a random port no section can
   guard. opencode matches commands and flags exactly, so each word is refused as written.
-- `codex`: `OPENAI_BASE_URL` set (the server it sends its key to); `-c` and `--config` are only
-  logged: they override any config key, base URLs included, and are too common to refuse.
+- `codex`: run under the name `apply_patch` or `applypatch` (the basename of `argv[0]`), or with
+  `--codex-run-as-apply-patch` or `--codex-run-as-fs-helper`: `codex` is also its own patch tool,
+  whose `*** Move to:` hunk copies any file it reads, and a file helper that reads on request, both
+  under its own inode. The commands `app-server`, `exec-server` and `remote-control` start a server
+  whose `fs/readFile` and `fs/copy` serve any file to its client. The TUI and `codex exec` run the app
+  server inside their own process, so they keep working; the patch tool Codex starts for its agent
+  still edits your files, but not a guarded one. Also `OPENAI_BASE_URL` set (the server it sends its
+  key to); `-c` and `--config` are only logged: they override any config key, base URLs included,
+  and are too common to refuse.
 - `claude`: run under the name `rg`, `ugrep`, `ug` or `bfs` (the basename of `argv[0]`, through
   `exec -a`, a link of that name or `/tmp/rg`, or the `ARGV0` variable). `claude` is also ripgrep,
   ugrep and bfs and runs them under its own inode, so `ARGV0=rg claude -uu . ~/.claude` would print
