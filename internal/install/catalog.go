@@ -40,6 +40,9 @@ type CandidateDir struct {
 	RuntimeIf  string
 	// RuntimeServers: when set, a RuntimeDir entry is offered only with one of them installed.
 	RuntimeServers []string
+	// AgentSocket: the ssh agent socket an agent binds in each location (AgentSocketsIn): ssh may
+	// name it in SSH_AUTH_SOCK, and only an agent may read what ssh sends to the location's sockets.
+	AgentSocket string
 	// Ports are loopback TCP ports the entry's server listens on, each guarded as a `[port tcp/<n>]`
 	// section: MKNOD for the binaries that serve it, CONNECT for its clients. Offered for a user
 	// with one of the Whitelist binaries. Set instead of RelPaths/AbsPaths.
@@ -286,9 +289,11 @@ var Catalog = []CandidateDir{
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
 			// UserKnownHostsFile: with UpdateHostKeys, ssh copies every line of that file (a link to a
-			// key) to a temp file beside the name, then renames it over the link.
+			// key) to a temp file beside the name, then renames it over the link. SSH_AUTH_SOCK (but
+			// a guarded agent socket, the daemon's allowedEnv) and IdentityAgent: with AddKeysToAgent,
+			// ssh hands each key it loads to that agent.
 			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
-				{Keyword: "UserKnownHostsFile"}},
+				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK"}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
 			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped
@@ -296,7 +301,7 @@ var Catalog = []CandidateDir{
 			"ssh-keygen": {{Short: &daemonconfig.ShortOpts{Deny: "HRcp", Args: "CDEFIMNOPRVYZabfmnrstwz", With: "cfp"}}},
 			"sshd":       sshdRootOnly, "sshd-session": sshdRootOnly, "sshd-auth": sshdRootOnly,
 		}},
-	{Name: "GNU Privacy Guard keyring", RelPaths: []string{".gnupg"},
+	{Name: "GNU Privacy Guard keyring", RelPaths: []string{".gnupg"}, AgentSocket: "S.gpg-agent.ssh",
 		// Without /run/user, gpg-agent's sockets (S.gpg-agent.ssh too) live here: ssh may connect.
 		// gpg-connect-agent sends any file it reads to the socket its caller names (`-S <sock>
 		// /definqfile`); gpgconf --change-options sets encrypt-to: neither reads or writes here.
@@ -321,7 +326,7 @@ var Catalog = []CandidateDir{
 	// the agent to sign or decrypt. Nothing may DELETE that could remove the root (a crafted user
 	// unit's RuntimeDirectory= has systemd rm -rf it, gpgconf --remove-socketdir rmdirs it); the
 	// daemon's sentinel keeps an rm -d from emptying it.
-	{Name: "GnuPG agent sockets", RuntimeDir: "gnupg", RuntimeIf: ".gnupg",
+	{Name: "GnuPG agent sockets", RuntimeDir: "gnupg", RuntimeIf: ".gnupg", AgentSocket: "S.gpg-agent.ssh",
 		// The agents bind and remove their own sockets; systemd's user manager binds the socket
 		// units'. A non-default GNUPGHOME gets a d.<hash> subdir (MKDIR).
 		Whitelist: map[string][]string{
@@ -339,7 +344,7 @@ var Catalog = []CandidateDir{
 			"/usr/bin/ssh":               {"CONNECT", "STAT"},
 			"/usr/bin/ssh-add":           {"CONNECT", "STAT"},
 		}},
-	{Name: "SSH agent socket", RuntimeDir: SSHAgentRuntimeDir, RuntimeIf: ".ssh",
+	{Name: "SSH agent socket", RuntimeDir: SSHAgentRuntimeDir, RuntimeIf: ".ssh", AgentSocket: "socket",
 		// The installer's ssh-agent unit binds socket here; rm clears one a killed agent left.
 		Whitelist: map[string][]string{
 			"/usr/bin/ssh-agent":  {"MKNOD", "DELETE", "STAT"},
@@ -349,7 +354,7 @@ var Catalog = []CandidateDir{
 			"/usr/bin/ssh-keygen": {"CONNECT", "STAT"},
 		}},
 	// gcr 4's ssh agent: gcr-ssh-agent.socket binds ssh, which proxies to the ssh-agent it runs on .ssh.
-	{Name: "GCR SSH agent socket", RuntimeDir: "gcr", RuntimeIf: ".ssh", RuntimeServers: gcrSSHAgents,
+	{Name: "GCR SSH agent socket", RuntimeDir: "gcr", RuntimeIf: ".ssh", RuntimeServers: gcrSSHAgents, AgentSocket: "ssh",
 		Whitelist: map[string][]string{
 			"/usr/lib/systemd/systemd": {"MKNOD", "STAT"},
 			gcrSSHAgents[0]:            {"MKNOD", "DELETE", "CONNECT", "STAT"},
@@ -682,7 +687,7 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/gopass": nil}},
 	{Name: "Bitwarden", RelPaths: []string{".config/Bitwarden"},
 		Whitelist: map[string][]string{"/usr/bin/bitwarden": nil, "/usr/local/bin/bitwarden": nil}},
-	{Name: "1Password", RelPaths: []string{".1password"},
+	{Name: "1Password", RelPaths: []string{".1password"}, AgentSocket: "agent.sock",
 		// ssh and ssh-add only talk to the SSH agent socket (IdentityAgent ~/.1password/agent.sock).
 		Whitelist: map[string][]string{"/usr/bin/1password": nil, "/usr/bin/op": nil, "/usr/local/bin/op": nil,
 			"/usr/bin/ssh": {"CONNECT"}, "/usr/bin/ssh-add": {"CONNECT"}}},
@@ -1334,6 +1339,27 @@ func Discover(user User) []Candidate {
 			if _, err := os.Lstat(path); err == nil {
 				out = append(out, Candidate{User: user, Entry: *entry, Path: path})
 			}
+		}
+	}
+	return out
+}
+
+// AgentSocketsIn returns the AgentSocket paths in a section rooted at root: a RuntimeDir entry's in a
+// user's runtime directory, a RelPaths entry's at any home.
+func AgentSocketsIn(root string) []string {
+	var out []string
+	for i := range Catalog {
+		e := &Catalog[i]
+		if e.AgentSocket == "" {
+			continue
+		}
+		_, runtime := daemonconfig.RuntimeDirFor(root)
+		match := e.RuntimeDir != "" && runtime && filepath.Base(root) == e.RuntimeDir
+		for _, rel := range e.RelPaths {
+			match = match || strings.HasSuffix(root, "/"+rel)
+		}
+		if match {
+			out = append(out, filepath.Join(root, e.AgentSocket))
 		}
 	}
 	return out

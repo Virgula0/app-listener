@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -71,9 +72,10 @@ func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used
 }
 
 // allowedEnv returns the built-in and allow_env NAME=/path strings whose path only root decides
-// (ebpf.RootPlacedName): a value a user can fill would let a caller pick the CA bundle again.
+// (ebpf.RootPlacedName): a value a user can fill would let a caller pick the CA bundle again. Also
+// SSH_AUTH_SOCK naming no agent or a guarded section's agent socket (agentSocketEnv).
 func allowedEnv(cfg *daemonconfig.Config) []string {
-	var out []string
+	out := agentSocketEnv(cfg)
 	for _, a := range guard.BuiltinAllowedEnv() {
 		if _, p, _ := strings.Cut(a, "="); ebpf.RootPlacedName(p) == nil {
 			out = append(out, a)
@@ -89,4 +91,36 @@ func allowedEnv(cfg *daemonconfig.Config) []string {
 		out = append(out, a)
 	}
 	return out
+}
+
+// agentSocketEnv returns SSH_AUTH_SOCK= (no agent) and SSH_AUTH_SOCK=<socket> for each agent
+// socket in a guarded section (install.AgentSocketsIn): ssh hands a key it loads to that agent
+// (AddKeysToAgent), and only an agent may serve those sections' sockets (guard.WithAgentSockets).
+func agentSocketEnv(cfg *daemonconfig.Config) []string {
+	out := []string{sshAuthSock + "="}
+	for _, root := range sectionRoots(cfg) {
+		for _, sock := range install.AgentSocketsIn(root) {
+			a := sshAuthSock + "=" + sock
+			if len(a) > daemonconfig.MaxAllowEnvLen {
+				log.Warnf("daemon: agent socket %s: too long for a launch rule; ssh naming it in "+
+					"SSH_AUTH_SOCK is refused its keys", logging.SanitizeText(sock))
+				continue
+			}
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+const sshAuthSock = "SSH_AUTH_SOCK"
+
+// sectionRoots lists every resource root, and the runtime ones not made yet (their user logged out).
+func sectionRoots(cfg *daemonconfig.Config) []string {
+	roots := slices.Clone(cfg.RuntimePaths)
+	for i := range cfg.Resources {
+		if !slices.Contains(roots, cfg.Resources[i].Path) {
+			roots = append(roots, cfg.Resources[i].Path)
+		}
+	}
+	return roots
 }

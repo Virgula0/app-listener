@@ -1312,3 +1312,18 @@ func TestCatalogBrowserProfileAnchors(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSocketsIn(t *testing.T) {
+	for root, want := range map[string][]string{
+		"/run/user/1000/gcr":       {"/run/user/1000/gcr/ssh"},
+		"/run/user/1000/ssh-agent": {"/run/user/1000/ssh-agent/socket"},
+		"/run/user/1000/gnupg":     {"/run/user/1000/gnupg/S.gpg-agent.ssh"},
+		"/home/u/.gnupg":           {"/home/u/.gnupg/S.gpg-agent.ssh"},
+		"/home/u/.1password":       {"/home/u/.1password/agent.sock"},
+		"/home/u/gcr":              nil, "/home/u/.ssh": nil, "/run/user/1000/keyring": nil,
+	} {
+		if got := AgentSocketsIn(root); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", root, got, want)
+		}
+	}
+}

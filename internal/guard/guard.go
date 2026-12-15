@@ -292,8 +292,9 @@ type Guard struct {
 	chmodDropWrite bool
 	// movePeer: WithMovePeer.
 	movePeer uint64
-	// nested: WithNested.
-	nested bool
+	// nested: WithNested. agentSockets: WithAgentSockets.
+	nested       bool
+	agentSockets bool
 	// handOver: may be kept enforced across a clean stop (WithHandOver); handingOver: the next
 	// Stop does (HandOver).
 	handOver    bool
@@ -401,6 +402,14 @@ func WithMovePeer(peer uint64) GuardOption {
 func WithNested() GuardOption {
 	return func(g *Guard) {
 		g.nested = true
+	}
+}
+
+// WithAgentSockets marks a resource holding an ssh agent's socket: an AgentClientNames binary's
+// connections to its sockets are served by AgentNames binaries only.
+func WithAgentSockets() GuardOption {
+	return func(g *Guard) {
+		g.agentSockets = true
 	}
 }
 
@@ -1637,6 +1646,9 @@ func (g *Guard) writeGuardConfig(modeKey uint64) error {
 	}
 	if g.nested {
 		cfg.Nested = 1
+	}
+	if g.agentSockets {
+		cfg.AgentSockets = 1
 	}
 	if putErr := g.objs().GuardResConfig.Put(g.resID, cfg); putErr != nil {
 		return fmt.Errorf("writing resource slot %d: %w", g.resID, putErr)

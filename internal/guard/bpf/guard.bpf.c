@@ -152,6 +152,7 @@ struct res_config {
 	__u64 root_sbdev;       // the watch root's superblock (sb_dev): root_in_chain's same-fs test
 	__u64 move_peer;        // lib_dir only: nonzero class shared by lib_dirs with identical writers
 	__u64 nested;           // a [narrow] root: inside another resource's tree
+	__u64 agent_sockets;    // a UNIX_AGENT_CLIENT's connections here are served by agents only
 };
 
 struct {
@@ -1498,9 +1499,12 @@ static __always_inline int mark_conn(struct sock *sk, __u32 res, __u32 event)
 // number is never reused). A UNIX_CONFINED exe (ssh-add hands the key it read to whatever agent
 // SSH_AUTH_SOCK names) may unix-connect only to a socket bound inside a guarded tree, and only a
 // UNIX_AGENT exe may use the server end: a whitelisted binder (systemd binding a user's socket
-// unit) is no agent, nor whatever it hands the connection to.
+// unit) is no agent, nor whatever it hands the connection to. A UNIX_AGENT_CLIENT exe (ssh hands
+// a key it loads to the agent it names, AddKeysToAgent) gets the latter only for sockets in an
+// agent_sockets resource: its other sockets (ControlMaster, X11) are served by anyone.
 #define UNIX_CONFINED 1
 #define UNIX_AGENT 2
+#define UNIX_AGENT_CLIENT 4
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 64);
@@ -1535,12 +1539,17 @@ static __noinline int unguarded_peer(void)
 	return emit_process_denial(GUARD_REASON_CONFINED, EVENT_CONNECT, NULL, 0, 0, GUARD_RES_GLOBAL);
 }
 
-// confine_peer tags newsk, a UNIX_CONFINED exe's connection's server end, for agents only. No newsk
-// (a datagram) or no storage: refused.
-static __noinline int confine_peer(struct sock *newsk)
+// confine_peer tags newsk, a UNIX_CONFINED exe's connection's server end (a UNIX_AGENT_CLIENT's
+// to a socket in res, an agent_sockets resource), for agents only. No newsk (a datagram) or no
+// storage: refused.
+static __noinline int confine_peer(struct sock *newsk, __u32 res)
 {
-	if (!(current_unix_role() & UNIX_CONFINED))
-		return 0;
+	__u8 role = current_unix_role();
+	if (!(role & UNIX_CONFINED)) {
+		struct res_config *cfg = bpf_map_lookup_elem(&guard_res_config, &res);
+		if (!(role & UNIX_AGENT_CLIENT) || (cfg && !cfg->agent_sockets))
+			return 0;
+	}
 	__u8 *t = newsk ? bpf_sk_storage_get(&guard_agent_conns, newsk, 0, BPF_SK_STORAGE_GET_F_CREATE) : NULL;
 	if (!t)
 		return emit_process_denial(GUARD_REASON_CONFINED, EVENT_CONNECT, NULL, 0, 0, GUARD_RES_GLOBAL);
@@ -1578,7 +1587,7 @@ static __always_inline int judge_unix_connect(struct emit_args *ea, struct sock 
 	ret = mark_conn(sk, res, EVENT_CONNECT);
 	if (ret)
 		return ret;
-	return confine_peer(newsk);
+	return confine_peer(newsk, res);
 }
 
 static __noinline __u32 unmarked_port_res(struct sock *sk); // the loopback-port section below

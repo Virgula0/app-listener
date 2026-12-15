@@ -194,6 +194,10 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	asUser("SSH_AUTH_SOCK=" + gcr + "/ssh " + sshTo + "\"$(id -nu)\"@127.0.0.1 true >/dev/null 2>&1")
 	_, out = s.exec(c, []string{"cat", "/tmp/fa-gcr.log"})
 	s.Require().NotContainsf(out, "ADD_IDENTITY", "a non-agent at the gcr socket read ssh's key\n%s", s.readDaemonLog(c))
+	logs = s.readDaemonLog(c)
+	for _, want := range []string{"word=SSH_AUTH_SOCK", "word=identityagent", "comm=fake_agent"} {
+		s.Require().Containsf(logs, want, "refused by the wrong rule:\n%s", logs)
+	}
 	// The agent a runtime section guards still gets every key ssh loads.
 	s.capturePID(c, asUser1000+"ssh-agent -D -a "+agentDir+"/socket >/tmp/ra.log 2>&1 &")
 	code, out = asUser("for i in $(seq 50); do SSH_AUTH_SOCK=" + agentDir + "/socket ssh-add -l >/dev/null 2>&1; " +

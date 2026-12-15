@@ -233,7 +233,13 @@ file's name, in every section that whitelists a file of that name:
   `-o UserKnownHostsFile`, in any spelling `ssh` reads (`-4oUserKnownHostsFile=x`, any case, a space
   or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
   `ssh` copies every line of that file, a key included when it is a link to one, to a temp file
-  beside the name, then renames the copy over the link. Logged as `word=userknownhostsfile`.
+  beside the name, then renames the copy over the link. Logged as `word=userknownhostsfile`. And
+  `SSH_AUTH_SOCK` set to anything but empty or an agent socket in a guarded section (the catalog's
+  "SSH agent socket", "GCR SSH agent socket", GnuPG and 1Password entries: the daemon allows each
+  one's exact path, up to 63 bytes with the name), and `-o IdentityAgent`: with `AddKeysToAgent`,
+  `ssh` hands each key it loads to that agent. In those sections only an agent program
+  (`ssh-agent`, `gpg-agent`, `gcr-ssh-agent`, `1password`) may read what `ssh` sends: a socket unit
+  binding the agent's path for another program gets nothing.
 - `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
   Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
   file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`

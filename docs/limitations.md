@@ -19,7 +19,10 @@ Programs that read a configuration file can disclose too: `ssh` and `sshd` print
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
 by root, the routes to a config of the caller's choosing. With `UpdateHostKeys`, `ssh` rewrites the
 known_hosts file it was told to use by copying every line to a temp file beside the name: the
-catalog refuses `ssh -o UserKnownHostsFile` in every spelling. `ssh-keygen -R` and `-H` copy the
+catalog refuses `ssh -o UserKnownHostsFile` in every spelling. With `AddKeysToAgent` (which
+`install` writes to `~/.ssh/config`), `ssh` hands each key it loads to the agent `SSH_AUTH_SOCK` or
+`-o IdentityAgent` names: the catalog refuses `ssh` an `SSH_AUTH_SOCK` other than a guarded agent
+socket, and `-o IdentityAgent`. `ssh-keygen -R` and `-H` copy the
 known_hosts file they rewrite to a temp file beside the name they were given, so a link in `/tmp`
 to a key puts a copy of the key in `/tmp`: the catalog refuses them with `-f`. `ssh-keygen -c` and
 `-p` save the key they loaded back to its name after a prompt, so a link swapped during the prompt
@@ -133,8 +136,9 @@ sending a datagram, or sending and receiving on a connection handed to another p
   the GnuPG socket units and takes orders from `systemctl --user` and `systemd-run --user`. With the
   real agent stopped and its socket gone, a program can have one of them listen at the agent's name
   for it. Clients then talk to that listener: it can show its own passphrase prompt, and read what
-  `gpg` or `ssh` send it. What `ssh-add` sends (the key) only an agent program may read: see
-  [Agents as oracles](#secrets-served-over-ipc).
+  `gpg` sends it. What `ssh-add` sends anywhere, and what `ssh` sends to a socket in a section
+  holding an ssh agent's socket (a key it loads with `AddKeysToAgent`), only an agent program may
+  read: see [Agents as oracles](#secrets-served-over-ipc).
 - **Logins with no daemon running.** A runtime directory created then (by the agent's own unit) is
   guarded once the daemon starts, but may already hold sockets bound by any program. A clean stop
   keeps the sections already there guarded ([details](daemon.md#shutdown-and-crashes)), but a
@@ -165,7 +169,10 @@ over a channel the guard doesn't see answers whoever asks:
   comm=ssh-add resource=unguarded-socket`). A listener another program made inside the tree (a
   socket unit systemd binds, an `ssh -L` forward) accepts the connection, but its reads are refused
   (`resource=agent-only-connection`). Its own user lookup is refused the same way as `/tmp`, so for
-  a user known only to `sssd` or LDAP `ssh-add` fails (`nscd` is skipped, local users work). Any
+  a user known only to `sssd` or LDAP `ssh-add` fails (`nscd` is skipped, local users work). `ssh`
+  with `AddKeysToAgent` sends the same key to its agent: it may name only an agent socket the
+  catalog guards (`SSH_AUTH_SOCK`), and a listener another program made in those sections gets
+  nothing from it either. Its other sockets (ControlMaster, X11, forwards) are not judged. Any
   `gpg-agent` counts as an agent, including one a program starts on a home directory of its own,
   and `gpg-agent` hands its keys to any client that asks (see [Whitelisted programs that disclose on request](#whitelisted-programs-that-disclose-on-request)).
 - **Secret scopes.** The gate covers gnome-keyring's Secret Service only:
@@ -285,6 +292,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 |---|---|---|---|
 | `ssh` | `-F <any file>`, in any option cluster (`-4F/tmp/c`), also in a remote command (`ssh host ls -F`) and through `GIT_SSH_COMMAND="ssh -F ..."` | `ssh` prints each line of a config it can't parse, a private key included | Put the settings in `~/.ssh/config`, or pass them as `-o Option=value` |
 | `ssh` | `-o UserKnownHostsFile=<any file>`, in any spelling (`-oUserKnownHostsFile`, `-o 'userknownhostsfile /dev/null'`), also `/dev/null`, which `vagrant ssh` passes | With `UpdateHostKeys`, `ssh` copies every line of that file, a key included when it is a link to one, to a temp file beside the name | Set `UserKnownHostsFile` in a `Host` block of `~/.ssh/config` (through `edit-protected`) |
+| `ssh` | `SSH_AUTH_SOCK` set to anything but an agent socket the catalog guards (`$XDG_RUNTIME_DIR/ssh-agent/socket`, `gcr/ssh`, `gnupg/S.gpg-agent.ssh`, `~/.1password/agent.sock`): `eval $(ssh-agent)` in `/tmp`, an agent forwarded into this host; `-o IdentityAgent` | With `AddKeysToAgent`, `ssh` hands each key it loads, private half included, to that agent | Use the catalog's agent; set `IdentityAgent` in `~/.ssh/config` (through `edit-protected`) |
 | `sshd` | Any run by a user other than root (`sshd -t -f <file>`) | `sshd -t -f` prints the file it names line by line | Run it as root |
 | `ssh-keygen` | `-R` or `-H` with `-f <any file>`, in any option cluster (`-Hf`), also the `ssh-keygen -f ~/.ssh/known_hosts -R host` that `ssh` suggests | They copy every line of the file named, a key included, to a temp file beside that name | `ssh-keygen -R host` (no `-f`) |
 | `ssh-keygen` | `-c` and `-p` (change a key's comment or passphrase) | They save the key back to the name given after a prompt: a link swapped meanwhile gets the plaintext key | Stop the daemon, change it, start it again |

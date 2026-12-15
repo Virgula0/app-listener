@@ -1071,6 +1071,27 @@ func ensureRecoverySidecar(r *daemonconfig.Resource) {
 	}
 }
 
+// withResourceKind appends the event filters and the guard options r's kind of section adds.
+func withResourceKind(opts []guard.GuardOption, r *daemonconfig.Resource) []guard.GuardOption {
+	opts = append(opts, eventFilterOptions()...)
+	if r.ReadOnly {
+		opts = append(opts, guard.WithChmodDropWrite(), guard.WithMovePeer(r.MovePeer()))
+	}
+	if r.Port != 0 {
+		opts = append(opts, guard.WithPort(r.Port))
+	}
+	if r.NarrowOf != "" {
+		opts = append(opts, guard.WithNested())
+	}
+	if r.Runtime {
+		opts = append(opts, guard.WithHandOver())
+	}
+	if len(install.AgentSocketsIn(r.Path)) > 0 {
+		opts = append(opts, guard.WithAgentSockets())
+	}
+	return opts
+}
+
 // buildOneGuard builds and attaches one resource's guard. Inputs (self, deviceSet, pin) are
 // read-only and precomputed, and it touches nothing beyond r and its result, so buildGuards runs it
 // concurrently.
@@ -1133,20 +1154,7 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 			return vet.judge(r, rule, resolved, f, key, hash)
 		}),
 	}
-	opts = append(opts, eventFilterOptions()...)
-	if r.ReadOnly {
-		opts = append(opts, guard.WithChmodDropWrite(), guard.WithMovePeer(r.MovePeer()))
-	}
-	if r.Port != 0 {
-		opts = append(opts, guard.WithPort(r.Port))
-	}
-	if r.NarrowOf != "" {
-		opts = append(opts, guard.WithNested())
-	}
-	if r.Runtime {
-		opts = append(opts, guard.WithHandOver())
-	}
-	g, err := guard.NewGuard(r.Path, mode, binaries, true, 0, opts...)
+	g, err := guard.NewGuard(r.Path, mode, binaries, true, 0, withResourceKind(opts, r)...)
 	if err != nil {
 		return nil, err
 	}

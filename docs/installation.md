@@ -106,7 +106,8 @@ and the unit path, asked before encryption):
   rewrites the shell block, and `install catalog diff` adds the runtime section,
 - `AddKeysToAgent yes` at the top of `~/.ssh/config` (created if missing; an existing
   `AddKeysToAgent` is kept), written before `~/.ssh` is encrypted, so `ssh` loads a key into the
-  agent on first use,
+  agent on first use. The catalog's rules keep `ssh` from handing it to any agent but a guarded one
+  ([launch rules](binary-trust.md#launch-rules)),
 - a marked `SSH_AUTH_SOCK` block in the user's shell startup file (`~/.zshrc`, `~/.bashrc` or fish
   `conf.d`). The login shell's file is created if missing. An existing `SSH_AUTH_SOCK` line or an
   already-set variable is never overridden. `uninstall` removes the block.
