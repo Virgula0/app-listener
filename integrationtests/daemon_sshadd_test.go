@@ -49,9 +49,12 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	}
 	// binder stands for a whitelisted MKNOD binary that isn't an agent (systemd binding a user's socket
 	// unit); relay/ssh-add, a confined name.
-	const binder, fakeAdd = "/opt/relay/binder", "/opt/relay/ssh-add"
+	// relayAgent: a non-agent a socket unit hands an agent's socket path to (systemd-run --user
+	// --socket-property=ListenStream=... once the agent's own unit is stopped).
+	const binder, fakeAdd, relayAgent = "/opt/relay/binder", "/opt/relay/ssh-add", "/opt/relay/fake_agent"
 	code, out = s.exec(c, []string{"sh", "-c", "mkdir -p /opt/relay && cp /exploits/unix_connect " + binder +
-		" && cp /exploits/unix_connect " + fakeAdd})
+		" && cp /exploits/unix_connect " + fakeAdd + " && cp /exploits/fake_agent " + relayAgent +
+		" && mkdir -p /run/user/1000 && mount -t tmpfs -o mode=0700,uid=1000,gid=1000 tmpfs /run/user/1000"})
 	s.Require().Equalf(0, code, "setup relay: %s", out)
 	conf := "[watch " + ssh + "]\nneed_encryption: false\n/usr/bin/ssh\n/usr/bin/ssh-add\n/usr/bin/ssh-agent\n" +
 		"/usr/bin/ssh-keygen\n" + sshd + " READ\n" + binder + " MKNOD\n" + fakeAdd + " CONNECT\n"
@@ -74,7 +77,15 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		"/etc/sshtest/ak\nStrictModes no\nUsePAM no\nPidFile /etc/sshtest/pid\n' > config && " +
 		sshd + " -f /etc/sshtest/config"})
 	s.Require().Equalf(0, code, "scratch sshd: %s", out)
-	s.startDaemon(c, conf)
+	const gcr, agentDir = "/run/user/1000/gcr", "/run/user/1000/ssh-agent"
+	runtime := "\n[watch " + gcr + "]\nruntime: true\nneed_encryption: false\n" + relayAgent + " MKNOD,DELETE,STAT\n" +
+		"/usr/bin/ssh CONNECT,STAT\n\n[watch " + agentDir + "]\nruntime: true\nneed_encryption: false\n" +
+		"/usr/bin/ssh-agent MKNOD,DELETE,STAT\n/usr/bin/ssh CONNECT,STAT\n/usr/bin/ssh-add CONNECT,STAT\n"
+	s.exec(c, []string{"sh", "-c", "cat > /etc/app-listener/daemon.conf <<'EOF'\n" + conf + runtime + "EOF"})
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, conf) // the runtime sections guard nothing before the login
+	code, out = s.exec(c, []string{"/app-listener", "daemon", "login", "1000"})
+	s.Require().Equalf(0, code, "daemon login: %s\n%s", out, s.readDaemonLog(c))
 
 	code, out = asUser("SSH_AUTH_SOCK=/tmp/agent.sock ssh-add " + ssh + "/id_ed25519")
 	s.Require().NotEqualf(0, code, "ssh-add sent the key to an agent outside every guarded tree: %s", out)
@@ -175,6 +186,23 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		s.Require().NotContainsf(out, "ADD_IDENTITY", "%s handed the key to the caller's agent\n%s", cmd,
 			s.readDaemonLog(c))
 	}
+	// At an agent's own socket path in a guarded runtime dir, only an agent may read what ssh sends.
+	s.capturePID(c, asUser1000+relayAgent+" "+gcr+"/ssh >/tmp/fa-gcr.log 2>&1 &")
+	code, out = asUser("for i in $(seq 50); do grep -q listening /tmp/fa-gcr.log && exit 0; sleep 0.1; done; " +
+		"cat /tmp/fa-gcr.log; exit 1")
+	s.Require().Equalf(0, code, "relay at the gcr socket: %s\n%s", out, s.readDaemonLog(c))
+	asUser("SSH_AUTH_SOCK=" + gcr + "/ssh " + sshTo + "\"$(id -nu)\"@127.0.0.1 true >/dev/null 2>&1")
+	_, out = s.exec(c, []string{"cat", "/tmp/fa-gcr.log"})
+	s.Require().NotContainsf(out, "ADD_IDENTITY", "a non-agent at the gcr socket read ssh's key\n%s", s.readDaemonLog(c))
+	// The agent a runtime section guards still gets every key ssh loads.
+	s.capturePID(c, asUser1000+"ssh-agent -D -a "+agentDir+"/socket >/tmp/ra.log 2>&1 &")
+	code, out = asUser("for i in $(seq 50); do SSH_AUTH_SOCK=" + agentDir + "/socket ssh-add -l >/dev/null 2>&1; " +
+		"[ $? -le 1 ] && exit 0; sleep 0.1; done; cat /tmp/ra.log; exit 1")
+	s.Require().Equalf(0, code, "ssh-agent in the runtime section: %s\n%s", out, s.readDaemonLog(c))
+	code, out = asUser("SSH_AUTH_SOCK=" + agentDir + "/socket " + sshTo + "\"$(id -nu)\"@127.0.0.1 true 2>&1 && " +
+		"SSH_AUTH_SOCK=" + agentDir + "/socket ssh-add -l 2>&1")
+	s.Require().Equalf(0, code, "ssh adds its key to the guarded agent: %s\n%s", out, s.readDaemonLog(c))
+	s.Require().Contains(out, "ED25519")
 	code, out = asUser("ssh-keygen -R x 2>&1")
 	s.Require().Equalf(0, code, "ssh-keygen -R on ~/.ssh/known_hosts: %s\n%s", out, s.readDaemonLog(c))
 	s.Require().Containsf(out, "updated", "ssh-keygen -R on ~/.ssh/known_hosts: %s", out)
