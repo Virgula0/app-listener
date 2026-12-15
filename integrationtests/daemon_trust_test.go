@@ -542,24 +542,24 @@ need_encryption: false
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
-// Vuln 3 (B): a globbed lib_dir (Steam's Proton*, SteamLinuxRuntime_*) becomes a trusted-library
+// Vuln 3 (B): a globbed lib_dir (Steam's SteamLinuxRuntime_*) becomes a trusted-library
 // root for every future match at the next catalog refresh, so only Steam may create a match.
 func (s *IntegrationSuite) TestDaemon_LibDirGlob_NonWriterCannotCreateMatch() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 	s.startSteamGlobDaemon(c)
 
-	for _, name := range []string{"Proton_x", "SteamLinuxRuntime_x"} {
+	for _, name := range []string{"SteamLinuxRuntime_x"} {
 		p := steamCommon + "/" + name
 		s.assertNotPlanted(c, "mkdir "+name, p, []string{"mkdir", p})
 		s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/pre/" + name})
 		s.assertNotPlanted(c, "move in "+name, p, []string{"mv", "/tmp/pre/" + name, p})
 	}
-	s.requireDenialLogged(c, "PLANT", "Proton_x")
+	s.requireDenialLogged(c, "PLANT", "SteamLinuxRuntime_x")
 
 	// dash has no mkdir builtin (a child mkdir runs as its own exe), so the control binds the
 	// reserved name with a redirection, which the Steam client's own inode performs.
-	for _, name := range []string{"Proton_ok", "SteamLinuxRuntime_ok"} {
+	for _, name := range []string{"SteamLinuxRuntime_ok"} {
 		code, out := s.exec(c, []string{steamClient, "-c", ": > " + steamCommon + "/" + name})
 		s.Require().Equalf(0, code, "Steam's own binary must create %s: %s", name, out)
 	}
@@ -1167,65 +1167,10 @@ need_encryption: false
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
-// Bypass: only the wildcard component of a lib dir glob is reserved, so inside a Proton* dir that
-// lacks files/lib (the EasyAntiCheat runtime, old dist layouts) a non-writer creates the fixed tail,
-// and the unattended refresh adopts it as a lib dir Steam's writers load from.
-func (s *IntegrationSuite) TestDaemon_Bypass_WildcardLibDirTailPlanted() {
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
-	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
-
-	const (
-		helper  = steamDir + "/ubuntu12_64/steamwebhelper"
-		eac     = steamCommon + "/Proton_EasyAntiCheat_Runtime"
-		plant   = eac + "/files/lib/evil.so"
-		proton  = steamCommon + "/Proton_9.0/files/lib"
-		shipped = proton + "/libwine.so"
-	)
-	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/lib_probe.so"), libProbe, 0o755),
-		"copy lib_probe.so")
-	// Steam's Proton installs predate the daemon, handed to nobody so they aren't auto-trusted. No
-	// spaces in the names: LD_PRELOAD splits on them, and the probe would never load either way.
-	s.exec(c, []string{"sh", "-c",
-		"mkdir -p /etc/app-listener " + steamDir + "/config " + steamDir + "/ubuntu12_64 " +
-			shQuote(eac) + " " + shQuote(proton) +
-			" && cp /usr/bin/dash " + helper + " && cp " + libProbe + " " + shQuote(shipped) +
-			" && chown -R 65534 " + steamCommon +
-			" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key"})
-	s.startDaemon(c, `[watch `+steamDir+`/config]
-need_encryption: false
-`+helper)
-
-	// Attack: may be refused outright (the fix reserves the tail); the outcome is what counts.
-	_, attack := s.exec(c, []string{"sh", "-c",
-		"mkdir -p " + shQuote(eac+"/files/lib") + " && cp " + libProbe + " " + shQuote(plant) +
-			" && chown -R 65534 " + shQuote(eac+"/files") + " 2>&1; echo rc=$?"})
-	loaded, out := s.preload(c, helper, plant)
-	s.Require().Falsef(loaded, "baseline: the plant must not load before the refresh: %s", out)
-
-	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
-	if code == 0 {
-		s.awaitLog(c, "configuration reloaded", 60*time.Second)
-	}
-	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
-
-	loaded, out = s.preload(c, helper, plant)
-	s.Require().Falsef(loaded,
-		"a lib dir tail a non-writer created under a Proton* dir was adopted by the unattended refresh and "+
-			"its library loaded into steamwebhelper: %s\nattack: %s\nrefresh (exit %d):\n%s\ndaemon.conf:\n%s",
-		out, attack, code, refresh, conf)
-
-	// Controls: Steam's own Proton lib dir is adopted and its library loads into Steam.
-	s.Require().Containsf(conf, `lib_dir "`+proton+`"`, "the genuine Proton lib dir must be adopted:\n%s", conf)
-	loaded, out = s.preload(c, helper, shipped)
-	s.Require().Truef(loaded, "control: Steam must load its Proton library: %s", out)
-
-	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
-}
-
 // Bypass: daemon.conf stores expanded glob matches whose components below the wildcard are
 // unreserved. Re-pointing one (files/bin -> /tmp/evil) is refused while the daemon runs, but a
-// restart or reload re-parses the stored path and whitelists whatever it now resolves to.
+// restart or reload re-parses the stored path and whitelists whatever it now resolves to. The
+// fixture is Steam's runtime lsof (pv-runtime/*/steamrt3c_platform_*/files/bin/lsof).
 func (s *IntegrationSuite) TestDaemon_Bypass_StoredMatchRepointedAcrossRestart() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
@@ -1233,13 +1178,14 @@ func (s *IntegrationSuite) TestDaemon_Bypass_StoredMatchRepointedAcrossRestart()
 	const (
 		marker  = "TOP-SECRET-STEAM-LOGIN-3C91"
 		secret  = steamDir + "/config/loginusers.vdf"
-		bin     = steamCommon + "/Proton_9.0/files/bin"
-		ws      = bin + "/wineserver"
-		control = steamCommon + "/Proton_8.0/files/bin/wineserver"
-		evil    = "/tmp/evil/wineserver"
+		runtime = steamDir + "/steamrt64/pv-runtime"
+		bin     = runtime + "/a/steamrt3c_platform_9/files/bin"
+		ws      = bin + "/lsof"
+		control = runtime + "/b/steamrt3c_platform_8/files/bin/lsof"
+		evil    = "/tmp/evil/lsof"
 	)
 	s.exec(c, []string{"sh", "-c",
-		"mkdir -p /etc/app-listener " + steamDir + "/config " + bin + " " + steamCommon + "/Proton_8.0/files/bin" +
+		"mkdir -p /etc/app-listener " + steamDir + "/config " + bin + " $(dirname " + control + ")" +
 			" && printf '" + marker + "' > " + secret + " && chmod 644 " + secret +
 			" && cp /usr/bin/grep " + ws + " && cp /usr/bin/grep " + control})
 	config := `[watch ` + steamDir + `/config]
@@ -1254,13 +1200,12 @@ need_encryption: false
 	}
 	// grep, not cat: ubuntu:latest's cat is multi-call coreutils and refuses another basename.
 	s.Require().NotContains(readAs("grep"), marker, "baseline: non-whitelisted grep must be denied")
-	s.Require().Contains(readAs(ws), marker, "control: the stored wineserver must read the secret")
+	s.Require().Contains(readAs(ws), marker, "control: the stored lsof must read the secret")
 
-	_, attack := s.exec(c, []string{"sh", "-c",
-		"mv " + bin + " " + bin + ".old && mkdir -p /tmp/evil && cp /usr/bin/grep " + evil +
-			" && ln -s /tmp/evil " + bin + " 2>&1; echo rc=$?"})
-	s.Require().NotContainsf(readAs(ws), marker, "baseline: the running daemon must refuse the re-pointed path "+
-		"(attack: %s)", attack)
+	// The attack may be refused outright (the tail below a match is reserved); the outcome is what counts.
+	s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/evil && cp /usr/bin/grep " + evil})
+	_, attack := s.exec(c, []string{"sh", "-c", "mv " + bin + " " + bin + ".old && ln -s /tmp/evil " + bin + " 2>&1; echo rc=$?"})
+	s.Require().NotContainsf(readAs(evil), marker, "baseline: the planted copy must be denied (attack: %s)", attack)
 
 	s.sigDaemon(c, "TERM")
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")

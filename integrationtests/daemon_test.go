@@ -2648,8 +2648,8 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 	defer c.Terminate(s.ctx)
 	s.startSteamGlobDaemon(c)
 
-	bin := steamCommon + "/exploit/files/bin"
-	ws := bin + "/wineserver"
+	bin := steamDir + "/exploit"
+	ws := bin + "/steamwebhelper"
 	code, out := s.exec(c, []string{"mkdir", "-p", bin})
 	s.Require().Equalf(0, code, "the wildcard dirs must stay writable: %s", out)
 
@@ -2661,8 +2661,8 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 	s.assertNotPlanted(c, "O_TMPFILE+linkat", ws, []string{"/exploits/glob_plant", "tmpfile", bin, ws})
 
 	// A directory assembled outside and moved in carries its content past the per-name check.
-	s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/evil/files/bin && cp /usr/bin/true /tmp/evil/files/bin/wineserver"})
-	s.assertNotPlanted(c, "directory move", steamCommon+"/evil", []string{"mv", "/tmp/evil", steamCommon + "/evil"})
+	s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/evil && cp /usr/bin/true /tmp/evil/steamwebhelper"})
+	s.assertNotPlanted(c, "directory move", steamDir+"/evil", []string{"mv", "/tmp/evil", steamDir + "/evil"})
 
 	// Wildcard names: prefix (pv-*) and suffix (*-capsule-capture-libs).
 	s.assertNotPlanted(c, "prefix name", steamTools+"/pv-adverb", []string{"sh", "-c", "echo x > " + steamTools + "/pv-adverb"})
@@ -2670,7 +2670,7 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 		[]string{"sh", "-c", "echo x > " + steamTools + "/x86_64-linux-gnu-capsule-capture-libs"})
 
 	// Negative controls: games keep writing their dirs, and only the fixed name is reserved.
-	for _, p := range []string{steamCommon + "/exploit/save.dat", bin + "/wineserver2", "/tmp/wineserver"} {
+	for _, p := range []string{bin + "/save.dat", bin + "/steamwebhelper2", "/tmp/steamwebhelper"} {
 		code, out = s.exec(c, []string{"sh", "-c", "echo x > " + p})
 		s.Require().Equalf(0, code, "%s is not a glob match and must stay writable: %s", p, out)
 	}
@@ -2745,8 +2745,8 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_OwnWriterAllowed() {
 	defer c.Terminate(s.ctx)
 	s.startSteamGlobDaemon(c)
 
-	bin := steamCommon + "/newVersion/files/bin"
-	ws := bin + "/wineserver"
+	bin := steamDir + "/newVersion"
+	ws := bin + "/steamwebhelper"
 	s.exec(c, []string{"mkdir", "-p", bin})
 	code, out := s.exec(c, []string{steamClient, "-c", "printf STEAM > " + ws})
 	s.Require().Equalf(0, code, "Steam's own binary must create %s: %s", ws, out)
@@ -2769,9 +2769,9 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_OwnWriterAllowed() {
 	}
 
 	// Confused deputy: whitelisted, but for another resource.
-	deputy := steamCommon + "/deputy/files/bin"
+	deputy := steamDir + "/deputy"
 	s.exec(c, []string{"mkdir", "-p", deputy})
-	code, out = s.exec(c, []string{"/usr/bin/bash", "-c", "echo x > " + deputy + "/wineserver"})
+	code, out = s.exec(c, []string{"/usr/bin/bash", "-c", "echo x > " + deputy + "/steamwebhelper"})
 	s.Require().NotEqualf(0, code, "a binary whitelisted for another resource must not plant: %s", out)
 
 	code, out = s.exec(c, []string{steamClient, "-c", "printf UPDATED >> " + ws})

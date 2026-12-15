@@ -151,8 +151,8 @@ func (s *IntegrationSuite) TestDaemon_Maintainer_RunsSteamShSandboxed() {
 	s.Require().Equal("MISSING", s.steamFile(c, steamRT+"/pinned_libs_64/libevil.so"))
 
 	// steam.sh changed while no daemon guarded it: the next daemon never runs it.
-	s.exec(c, []string{"sh", "-c", "pkill -TERM -f 'app-listener daemon'; for i in $(seq 100); do " +
-		"pgrep -f 'app-listener daemon' >/dev/null || break; sleep 0.1; done"})
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 	code, out = s.exec(c, []string{"sh", "-c", steamUser + "sh -c 'echo \"# edited\" >> " + steamSh + "' 2>&1"})
 	s.Require().Equalf(0, code, "with no daemon running, nothing guards steam.sh: %s", out)
 	s.launchDaemon(c)
