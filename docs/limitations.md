@@ -19,7 +19,9 @@ Programs that read a configuration file can disclose too: `ssh` and `sshd` print
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
 by root, the routes to a config of the caller's choosing. `ssh-keygen -R` and `-H` copy the
 known_hosts file they rewrite to a temp file beside the name they were given, so a link in `/tmp`
-to a key puts a copy of the key in `/tmp`: the catalog refuses them with `-f`.
+to a key puts a copy of the key in `/tmp`: the catalog refuses them with `-f`. `ssh-keygen -c` and
+`-p` save the key they loaded back to its name after a prompt, so a link swapped during the prompt
+receives the plaintext key: the catalog refuses both.
 
 Some whitelisted CLIs also process any file they are given, so a rule only stops the one-command
 dump, never the copy:
@@ -282,6 +284,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `ssh` | `-F <any file>`, in any option cluster (`-4F/tmp/c`), also in a remote command (`ssh host ls -F`) and through `GIT_SSH_COMMAND="ssh -F ..."` | `ssh` prints each line of a config it can't parse, a private key included | Put the settings in `~/.ssh/config`, or pass them as `-o Option=value` |
 | `sshd` | Any run by a user other than root (`sshd -t -f <file>`) | `sshd -t -f` prints the file it names line by line | Run it as root |
 | `ssh-keygen` | `-R` or `-H` with `-f <any file>`, in any option cluster (`-Hf`), also the `ssh-keygen -f ~/.ssh/known_hosts -R host` that `ssh` suggests | They copy every line of the file named, a key included, to a temp file beside that name | `ssh-keygen -R host` (no `-f`) |
+| `ssh-keygen` | `-c` and `-p` (change a key's comment or passphrase) | They save the key back to the name given after a prompt: a link swapped meanwhile gets the plaintext key | Stop the daemon, change it, start it again |
 | `ssh-add` | Talking to an agent outside a guarded tree (`eval $(ssh-agent)` in `/tmp`) | It would hand the key it read to that socket | Use the catalog's `ssh-agent` |
 | Chrome, Chromium, Brave | `--headless`, `--dump-dom`, `--screenshot`, `--print-to-pdf` | A headless browser prints or renders any file it reads | Run automation on a separate profile (`--user-data-dir=/tmp/p`) |
 | Firefox | `--headless`, `--screenshot`, `MOZ_HEADLESS=1` | Same | Run automation on a separate profile (`firefox --profile /tmp/p`) |

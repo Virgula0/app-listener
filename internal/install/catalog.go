@@ -288,7 +288,9 @@ var Catalog = []CandidateDir{
 			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw"}}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
-			"ssh-keygen": {{Short: &daemonconfig.ShortOpts{Deny: "HR", Args: "CDEFIMNOPRVYZabfgmnrstwz", With: "f"}}},
+			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped
+			// meanwhile gets it. Being With letters too, they match alone. `g` is a flag (getopt's first).
+			"ssh-keygen": {{Short: &daemonconfig.ShortOpts{Deny: "HRcp", Args: "CDEFIMNOPRVYZabfmnrstwz", With: "cfp"}}},
 			"sshd":       sshdRootOnly, "sshd-session": sshdRootOnly, "sshd-auth": sshdRootOnly,
 		}},
 	{Name: "GNU Privacy Guard keyring", RelPaths: []string{".gnupg"},

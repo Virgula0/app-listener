@@ -233,7 +233,9 @@ file's name, in every section that whitelists a file of that name:
 - `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
   Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
   file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`
-  without `-f` rewrites `~/.ssh/known_hosts` in place and still works.
+  without `-f` rewrites `~/.ssh/known_hosts` in place and still works. Also `-c` and `-p` on their
+  own: they load the key, wait on a prompt, then save it to the name they were given (read from
+  stdin without `-f`), so a link swapped in the meantime receives the plaintext key.
 - `sshd`, `sshd-session`, `sshd-auth`: run by any uid but 0 (logged as `word=uid`): `sshd -t -f`
   prints the config it names line by line, and only root runs the server.
 - `gpg`: `--export-secret-keys`, `--export-secret-subkeys`, `--export-secret-ssh-key`, `--enarmor`
