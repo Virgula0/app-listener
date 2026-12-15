@@ -1021,9 +1021,21 @@ func TestPiCodeLoadersGuarded(t *testing.T) {
 			t.Errorf("pi: %s is not watched", rel)
 		}
 	}
-	for _, rel := range []string{".pi/agent/extensions", ".pi/agent/trust.json"} {
+	for _, rel := range []string{".pi/agent/extensions", ".pi/agent/trust.json", ".pi/agent/models.json",
+		".pi/agent/settings.json"} {
 		if _, ok := pi.SeedWatchPaths[rel]; !ok {
 			t.Errorf("pi: %s is not seeded: one made after install would be unguarded", rel)
+		}
+	}
+}
+
+// Codex reads its base URL from config.toml and from a .env beside it: both guarded from install on,
+// so a caller can't create one the daemon doesn't watch.
+func TestCodexConfigFilesSeeded(t *testing.T) {
+	codex := catalogEntry(t, "OpenAI Codex CLI")
+	for _, rel := range []string{".codex/config.toml", ".codex/.env"} {
+		if v, ok := codex.SeedWatchPaths[rel]; !ok || v == "" {
+			t.Errorf("codex: %s is not seeded as a file", rel)
 		}
 	}
 }
