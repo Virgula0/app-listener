@@ -268,7 +268,10 @@ func (s *IntegrationSuite) TestDaemon_FirefoxRunsNoCallerChromeCode() {
 		s.Require().NotContainsf(out, browserMarker, "%s ran the caller's chrome code on the secret\n%s", cmd,
 			s.browserDaemonLog(c))
 	}
-	s.requireDaemonDenial(c, "ARGV", "firefox")
+	log := s.readDaemonLog(c)
+	for _, word := range []string{"-xpcshell", "--XPCSHELL", "-XpcShell"} {
+		s.Require().Containsf(log, "word="+word+" ", "no ARGV denial of %s:\n%s", word, s.browserDaemonLog(c))
+	}
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 

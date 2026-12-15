@@ -94,7 +94,8 @@ everyone, the tool included. The entry protects the files but the app can't use 
 (see [Script launchers](catalog.md#what-an-entry-cant-cover)).
 
 A browser shows any file it can read, its own profile included: `brave --headless --dump-dom
-file://<profile file>` prints it, and `firefox --screenshot` renders it into an image. Headless,
+file://<profile file>` prints it, and `firefox --screenshot` renders it into an image; `firefox
+-xpcshell` runs a script of its caller's with chrome privileges. Headless, scripting,
 remote-control and logging launches of a browser therefore run without its profile
 ([the table below](#commands-that-stop-working)).
 So does a browser started on a profile outside its guarded tree (`--profile`, `--user-data-dir`,
@@ -303,7 +304,9 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | Chrome, Chromium, Brave | `--allow-file-access-from-files`, `--disable-web-security` | A local page reads any file the browser can read and sends it out | Serve the page over `http://localhost`; test on a separate profile |
 | Firefox, Chrome, Chromium, Brave, with the [`file://` block](installation.md#browser-file-block) | Every `file://` URL: Ctrl+O, drag and drop, a saved page or PDF, `xdg-open` of a local `.html` | The browser would show or download a file of its profile to whoever names it | Serve the file over `http://localhost`, or open it in another program |
 | Firefox, Chrome, Chromium, Brave | Any profile outside the guarded tree: `--profile`, `--user-data-dir`, `-P` naming one elsewhere, another `HOME` or `XDG_CONFIG_HOME` | The profile's `user.js` or extensions would run in the whitelisted browser | Nothing to change: a test or automation profile runs, only without the real profile's secrets |
-| Browsers | `--log-net-log`, `--net-log-capture-mode`, `--ssl-key-log-file`, `SSLKEYLOGFILE`, Firefox's `MOZ_LOG` / `-MOZ_LOG` | The log holds cookies or the TLS keys | Debug on a separate profile |
+| Browsers | `--log-net-log`, `--net-log-capture-mode`, `--ssl-key-log-file`, `SSLKEYLOGFILE`, Firefox's `MOZ_LOG` / `-MOZ_LOG`, `MOZ_LOG_MODULES`, `NSPR_LOG_MODULES` | The log holds cookies or the TLS keys | Debug on a separate profile |
+| Firefox | `-xpcshell`, `-app`, `XUL_APP_FILE` | Firefox would run its caller's script or application with chrome privileges, which read any file | Run XPCShell tests from a separate Firefox build or install |
+| Firefox | Crash reports: its crash reporter and crash helper are not whitelisted, so a crash leaves no report | The reporter uploads any file it is given as a dump | Reproduce the crash on a separate profile with the daemon stopped |
 | Browsers, Electron apps | `--proxy-server`, `--proxy-pac-url`, `--ignore-certificate-errors*` | The app would send its cookies and tokens to the caller's server | Use the desktop's proxy settings |
 | Browsers, Electron apps | `--load-extension`, `--disable-extensions-except`, `--pack-extension`, `--remote-debugging-*`, `--inspect*` | They run code of the caller's choosing in the app | Install extensions from the store; debug on a separate profile |
 | Steam | `-cef-enable-debugging`, `-devtools-port`, `-opendevtools`, `-dev`; creating `.cef-enable-remote-debugging` or `steam_dev.cfg` in `~/.local/share/Steam` | They open the client's UI to a debugger, or serve its JavaScript from local files | Client mods that need the debugger (Millennium) don't work; nothing else changes |

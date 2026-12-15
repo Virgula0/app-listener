@@ -186,9 +186,11 @@ var (
 // firefoxRules: see the Firefox profile entry. nsAppRunner's CheckArg and the command-line handlers
 // ignore a flag's case; LogCommandLineHandler matches MOZ_LOG exactly.
 var firefoxRules = slices.Concat(flagRules(true,
-	"-headless", "-screenshot", "-remote-debugging-port", "-marionette", "-start-debugger-server", "-jsdebugger"),
+	"-headless", "-screenshot", "-remote-debugging-port", "-marionette", "-start-debugger-server", "-jsdebugger",
+	"-xpcshell", "-app"),
 	flagRules(false, "-MOZ_LOG"), []daemonconfig.LaunchRule{
-		{Env: "MOZ_HEADLESS"}, {Env: "MOZ_MARIONETTE"}, {Env: "MOZ_LOG"}, {Env: "SSLKEYLOGFILE"}},
+		{Env: "MOZ_HEADLESS"}, {Env: "MOZ_MARIONETTE"}, {Env: "MOZ_LOG"}, {Env: "MOZ_LOG_MODULES"},
+		{Env: "NSPR_LOG_MODULES"}, {Env: "SSLKEYLOGFILE"}, {Env: "XUL_APP_FILE"}},
 	firefoxAnchors)
 
 // dotnetCodeLoaders: DOTNET_STARTUP_HOOKS runs an assembly before Main, DOTNET_ADDITIONAL_DEPS adds
@@ -759,13 +761,17 @@ var Catalog = []CandidateDir{
 			"/usr/lib/firefox/firefox": nil,
 			// Mozilla's own builds (tarball, packages.mozilla.org): firefox is a launcher that execs this.
 			"/usr/lib/firefox/firefox-bin": nil,
-			"/usr/lib/firefox/crashhelper": nil, "/usr/lib/firefox/crashreporter": nil,
 		},
 		// Firefox isn't a detected Chromium runtime. Headless renders any file:// it reads into the
 		// caller's output (--screenshot, an iframe of the profile); the remote protocols, the debugger
 		// server and Marionette drive the browser (cookies, file:// navigation); MOZ_LOG=nsHttp logs
-		// cookie headers and SSLKEYLOGFILE the TLS keys. Each switch takes one or two dashes; see firefoxRules.
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"firefox": firefoxRules, "firefox-bin": firefoxRules}},
+		// cookie headers and SSLKEYLOGFILE the TLS keys. -xpcshell, -app and XUL_APP_FILE run chrome
+		// JS of the caller's. Not -greomni/-appomni: Firefox starts every child with them, and only a
+		// child reads them. Each switch takes one or two dashes; see firefoxRules. No crashreporter (it uploads the "minidump" it is
+		// given, a link to cookies.sqlite, to the URL its .extra names) nor crashhelper (it reads a
+		// crashed Firefox's memory): Firefox's crash reports go unwritten.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"firefox": firefoxRules, "firefox-bin": firefoxRules},
+		Retired:     []string{"/usr/lib/firefox/crashhelper", "/usr/lib/firefox/crashreporter"}},
 	{Name: "Google Chrome profile", RelPaths: []string{".config/google-chrome"},
 		Whitelist: map[string][]string{
 			"/usr/bin/google-chrome": nil, "/usr/bin/google-chrome-stable": nil,

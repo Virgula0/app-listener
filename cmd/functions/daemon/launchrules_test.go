@@ -53,6 +53,11 @@ func TestAllowedEnvKeepsOnlyRootPlaced(t *testing.T) {
 		"SSL_CERT_FILE=/etc/passwd", "SSL_CERT_FILE=" + t.TempDir() + "/ca.pem", "SSL_CERT_DIR=/tmp",
 	}}
 	got := allowedEnv(cfg)
+	for _, empty := range []string{"XUL_APP_FILE=", "SSH_AUTH_SOCK="} {
+		if !slices.Contains(got, empty) {
+			t.Errorf("%s (set by Firefox's or a login's own children) is not allowed: %v", empty, got)
+		}
+	}
 	if !slices.Contains(got, "SSL_CERT_FILE=/etc/passwd") {
 		t.Errorf("a root-placed allow_env is dropped: %v", got)
 	}

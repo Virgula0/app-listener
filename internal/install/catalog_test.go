@@ -1187,12 +1187,10 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		"firefox": {{Words: []string{"-headless"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-remote-debugging-port"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-MOZ_LOG"}, EitherDash: true}, {Env: "MOZ_HEADLESS"},
-			// Chrome JS or a XUL app of the caller's (-xpcshell, -app, XUL_APP_FILE), chrome code from
-			// an omni.ja it chose (-greomni, -appomni); MOZ_LOG's older names log cookie headers too.
+			// Chrome JS or a XUL app of the caller's (-xpcshell, -app, XUL_APP_FILE); MOZ_LOG's older
+			// names log cookie headers too.
 			{Words: []string{"-xpcshell"}, FoldCase: true, EitherDash: true},
 			{Words: []string{"-app"}, FoldCase: true, EitherDash: true},
-			{Words: []string{"-greomni"}, FoldCase: true, EitherDash: true},
-			{Words: []string{"-appomni"}, FoldCase: true, EitherDash: true},
 			{Env: "XUL_APP_FILE"}, {Env: "MOZ_LOG_MODULES"}, {Env: "NSPR_LOG_MODULES"}},
 	} {
 		for _, want := range rules {
@@ -1351,4 +1349,15 @@ func TestFirefoxCrashHelpersReadNoProfile(t *testing.T) {
 		return
 	}
 	t.Fatal("no Firefox profile entry")
+}
+
+// Firefox starts each content process as firefox-bin with these words: a rule on one marks every tab.
+func TestFirefoxChildArgsNotDenied(t *testing.T) {
+	for _, w := range []string{"-contentproc", "-greomni", "-appomni", "-appDir", "-childID", "-isForBrowser"} {
+		for _, r := range CatalogLaunchRules("firefox-bin") {
+			if len(r.Words) > 0 && strings.EqualFold(strings.TrimLeft(r.Words[0], "-"), strings.TrimLeft(w, "-")) {
+				t.Errorf("firefox-bin denies %s, which Firefox passes to its own children", w)
+			}
+		}
+	}
 }

@@ -257,8 +257,13 @@ file's name, in every section that whitelists a file of that name:
   `--screenshot`, `--remote-debugging-port`, `--marionette`, `--start-debugger-server`,
   `--jsdebugger` and `--MOZ_LOG`, each with one or two dashes and, but for `--MOZ_LOG`, in any
   case (Firefox ignores a flag's case: `-HEADLESS` runs headless), and the variables `MOZ_HEADLESS`,
-  `MOZ_MARIONETTE`, `MOZ_LOG` and `SSLKEYLOGFILE`: the same output, remote-control and log routes
-  as Chromium's.
+  `MOZ_MARIONETTE`, `MOZ_LOG`, `MOZ_LOG_MODULES`, `NSPR_LOG_MODULES` and `SSLKEYLOGFILE`: the same
+  output, remote-control and log routes as Chromium's. Also `--xpcshell` (`firefox -xpcshell -e
+  '<js>'` runs a script with chrome privileges, which reads any file Firefox can), `--app` and
+  `XUL_APP_FILE` (start an application of the caller's in Firefox); `XUL_APP_FILE` set empty, as
+  Firefox sets it for its own child processes, passes. Firefox's crash helpers (`crashreporter`,
+  `crashhelper`) are not whitelisted: the reporter uploads whatever file it is given as a crash
+  dump, and a refresh drops the lines an older catalog added.
 - JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` (a
   plugin from any repository, which then runs in the IDE), `ideScript` (runs script files in the
   IDE), `mcpServer` (serves a project's files to MCP clients, headless) and `inspect` (analyzes a

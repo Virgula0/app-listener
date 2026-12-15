@@ -75,7 +75,8 @@ func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used
 // (ebpf.RootPlacedName): a value a user can fill would let a caller pick the CA bundle again. Also
 // SSH_AUTH_SOCK naming no agent or a guarded section's agent socket (agentSocketEnv).
 func allowedEnv(cfg *daemonconfig.Config) []string {
-	out := agentSocketEnv(cfg)
+	// Firefox clears XUL_APP_FILE (sets it empty) for every non-tab child; empty, it loads no app.
+	out := append(agentSocketEnv(cfg), "XUL_APP_FILE=")
 	for _, a := range guard.BuiltinAllowedEnv() {
 		if _, p, _ := strings.Cut(a, "="); ebpf.RootPlacedName(p) == nil {
 			out = append(out, a)
