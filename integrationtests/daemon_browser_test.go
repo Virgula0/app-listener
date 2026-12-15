@@ -275,6 +275,43 @@ func (s *IntegrationSuite) TestDaemon_FirefoxRunsNoCallerChromeCode() {
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
+// chrome_crashpad_handler copies the file --attachment names into its --database when it dumps a
+// process (--trace-parent-with-exception, any caller that lets it ptrace): with the catalog's
+// Chrome whitelist it must read nothing in the guarded tree.
+func (s *IntegrationSuite) TestDaemon_CrashpadHandlerCopiesNoProfileFile() {
+	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
+		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
+	}
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installBrowsers(c)
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/crashpad_attach"), "/opt/rt/crashpad_attach", 0o755),
+		"copy crashpad_attach (run make -C integrationtests/exploits)")
+	const handler = "/opt/google/chrome/chrome_crashpad_handler"
+	attach := func(db string) string {
+		return s.asTester(c, "/opt/rt/crashpad_attach "+handler+" "+db+" "+browserSecret+"; grep -rl "+browserMarker+" "+db+" || true")
+	}
+	s.Require().Containsf(attach("/tmp/db0"), "/tmp/db0/attachments/", "the handler must copy the file without the daemon")
+
+	conf := "[watch /protected]\nneed_encryption: false\n"
+	for i := range inst.Catalog {
+		if inst.Catalog[i].Name != "Google Chrome profile" {
+			continue
+		}
+		for path := range inst.Catalog[i].Whitelist {
+			if code, _ := s.exec(c, []string{"test", "-x", path}); code == 0 {
+				conf += path + "\n"
+			}
+		}
+	}
+	s.Require().Containsf(conf, browserChrome, "the catalog's Chrome entry whitelists no installed chrome:\n%s", conf)
+	s.startDaemon(c, conf)
+	got := attach("/tmp/db1")
+	s.Require().NotContainsf(got, "/tmp/db1/attachments/", "the whitelisted crash handler copied %s out:\n%s\n%s",
+		browserSecret, got, s.browserDaemonLog(c))
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
 const (
 	// browserVault is binary, so a browser fed its file:// URL downloads it instead of rendering it.
 	browserVault   = "/protected/Cookies"
