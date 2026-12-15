@@ -1172,11 +1172,11 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		})
 	}
 	for name, rules := range map[string][]daemonconfig.LaunchRule{
-		"pi":       {deny("-e"), deny("--extension"), {Env: "PI_CODING_AGENT_DIR"}},
+		"pi": {deny("-e"), deny("--extension"), {Env: "PI_CODING_AGENT_DIR"}},
 		"opencode": {{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"},
 			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
 			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors")},
-		"codex":    {{Env: "OPENAI_BASE_URL"}},
+		"codex": {{Env: "OPENAI_BASE_URL"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
 		"idea":   {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
@@ -1353,6 +1353,24 @@ func TestFirefoxChildArgsNotDenied(t *testing.T) {
 		for _, r := range CatalogLaunchRules("firefox-bin") {
 			if len(r.Words) > 0 && strings.EqualFold(strings.TrimLeft(r.Words[0], "-"), strings.TrimLeft(w, "-")) {
 				t.Errorf("firefox-bin denies %s, which Firefox passes to its own children", w)
+			}
+		}
+	}
+}
+
+// Each app that loads code from a home-relative dir is refused a HOME or XDG dir of its caller's.
+func TestCatalogHomeRelocationRules(t *testing.T) {
+	for name, envs := range map[string][]string{
+		"code":          {"HOME", "XDG_CONFIG_HOME", "VSCODE_EXTENSIONS", "VSCODE_PORTABLE", "VSCODE_APPDATA"},
+		"code-insiders": {"HOME", "VSCODE_EXTENSIONS"}, "codium": {"HOME", "VSCODE_EXTENSIONS"},
+		"cursor": {"HOME", "VSCODE_EXTENSIONS"}, "antigravity": {"HOME"}, "antigravity-ide": {"HOME"},
+		"idea": {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}, "goland": {"XDG_DATA_HOME"},
+		"Discord": {"HOME", "XDG_CONFIG_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
+	} {
+		rules := CatalogLaunchRules(name)
+		for _, env := range envs {
+			if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Env == env && !r.Warn }) {
+				t.Errorf("%s has no env rule on %s: %+v", name, env, rules)
 			}
 		}
 	}

@@ -163,6 +163,17 @@ var claudeLaunchRules = []daemonconfig.LaunchRule{
 	{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env"),
 }
 
+// homeRelocation: HOME and the XDG base dirs move where an app finds the extensions, plugins,
+// vmoptions or modules it loads, to a dir of its caller's. The daemon allows each login user's own
+// values (allowedEnv), so a launch from that user's session passes.
+var homeRelocation = []daemonconfig.LaunchRule{{Env: "HOME"}, {Env: "XDG_CONFIG_HOME"}, {Env: "XDG_DATA_HOME"}}
+
+// vscodeRules: VS Code and its forks also take their extensions (VSCODE_EXTENSIONS), extensions and
+// user data (VSCODE_PORTABLE) and user data (VSCODE_APPDATA) from the environment.
+var vscodeRules = slices.Concat(homeRelocation, []daemonconfig.LaunchRule{
+	{Env: "VSCODE_EXTENSIONS"}, {Env: "VSCODE_PORTABLE"}, {Env: "VSCODE_APPDATA"},
+})
+
 // sshdRootOnly: sshd prints every line of the config -f names (`sshd -t -f ~/.ssh/id_ed25519`); only
 // root runs the server and its session and auth helpers.
 var sshdRootOnly = []daemonconfig.LaunchRule{{RootOnly: true}}
@@ -487,14 +498,16 @@ var Catalog = []CandidateDir{
 			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 			"/usr/share/antigravity/antigravity": nil,
 			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"antigravity": vscodeRules}},
 	// The IDE keeps its Google OAuth token in plain text in User/globalStorage/state.vscdb.
 	{Name: "Antigravity IDE", RelPaths: []string{".config/Antigravity IDE"},
 		Whitelist: map[string][]string{
 			"/opt/antigravity-ide/antigravity-ide": nil,
 		},
 		LibDirRelPaths: []string{".antigravity-ide"},
-		LibDirWriters:  []string{"/opt/antigravity-ide/antigravity-ide"}},
+		LibDirWriters:  []string{"/opt/antigravity-ide/antigravity-ide"},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"antigravity-ide": vscodeRules}},
 	// The standalone installer keeps the binary in ~/.codex/packages and rewrites it on update, so
 	// only the secrets are watched. config.toml too: it sets the base URL Codex sends its token to.
 	{Name: "OpenAI Codex CLI", RelPaths: []string{".codex"},
@@ -529,7 +542,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{
 			"/usr/bin/cursor": nil, "/usr/local/bin/cursor": nil,
 			"%HOME%/.local/bin/cursor": nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"cursor": vscodeRules}},
 	// Copilot CLI keeps its token in the keyring, in config.json only when you choose plaintext.
 	// The VS Code extension writes ide/ lock files here for /ide; whitelist code for that.
 	{Name: "GitHub Copilot CLI", RelPaths: []string{".copilot"},
@@ -560,7 +574,8 @@ var Catalog = []CandidateDir{
 		// [libraries] lib_dir inherits no whitelist: Code's own ELF binaries are its writers.
 		LibDirRelPaths: []string{".vscode"},
 		LibDirWriters: []string{"/opt/visual-studio-code/code", "/usr/share/code/code", "/usr/local/bin/code",
-			"%HOME%/.local/bin/code"}},
+			"%HOME%/.local/bin/code"},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"code": vscodeRules}},
 	{Name: "VS Code Insiders config", RelPaths: []string{".config/Code - Insiders"},
 		Whitelist: map[string][]string{
 			"/usr/bin/code-insiders": nil, "/usr/local/bin/code-insiders": nil,
@@ -568,7 +583,8 @@ var Catalog = []CandidateDir{
 		},
 		LibDirRelPaths: []string{".vscode-insiders"},
 		LibDirWriters: []string{"/opt/visual-studio-code-insiders/code-insiders", "/usr/share/code-insiders/code-insiders",
-			"/usr/local/bin/code-insiders", "%HOME%/.local/bin/code-insiders"}},
+			"/usr/local/bin/code-insiders", "%HOME%/.local/bin/code-insiders"},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"code-insiders": vscodeRules}},
 	{Name: "VS Code server (remote development)", RelPaths: []string{".vscode-server"},
 		Whitelist: map[string][]string{
 			"/usr/bin/code": nil, "/usr/local/bin/code": nil,
@@ -578,7 +594,8 @@ var Catalog = []CandidateDir{
 	{Name: "VSCodium config", RelPaths: []string{".config/VSCodium"},
 		Whitelist:      map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil},
 		LibDirRelPaths: []string{".vscode-oss"},
-		LibDirWriters:  []string{"/opt/vscodium/codium", "/usr/share/vscodium/codium", "/usr/local/bin/codium"}},
+		LibDirWriters:  []string{"/opt/vscodium/codium", "/usr/share/vscodium/codium", "/usr/local/bin/codium"},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"codium": vscodeRules}},
 	{Name: "JetBrains IDEs", RelPaths: []string{".config/JetBrains"},
 		// IDEs since 2023.2 run as their native launcher (bin/idea, ...), which loads the bundled
 		// JBR's libjvm into its own process; globs cover /opt installs. Never the JBR's bin/java: it
@@ -615,8 +632,10 @@ var Catalog = []CandidateDir{
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			"sublime_text": {{Words: []string{"--command"}, EitherDash: true}},
 		}},
+	// Insomnia loads plugins, and Discord its modules, from their user data dir (XDG_CONFIG_HOME).
 	{Name: "Insomnia API client", RelPaths: []string{".config/Insomnia"},
-		Whitelist: map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil}},
+		Whitelist:   map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"insomnia": homeRelocation}},
 	{Name: "Postman API client", RelPaths: []string{".config/Postman"},
 		Whitelist: map[string][]string{"/usr/bin/postman": nil, "/opt/postman/postman": nil}},
 	// No DBeaver entry: `-translate-sql-script <dialect>,<file>` prints the file, its picocli reads
@@ -818,6 +837,7 @@ var Catalog = []CandidateDir{
 		// installer.db): a writer only, never a reader of the secrets.
 		LibDirWriters: []string{"%HOME%/.config/discord/*/Discord",
 			"/usr/share/discord/updater_bootstrap", "/opt/discord/updater_bootstrap"},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"Discord": homeRelocation},
 		// The updater's inputs (settings.json names the update endpoint, installer.db what is
 		// installed): steering them makes the real updater install chosen code with genuine
 		// provenance. Readable, but only Discord's binaries may write them.
@@ -832,7 +852,8 @@ var Catalog = []CandidateDir{
 			"%HOME%/.config/discord/*.node",
 		}},
 	{Name: "Discord Canary", RelPaths: []string{".config/discord-canary"},
-		Whitelist: map[string][]string{"/usr/bin/discord-canary": nil}},
+		Whitelist:   map[string][]string{"/usr/bin/discord-canary": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"discord-canary": homeRelocation}},
 	{Name: "Telegram", RelPaths: []string{".local/share/TelegramDesktop"},
 		Whitelist: map[string][]string{"/usr/bin/telegram-desktop": nil, "/usr/bin/Telegram": nil}},
 	{Name: "Signal", RelPaths: []string{".config/Signal"},
@@ -1029,10 +1050,12 @@ var jetbrainsStarters = []daemonconfig.LaunchRule{
 	deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect"),
 }
 
+// jetbrainsLaunchRules: the starters, and homeRelocation: the launcher finds the user's vmoptions
+// (-javaagent) in XDG_CONFIG_HOME, the IDE its plugins in XDG_DATA_HOME.
 func jetbrainsLaunchRules() map[string][]daemonconfig.LaunchRule {
 	m := make(map[string][]daemonconfig.LaunchRule, len(jetbrainsLauncherNames))
 	for _, n := range jetbrainsLauncherNames {
-		m[n] = jetbrainsStarters
+		m[n] = slices.Concat(jetbrainsStarters, homeRelocation)
 	}
 	return m
 }

@@ -73,10 +73,17 @@ func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used
 
 // allowedEnv returns the built-in and allow_env NAME=/path strings whose path only root decides
 // (ebpf.RootPlacedName): a value a user can fill would let a caller pick the CA bundle again. Also
-// SSH_AUTH_SOCK naming no agent or a guarded section's agent socket (agentSocketEnv).
+// SSH_AUTH_SOCK naming no agent or a guarded section's agent socket (agentSocketEnv), and each login
+// user's own HOME and XDG dirs (homeEnv).
 func allowedEnv(cfg *daemonconfig.Config) []string {
 	// Firefox clears XUL_APP_FILE (sets it empty) for every non-tab child; empty, it loads no app.
 	out := append(agentSocketEnv(cfg), "XUL_APP_FILE=")
+	users, err := install.ListUsers()
+	if err != nil {
+		log.Warnf("daemon: [launch_rules] no login users (%v): apps that load code from HOME or an XDG "+
+			"dir launch marked", logging.SanitizeText(err.Error()))
+	}
+	out = append(out, homeEnv(users)...)
 	for _, a := range guard.BuiltinAllowedEnv() {
 		if _, p, _ := strings.Cut(a, "="); ebpf.RootPlacedName(p) == nil {
 			out = append(out, a)
@@ -90,6 +97,25 @@ func allowedEnv(cfg *daemonconfig.Config) []string {
 			continue
 		}
 		out = append(out, a)
+	}
+	return out
+}
+
+// homeEnv returns HOME, XDG_CONFIG_HOME and XDG_DATA_HOME at each user's passwd home and its
+// defaults below it: install.CatalogLaunchRules refuses any other value to an app that loads code
+// from there (VS Code, JetBrains, Discord), so a caller can't point it at a dir of its own.
+func homeEnv(users []install.User) []string {
+	var out []string
+	for _, u := range users {
+		for _, a := range []string{"HOME=" + u.Home, "XDG_CONFIG_HOME=" + filepath.Join(u.Home, ".config"),
+			"XDG_DATA_HOME=" + filepath.Join(u.Home, ".local", "share")} {
+			if len(a) > daemonconfig.MaxAllowEnvLen {
+				log.Warnf("daemon: %s: too long for a launch rule; apps that load code from it launch marked "+
+					"with it set", logging.SanitizeText(a))
+				continue
+			}
+			out = append(out, a)
+		}
 	}
 	return out
 }

@@ -279,6 +279,14 @@ file's name, in every section that whitelists a file of that name:
   project of the caller's choosing into reports that quote what they flag). A running IDE takes
   these from any program over its own socket, which no launch rule sees
   ([Limitations](limitations.md#secrets-served-over-ipc)).
+- Apps that load code from a home-relative directory, refused `HOME`, `XDG_CONFIG_HOME` or
+  `XDG_DATA_HOME` set to anything but a login user's own (`/home/u`, `/home/u/.config`,
+  `/home/u/.local/share`, from `/etc/passwd` when the daemon loads): VS Code, Insiders, VSCodium,
+  Cursor and the Antigravity apps (extensions in `~/.vscode`, user data in `~/.config/Code`), also
+  refused `VSCODE_EXTENSIONS`, `VSCODE_PORTABLE` and `VSCODE_APPDATA`; the JetBrains launchers (the
+  user's vmoptions, which can add a `-javaagent`, and the plugins); Discord (its modules) and
+  Insomnia (its plugins). An unset variable passes; a value longer than a launch rule key (63
+  bytes with the name) is refused, and the daemon logs it at start.
 - `sublime_text` (Sublime Text, also run as `subl`): `--command`, which runs any editor command;
   `open_file`, `select_all` and `copy` leave a file on the clipboard.
 - `steam`: `-cef-enable-debugging`, `-devtools-port` and `-opendevtools` (a DevTools port whose

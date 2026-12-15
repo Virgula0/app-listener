@@ -99,3 +99,18 @@ func TestRefuseUnfitLaunchRules(t *testing.T) {
 		t.Fatalf("17 argv rules must be refused, naming the binary: %v", err)
 	}
 }
+
+func TestHomeEnvAllowsEachUsersOwnDirs(t *testing.T) {
+	got := homeEnv([]install.User{{Name: "u", Home: "/home/u"}, {Name: "l", Home: "/home/" + strings.Repeat("l", 40)}})
+	for _, want := range []string{"HOME=/home/u", "XDG_CONFIG_HOME=/home/u/.config", "XDG_DATA_HOME=/home/u/.local/share",
+		"HOME=/home/" + strings.Repeat("l", 40)} {
+		if !slices.Contains(got, want) {
+			t.Errorf("%s not allowed: %v", want, got)
+		}
+	}
+	for _, a := range got {
+		if len(a) > daemonconfig.MaxAllowEnvLen {
+			t.Errorf("%s is longer than a launch rule key", a)
+		}
+	}
+}
