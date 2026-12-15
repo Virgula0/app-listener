@@ -253,6 +253,8 @@ file's name, in every section that whitelists a file of that name:
   project of the caller's choosing into reports that quote what they flag). A running IDE takes
   these from any program over its own socket, which no launch rule sees
   ([Limitations](limitations.md#secrets-served-over-ipc)).
+- `sublime_text` (Sublime Text, also run as `subl`): `--command`, which runs any editor command;
+  `open_file`, `select_all` and `copy` leave a file on the clipboard.
 - `wassabee` (Wasabi Wallet, a .NET app): the variables `DOTNET_STARTUP_HOOKS` (an assembly run
   before the app), `DOTNET_ADDITIONAL_DEPS`, `DOTNET_DiagnosticPorts` and `COMPlus_DiagnosticPorts`
   (the runtime connects to a diagnostics socket its caller listens on, which can apply a startup

@@ -596,7 +596,12 @@ var Catalog = []CandidateDir{
 	{Name: "Sublime Text", RelPaths: []string{".config/sublime-text"},
 		// /usr/bin/subl is a wrapper; the real binary is under /opt.
 		Whitelist: map[string][]string{"/usr/bin/subl": nil, "/usr/bin/sublime-text": nil, "/usr/bin/sublime_text": nil,
-			"/opt/sublime_text/sublime_text": nil}},
+			"/opt/sublime_text/sublime_text": nil},
+		// --command runs an editor command: open_file, select_all and copy put a file on the clipboard.
+		// A running instance takes it from a second launch, which no rule stops (docs/limitations.md).
+		LaunchRules: map[string][]daemonconfig.LaunchRule{
+			"sublime_text": {{Words: []string{"--command"}, EitherDash: true}},
+		}},
 	{Name: "Insomnia API client", RelPaths: []string{".config/Insomnia"},
 		Whitelist: map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil}},
 	{Name: "Postman API client", RelPaths: []string{".config/Postman"},
