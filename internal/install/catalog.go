@@ -428,8 +428,14 @@ var Catalog = []CandidateDir{
 		},
 		BunLaunchers: []string{"opencode"},
 		// A config of the caller's choosing (plugins, provider base URLs); a key it sends elsewhere.
+		// debug reads files (file read, rg search) and prints the config, db runs SQL (VACUUM INTO
+		// copies the database), export prints sessions. serve, web, acp and --port start a server
+		// whose /file/content serves any file, unauthenticated, on 4096 or, that taken, a random port.
+		// yargs matches commands and flags exactly, and the TUI and run open no port without --port.
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"opencode": {
 			{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"},
+			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
+			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors"),
 		}}},
 	// `opencode serve` (default port) drives the agent with the user's provider credentials and
 	// has no authentication. The TUI's own server takes a random port, which no section can name.

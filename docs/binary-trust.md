@@ -217,7 +217,12 @@ file's name, in every section that whitelists a file of that name:
 - `pi`: `-e` and `--extension` (it runs the extension in its own process), and
   `PI_CODING_AGENT_DIR` set (an agent directory whose `extensions/` its caller wrote).
 - `opencode`: `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` or `OPENCODE_CONFIG_CONTENT` set (a config,
-  plugins and provider URLs of its caller's choosing).
+  plugins and provider URLs of its caller's choosing); the commands `debug` (`debug file read` and
+  `debug rg search` print files, `debug config` the config), `db` (runs SQL: `VACUUM INTO` copies the
+  database), `export` (prints sessions), `serve`, `web` and `acp`, and the flags `--port`,
+  `--hostname`, `--mdns` and `--cors`: each server serves any file at `/file/content`, without
+  authentication, on port 4096 or, when another instance holds it, on a random port no section can
+  guard. opencode matches commands and flags exactly, so each word is refused as written.
 - `codex`: `OPENAI_BASE_URL` set (the server it sends its key to); `-c` and `--config` are only
   logged: they override any config key, base URLs included, and are too common to refuse.
 - `claude`: run under the name `rg`, `ugrep`, `ug` or `bfs` (the basename of `argv[0]`, through

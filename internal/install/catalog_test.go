@@ -1173,7 +1173,9 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 	}
 	for name, rules := range map[string][]daemonconfig.LaunchRule{
 		"pi":       {deny("-e"), deny("--extension"), {Env: "PI_CODING_AGENT_DIR"}},
-		"opencode": {{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"}},
+		"opencode": {{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"},
+			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
+			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors")},
 		"codex":    {{Env: "OPENAI_BASE_URL"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},

@@ -113,7 +113,9 @@ with the catalog, never in the guard. Add your own in
 - **Copilot CLI `/ide`.** The VS Code Copilot extension writes lock files to `~/.copilot/ide`.
   Whitelist the VS Code binary on `~/.copilot` for that integration.
 - **Other clients of a guarded port.** A port entry whitelists the service and its own client: a
-  web UI for Ollama or an IDE plugin talking to `opencode serve` needs its own `CONNECT` line. A
+  web UI for Ollama needs its own `CONNECT` line. `opencode serve`, `web` and `acp` run without
+  opencode's credentials ([launch rules](binary-trust.md#launch-rules)), so its port entry only
+  keeps other programs off port 4096. A
   port in the default ephemeral range can't be guarded (the daemon refuses it), and
   `install catalog refresh` leaves port sections as written.
 
