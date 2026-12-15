@@ -7,6 +7,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
+	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/systemd"
 	"github.com/Virgula0/app-listener/internal/wizard"
@@ -14,10 +15,10 @@ import (
 
 var facultativesCmd = &cobra.Command{
 	Use:   "facultatives",
-	Short: "Remove the optional setup you pick (ssh-agent, Bun redirect, Claude Code policy)",
+	Short: "Remove the optional setup you pick (ssh-agent, Bun redirect, Claude Code and browser policies)",
 	Long: `List the optional setup the installer added (the ssh-agent unit and its
-SSH_AUTH_SOCK block, the Bun launcher wrappers, Claude Code's managed settings)
-and remove only the ones you pick. Nothing else changes and the daemon may keep
+SSH_AUTH_SOCK block, the Bun launcher wrappers, Claude Code's managed settings,
+the browsers' file:// block) and remove only the ones you pick. Nothing else changes and the daemon may keep
 running.`,
 	Args: cobra.NoArgs,
 	RunE: func(*cobra.Command, []string) error { return run(Request{Facultatives: true}) },
@@ -27,9 +28,10 @@ func init() { UninstallCmd.AddCommand(facultativesCmd) }
 
 // installedFacultative is one facultative `install facultatives` (or the wizard) set up for user.
 type installedFacultative struct {
-	user   inst.User
-	bun    bool
-	claude bool
+	user    inst.User
+	bun     bool
+	claude  bool
+	browser *inst.BrowserPolicy
 	// unit: the ssh-agent unit matches the bundled sample, so it is ours to remove.
 	unit bool
 	// sshGuarded: daemon.conf covers ~/.ssh, whose AddKeysToAgent block is then left in place.
@@ -37,6 +39,9 @@ type installedFacultative struct {
 }
 
 func (f *installedFacultative) label() string {
+	if f.browser != nil {
+		return fmt.Sprintf("%s file:// block %s", f.browser.Browser, f.browser.Path("/"))
+	}
 	if f.claude {
 		return "Claude Code managed settings " + inst.ClaudePolicyPath(inst.ClaudeManagedDir)
 	}
@@ -63,22 +68,7 @@ func removeFacultatives() error {
 	if err != nil {
 		return err
 	}
-	covered := inst.CoveredPaths(cfg)
-	var items []installedFacultative
-	for i := range users {
-		u := users[i]
-		unit := u.UID != 0 && isInstallerSSHAgentUnit(inst.SSHAgentUnitPath(u.Home))
-		if unit || (u.UID != 0 && inst.HasSSHAgentEnv(u)) {
-			items = append(items, installedFacultative{user: u, unit: unit,
-				sshGuarded: inst.PathCovered(filepath.Join(u.Home, ".ssh"), covered)})
-		}
-		if inst.HasBunLauncherEnv(u) {
-			items = append(items, installedFacultative{user: u, bun: true})
-		}
-	}
-	if inst.ClaudePolicyInstalled(inst.ClaudeManagedDir) {
-		items = append(items, installedFacultative{claude: true})
-	}
+	items := installedFacultatives(cfg, users)
 	if len(items) == 0 {
 		log.Info("no installed facultative found")
 		return nil
@@ -102,6 +92,9 @@ func removeFacultatives() error {
 }
 
 func removeFacultative(f *installedFacultative) error {
+	if f.browser != nil {
+		return revertBrowserPolicy(f.browser)
+	}
 	if f.claude {
 		return revertClaudePolicy()
 	}
@@ -116,4 +109,30 @@ func removeFacultative(f *installedFacultative) error {
 			f.user.Name)
 	}
 	return removeSSHAgentEnv(f.user, f.sshGuarded)
+}
+
+// installedFacultatives lists what `install facultatives` (or the wizard) set up.
+func installedFacultatives(cfg *daemonconfig.Config, users []inst.User) []installedFacultative {
+	covered := inst.CoveredPaths(cfg)
+	var items []installedFacultative
+	for i := range users {
+		u := users[i]
+		unit := u.UID != 0 && isInstallerSSHAgentUnit(inst.SSHAgentUnitPath(u.Home))
+		if unit || (u.UID != 0 && inst.HasSSHAgentEnv(u)) {
+			items = append(items, installedFacultative{user: u, unit: unit,
+				sshGuarded: inst.PathCovered(filepath.Join(u.Home, ".ssh"), covered)})
+		}
+		if inst.HasBunLauncherEnv(u) {
+			items = append(items, installedFacultative{user: u, bun: true})
+		}
+	}
+	if inst.ClaudePolicyInstalled(inst.ClaudeManagedDir) {
+		items = append(items, installedFacultative{claude: true})
+	}
+	for i := range inst.BrowserPolicies {
+		if inst.BrowserPolicies[i].Installed("/") {
+			items = append(items, installedFacultative{browser: &inst.BrowserPolicies[i]})
+		}
+	}
+	return items
 }

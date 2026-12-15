@@ -21,37 +21,6 @@ const (
 // claudeManagedDir is inst.ClaudeManagedDir; tests point it elsewhere.
 var claudeManagedDir = inst.ClaudeManagedDir
 
-// claudeConfigured reports whether cfg guards Claude Code's directories for any of users.
-func claudeConfigured(cfg *daemonconfig.Config, users []inst.User) bool {
-	for i := range inst.Catalog {
-		if inst.Catalog[i].Name != claudeEntry {
-			continue
-		}
-		for j := range users {
-			if bunEntryConfigured(cfg, &inst.Catalog[i], users[j]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// claudePresent reports whether Claude Code is configured in cfg or found in a user's home.
-func claudePresent(cfg *daemonconfig.Config, users []inst.User) bool {
-	if claudeConfigured(cfg, users) {
-		return true
-	}
-	for i := range users {
-		cands := inst.Discover(users[i])
-		for j := range cands {
-			if cands[j].Entry.Name == claudeEntry {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // claudePolicyLabel names what the drop-in pins and where.
 func claudePolicyLabel(cfg *daemonconfig.Config) string {
 	return fmt.Sprintf("Claude Code managed settings for every user: %s pins ANTHROPIC_BASE_URL=%s, "+
@@ -84,7 +53,7 @@ func offerClaudePolicy(cfg *daemonconfig.Config) error {
 	if err != nil {
 		return err
 	}
-	if !claudeConfigured(cfg, users) || inst.ClaudePolicyInstalled(claudeManagedDir) {
+	if !entryConfigured(cfg, users, claudeEntry) || inst.ClaudePolicyInstalled(claudeManagedDir) {
 		return nil
 	}
 	set, err := wizard.Confirm(wizard.Question{

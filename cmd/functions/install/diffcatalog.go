@@ -127,6 +127,9 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if err := offerClaudePolicy(mergedCfg); err != nil {
 		return err
 	}
+	if err := offerBrowserPolicies(mergedCfg); err != nil {
+		return err
+	}
 	if err := cleanOrphanedFscrypt(mergedCfg); err != nil {
 		return err
 	}

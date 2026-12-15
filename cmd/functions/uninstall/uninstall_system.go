@@ -190,7 +190,15 @@ func revertFacultatives() error {
 	if err := revertBunLaunchers(); err != nil {
 		return err
 	}
-	return revertClaudePolicy()
+	if err := revertClaudePolicy(); err != nil {
+		return err
+	}
+	for i := range inst.BrowserPolicies {
+		if err := revertBrowserPolicy(&inst.BrowserPolicies[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // revertBunLaunchers strips the installer's Bun launcher wrappers from every user's shell startup
@@ -221,6 +229,21 @@ func revertClaudePolicy() error {
 		log.Infof("removed Claude Code managed settings %s", p)
 	case kept:
 		log.Warnf("%s was edited since the installer wrote it: left in place", p)
+	}
+	return nil
+}
+
+// revertBrowserPolicy takes the file:// block out of b's managed policy; a file edited since stays.
+func revertBrowserPolicy(b *inst.BrowserPolicy) error {
+	p := b.Path("/")
+	removed, kept, err := b.Remove("/")
+	switch {
+	case err != nil:
+		return fmt.Errorf("removing the file:// block from %s: %w", p, err)
+	case removed:
+		log.Infof("removed the %s file:// block from %s", b.Browser, p)
+	case kept:
+		log.Warnf("%s was edited since the installer wrote it, or no longer parses: left in place", p)
 	}
 	return nil
 }

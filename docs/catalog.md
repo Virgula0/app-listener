@@ -13,7 +13,8 @@ each, and offers the ones that exist on your host. It covers, among others:
   Codex CLI, pi, opencode, Codeium, Cursor, GitHub Copilot (and Copilot CLI), VS Code (and Insiders, server, VSCodium), JetBrains IDEs, Zed, Sublime Text
 - **API and database clients:** Insomnia, Postman, DBeaver
 - **Password managers:** pass, gopass, Bitwarden, 1Password, KeePassXC, GNOME keyring, KDE Wallet
-- **Browsers:** Firefox, Chrome, Chromium, Brave
+- **Browsers:** Firefox, Chrome, Chromium, Brave (see the [`file://` block](installation.md#browser-file-block)
+  facultative: without it a browser can be handed a `file://` URL of its own profile)
 - **Messaging and apps:** Discord, Telegram, Signal, Element, Steam
 - **VPNs:** NordVPN, Mullvad, ProtonVPN, OpenVPN, WireGuard
 - **Crypto wallets:** Monero, Electrum, Sparrow, Wasabi, Ledger Live,

@@ -148,10 +148,46 @@ the system bundle, else empty). It applies to every user. A base URL or CA you s
 proxy, LiteLLM) is overridden. It is not offered when `/etc/claude-code/managed-settings.json` or
 another drop-in already sets one of those variables: an organization's policy is never overridden.
 
+### Browser file:// block
+
+A whitelisted browser handed a `file://` URL of a file in its guarded profile shows it, or, for a
+binary file (`cookies.sqlite`, `key4.db`, Chromium's `Cookies` or `Login Data`), downloads it in full
+to `~/Downloads`, which no guard covers. The URL can come on the browser's command line or, with no
+new process at all, over a running browser's remote channel: Chromium's `SingletonSocket` in `/tmp`,
+Firefox's D-Bus remote. The guard can't tell that read from the browser's own use of its profile, so
+no [launch rule](binary-trust.md#launch-rules) closes it.
+
+When `daemon.conf` guards a browser, the wizard offers, once the daemon is deployed, to write that
+browser's managed policy, root-owned, for every user, blocking every `file://` URL:
+
+| Browser | Policy file | Setting |
+|---|---|---|
+| Firefox | `/etc/firefox/policies/policies.json` | `WebsiteFilter.Block` gets `file:///*` |
+| Google Chrome | `/etc/opt/chrome/policies/managed/app-listener.json` | `URLBlocklist: ["file://*"]` |
+| Chromium | `/etc/chromium/policies/managed/app-listener.json` | Same |
+| Brave | `/etc/brave/policies/managed/app-listener.json` | Same |
+
+It blocks the whole scheme, never a path: a symlink in `/tmp`, `/proc/self/root` or `%`-encoding
+reach the same file under another URL. The cost: those browsers open no local file at all (Ctrl+O,
+drag and drop, a saved page or PDF, `xdg-open` of an `.html` file). A running browser applies it once
+restarted.
+
+It also covers `view-source:file:` (Chrome opens no `view-source:` URL handed to it at all). One gap
+remains in Firefox: `jar:file:///<archive>!/<entry>` still shows an entry of a zip archive in the
+guarded tree, and no policy blocks that scheme. A Firefox profile's only archives are its add-ons'
+`.xpi` files; its cookies, `key4.db` and `logins.json` are no archives, so `jar:` can't open them.
+
+Firefox reads one `policies.json`: the block is merged into an existing `/etc` one, or a new one
+starts from the install folder's `distribution/policies.json`, which the `/etc` file shadows. The
+policy is not offered when a policy already lets `file://` through: a Firefox `WebsiteFilter`
+exception for `file:` or `<all_urls>`, a Chromium `URLAllowlist` entry for `file:` or `*`, or another
+file of the managed folder that sets its own `URLBlocklist` (Chromium takes, per policy, the last
+file by name). An organization's policy is never overridden.
+
 ### Facultatives
 
-The SSH agent, the Bun redirect and the Claude Code managed settings above are the wizard's
-facultatives: optional setup. `install facultatives` installs them without the wizard:
+The SSH agent, the Bun redirect, the Claude Code managed settings and the browser `file://` block
+above are the wizard's facultatives: optional setup. `install facultatives` installs them without the wizard:
 
 ```bash
 sudo app-listener install facultatives
@@ -159,8 +195,9 @@ sudo app-listener uninstall facultatives
 ```
 
 It lists, in one multi-select, the SSH agent setup for every non-root user, the Bun redirect for
-every user with a Bun app configured or present in the home, and the Claude Code managed settings
-when Claude Code is configured or present, whether or not `daemon.conf` guards `~/.ssh` or the app. Already installed ones are marked. Only the picked ones are installed; nothing
+every user with a Bun app configured or present in the home, the Claude Code managed settings
+when Claude Code is configured or present, and the `file://` block for each browser configured or
+present, whether or not `daemon.conf` guards `~/.ssh` or the app. Already installed ones are marked. Only the picked ones are installed; nothing
 else changes, and it works on a completed installation, with the daemon running or not:
 
 - **SSH agent**: the per-user unit and the `SSH_AUTH_SOCK` block, as in the wizard. When
@@ -171,10 +208,13 @@ else changes, and it works on a completed installation, with the daemon running 
   it loads its trust set, so for a Bun app it guards, a running daemon is reloaded (`systemctl
   reload`, not a restart).
 - **Claude Code managed settings**: the drop-in, as in the wizard.
+- **Browser file:// block**: one per browser, as in the wizard.
 
 `uninstall facultatives` is the inverse: it lists the installed facultatives (an ssh-agent unit
-matching the bundled one or an `SSH_AUTH_SOCK` block, the Bun wrappers, the Claude Code drop-in) and
-removes the picked ones. A drop-in edited since the installer wrote it stays, here and in `uninstall`.
+matching the bundled one or an `SSH_AUTH_SOCK` block, the Bun wrappers, the Claude Code drop-in, the
+browser `file://` blocks) and removes the picked ones. A drop-in edited since the installer wrote it
+stays, here and in `uninstall`. Firefox's block leaves `policies.json`, which is deleted once nothing
+but what it started from is left; one that no longer parses stays.
 A guarded `~/.ssh/config` keeps its `AddKeysToAgent` block, the Bun dir stays (as with `uninstall`),
 and an ssh-agent already running keeps running until logout. It also works with the daemon running.
 
@@ -196,7 +236,7 @@ it aborts. Every command it may run is listed in `internal/fscrypt/prereq.go`.
 | `install catalog refresh -y, --yes` | Writes without the confirmation prompt (scripts). |
 | `install binary` | Moves the freshly built binary to the install path and recreates the PATH symlink. No wizard, config or fscrypt. If the daemon service is installed, diffs its unit against the one the new build ships (replaced only if you accept, as with [`update`](#update)) and asks whether to restart it now; a skipped restart applies the accepted unit on the next one. |
 | `install backups restore` | Undoes the fscrypt migration: lists the `.app_listener.backup` directories, and after a confirmation naming each one deletes the encrypted copies and moves the backups back. Refused while the daemon runs. |
-| `install facultatives` | Installs the optional setup you pick (SSH agent, Bun redirect, Claude Code managed settings), for every user and whether or not `daemon.conf` guards it. No wizard; the daemon keeps running. See [Facultatives](#facultatives). |
+| `install facultatives` | Installs the optional setup you pick (SSH agent, Bun redirect, Claude Code managed settings, browser `file://` block), for every user and whether or not `daemon.conf` guards it. No wizard; the daemon keeps running. See [Facultatives](#facultatives). |
 | `install backups delete` | Deletes the `.app_listener.backup` directories (listed, then a confirmation naming each one). Works with the daemon running: the backups sit outside every guarded tree. |
 
 `install catalog refresh` refreshes the whitelists of existing sections; `install catalog diff` adds new

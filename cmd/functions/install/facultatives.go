@@ -22,6 +22,7 @@ const (
 	facultativeSSHAgent facultativeKind = iota
 	facultativeBunTmpdir
 	facultativeClaudePolicy
+	facultativeBrowserPolicy
 )
 
 // facultative is one optional setup the wizard asks about, per user but for the system-wide Claude
@@ -37,6 +38,7 @@ type facultative struct {
 	// socketGuarded: daemon.conf guards the user's ssh-agent socket directory.
 	socketGuarded bool
 	claudeLabel   string
+	browser       *inst.BrowserPolicy
 	installed     bool
 }
 
@@ -56,6 +58,8 @@ func (f *facultative) label() string {
 			f.user.Name, strings.Join(f.launchers, ", "), inst.BunTmpDir(f.user.Home))
 	case facultativeClaudePolicy:
 		s = f.claudeLabel
+	case facultativeBrowserPolicy:
+		s = browserPolicyLabel(f.browser)
 	}
 	if f.installed {
 		s += "  [installed]"
@@ -65,11 +69,11 @@ func (f *facultative) label() string {
 
 var facultativesCmd = &cobra.Command{
 	Use:   "facultatives",
-	Short: "Install the optional setup you pick (ssh-agent, Bun redirect, Claude Code policy)",
+	Short: "Install the optional setup you pick (ssh-agent, Bun redirect, Claude Code and browser policies)",
 	Long: `List the optional setup the wizard offers (the ssh-agent unit and the Bun
-$TMPDIR redirect for every user, Claude Code's managed settings for the whole
-system), whether or not daemon.conf guards what it serves, and install only
-the ones you pick. Nothing else changes and the daemon keeps running: a new Bun
+$TMPDIR redirect for every user, Claude Code's managed settings and the
+browsers' file:// block for the whole system), whether or not daemon.conf
+guards what it serves, and install only the ones you pick. Nothing else changes and the daemon keeps running: a new Bun
 redirect is applied with a reload.`,
 	Args: cobra.NoArgs,
 	RunE: func(*cobra.Command, []string) error { return asRoot(runFacultatives) },
@@ -115,8 +119,9 @@ func runFacultatives() error {
 }
 
 // listFacultatives returns the ssh-agent setup for every non-root user, the Bun redirect for every
-// user with a Bun catalog app configured or present, and the Claude Code policy when Claude Code is
-// configured or present and no other managed policy pins what it pins.
+// user with a Bun catalog app configured or present, the Claude Code policy when Claude Code is
+// configured or present and no other managed policy pins what it pins, and each browser's file://
+// policy when the browser is configured or present and no other policy lets file:// through.
 func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultative, error) {
 	sample, err := inst.SampleContent("ssh-agent.service")
 	if err != nil {
@@ -139,7 +144,7 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 				installed: dirErr == nil && inst.HasBunLauncherEnv(u)})
 		}
 	}
-	if claudePresent(cfg, users) {
+	if entryPresent(cfg, users, claudeEntry) {
 		conflicts, cerr := inst.ClaudePolicyConflicts(claudeManagedDir)
 		switch {
 		case cerr != nil:
@@ -150,6 +155,15 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 		default:
 			out = append(out, facultative{kind: facultativeClaudePolicy, claudeLabel: claudePolicyLabel(cfg),
 				installed: inst.ClaudePolicyInstalled(claudeManagedDir)})
+		}
+	}
+	for i := range inst.BrowserPolicies {
+		b := &inst.BrowserPolicies[i]
+		if !entryPresent(cfg, users, b.Entry) {
+			continue
+		}
+		if installed := b.Installed(browserPolicyRoot); installed || browserPolicyOffer(b) {
+			out = append(out, facultative{kind: facultativeBrowserPolicy, browser: b, installed: installed})
 		}
 	}
 	return out, nil
@@ -183,6 +197,10 @@ func installFacultatives(cfg *daemonconfig.Config, picked []facultative) error {
 			reload = reload || len(bunLaunchersFor(cfg, f.user)) > 0
 		case facultativeClaudePolicy:
 			if err := installClaudePolicy(cfg); err != nil {
+				return err
+			}
+		case facultativeBrowserPolicy:
+			if err := installBrowserPolicy(f.browser); err != nil {
 				return err
 			}
 		}

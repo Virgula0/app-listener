@@ -89,7 +89,8 @@ var installActions = []installAction{
 			"asks before deleting.", false},
 	{InstallFacultatives, "plugs-connected", theme.ColorNamePrimary, "Install facultatives",
 		"install facultatives", "Pick the optional setup to install: the ssh-agent unit and the Bun $TMPDIR " +
-			"redirect for every user, Claude Code's managed settings for the system. Offered whether or not " +
+			"redirect for every user, Claude Code's managed settings and the browsers' file:// block for the " +
+			"system. Offered whether or not " +
 			"daemon.conf guards what it serves. The daemon keeps running.", false},
 }
 

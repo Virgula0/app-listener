@@ -71,6 +71,12 @@ remote-control and logging launches of a browser therefore run without its profi
 So does a browser started on a profile outside its guarded tree (`--profile`, `--user-data-dir`,
 another `HOME`): that profile's settings and extensions are its caller's
 ([Browser profiles](binary-trust.md#browser-profiles)).
+A browser handed a `file://` URL of its own profile also shows it, or downloads a binary file
+(`cookies.sqlite`, `Login Data`) in full to `~/Downloads`. The URL comes on its command line or over
+a running browser's remote channel (Chromium's `SingletonSocket` in `/tmp`, Firefox's D-Bus remote),
+and the read is the browser's own: only the [browser file:// block](installation.md#browser-file-block)
+facultative closes it, at the cost of opening no local file in that browser. Firefox still opens
+`jar:file:` URLs, which only reach an entry of a zip archive in the tree (a profile's add-ons).
 
 A browser or Electron app sends its cookies and tokens wherever its TLS stack trusts. The launch
 scan refuses the flags that redirect it (`--ignore-certificate-errors`, `--proxy-server`), but not a
@@ -244,6 +250,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | Firefox | `--headless`, `--screenshot`, `MOZ_HEADLESS=1` | Same | Run automation on a separate profile (`firefox --profile /tmp/p`) |
 | Browsers | `--remote-debugging-port`/`-pipe`, and for Firefox `--marionette`, `--start-debugger-server`, `--jsdebugger` | Whoever connects drives the browser and reads its cookies | Run Selenium, Playwright or Puppeteer on a separate profile |
 | Chrome, Chromium, Brave | `--allow-file-access-from-files`, `--disable-web-security` | A local page reads any file the browser can read and sends it out | Serve the page over `http://localhost`; test on a separate profile |
+| Firefox, Chrome, Chromium, Brave, with the [`file://` block](installation.md#browser-file-block) | Every `file://` URL: Ctrl+O, drag and drop, a saved page or PDF, `xdg-open` of a local `.html` | The browser would show or download a file of its profile to whoever names it | Serve the file over `http://localhost`, or open it in another program |
 | Firefox, Chrome, Chromium, Brave | Any profile outside the guarded tree: `--profile`, `--user-data-dir`, `-P` naming one elsewhere, another `HOME` or `XDG_CONFIG_HOME` | The profile's `user.js` or extensions would run in the whitelisted browser | Nothing to change: a test or automation profile runs, only without the real profile's secrets |
 | Browsers | `--log-net-log`, `--net-log-capture-mode`, `--ssl-key-log-file`, `SSLKEYLOGFILE`, Firefox's `MOZ_LOG` / `-MOZ_LOG` | The log holds cookies or the TLS keys | Debug on a separate profile |
 | Browsers, Electron apps | `--proxy-server`, `--proxy-pac-url`, `--ignore-certificate-errors*` | The app would send its cookies and tokens to the caller's server | Use the desktop's proxy settings |

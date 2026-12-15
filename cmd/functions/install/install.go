@@ -201,6 +201,9 @@ func runWizard() error {
 	if err := offerClaudePolicy(cfg); err != nil {
 		return err
 	}
+	if err := offerBrowserPolicies(cfg); err != nil {
+		return err
+	}
 
 	wizard.Stage("Cleaning up")
 	if err := cleanOrphanedFscrypt(cfg); err != nil {
