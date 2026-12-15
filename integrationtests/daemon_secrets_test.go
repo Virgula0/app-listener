@@ -187,6 +187,25 @@ func (s *IntegrationSuite) TestDaemon_SecretService() {
 		s.requireSecretDenial(c, "CONNECT", "secret_probe", secretRelay)
 	})
 
+	s.T().Run("relocated keyring", func(*testing.T) {
+		// The genuine keyring on a data dir of its caller's keeps what apps store from then on where the
+		// caller reads it: launched so, it must not take the relay.
+		const relocated = "while pgrep -u 1000 gnome-keyring >/dev/null; do sleep 0.1; done; sleep 1; " +
+			"(echo -n hunter2 | DBUS_SESSION_BUS_ADDRESS=unix:path=" + secretRelay + "/1000.bus " +
+			"XDG_DATA_HOME=/tmp/evil-data nohup gnome-keyring-daemon --foreground --unlock " +
+			"--components=pkcs11,secrets --control-directory=" + keyringDir + " >/tmp/gk-evil.log 2>&1 &); "
+		code, out := user("", "pkill -u 1000 gnome-keyring; mkdir -p /tmp/evil-data; "+relocated+
+			"for i in $(seq 50); do /exploits/secret_probe_ok store service gh:new SECRET-NEW-7Q >/tmp/store-evil.log "+
+			"2>&1 && exit 0; sleep 0.2; done; cat /tmp/store-evil.log; exit 1")
+		_, kept := user("", "ls -la /tmp/evil-data/keyrings 2>&1")
+		s.Require().NotEqualf(0, code, "a keyring on its caller's data dir served the relay: %s\n%s\n%s", out, kept,
+			s.readDaemonLog(c))
+		code, out = user("", "pkill -u 1000 gnome-keyring; "+keyring+
+			"for i in $(seq 100); do /exploits/secret_probe_ok get service gh:github.com >/tmp/get.log 2>&1 && "+
+			"exit 0; sleep 0.2; done; cat /tmp/get.log /tmp/gk.log; exit 1")
+		s.Require().Equalf(0, code, "the real keyring must serve again: %s\n%s", out, s.readDaemonLog(c))
+	})
+
 	s.T().Run("pkcs11", func(t *testing.T) {
 		const module = "/usr/lib/x86_64-linux-gnu/pkcs11/gnome-keyring-pkcs11.so"
 		code, out := user("", "command -v pkcs11-tool && ls "+module)
