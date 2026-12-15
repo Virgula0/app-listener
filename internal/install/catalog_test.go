@@ -1173,7 +1173,8 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		"codex":    {{Env: "OPENAI_BASE_URL"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
-		"idea": {deny("installPlugins")},
+		"idea":   {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
+		"studio": {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
 		// .NET host and runtime knobs that load the caller's code into the process.
 		"wassabee": {{Env: "DOTNET_STARTUP_HOOKS"}, {Env: "DOTNET_ADDITIONAL_DEPS"}, {Env: "DOTNET_DiagnosticPorts"},
 			{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"}},
