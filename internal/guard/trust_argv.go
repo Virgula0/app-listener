@@ -17,6 +17,7 @@ const (
 	argvProfile  uint32 = 4
 	argvWordFold uint32 = 5
 	argvArgv0    uint32 = 6
+	argvKeyword  uint32 = 7
 	argvDeny     uint64 = 1
 	argvWarn     uint64 = 2
 	argvRules           = daemonconfig.MaxLaunchRules
@@ -74,20 +75,23 @@ func encodeLaunchSet(rules []daemonconfig.LaunchRule, allowed []string) (map[arg
 	}
 	var set GuardTrustArgvSet
 	i := 0
-	for _, r := range rules {
+	for k := range rules {
+		r := &rules[k]
 		var err error
 		switch {
 		case r.RootOnly || r.Short != nil:
-			err = encodeSetFlags(&set, &r)
+			err = encodeSetFlags(&set, r)
 		case r.Profile != "":
 			words[argvEntry{argvProfile, r.Profile}] = 1
 			set.Flags |= argvAnchored
 		case r.Argv0 != "":
 			err = encodeArgv0Rule(words, &set, r.Argv0)
+		case r.Keyword != "":
+			err = encodeKeywordRule(words, r)
 		case r.Env != "":
-			encodeEnvRule(words, &r)
+			encodeEnvRule(words, r)
 		default:
-			err = encodeArgvRule(words, &set, &r, i)
+			err = encodeArgvRule(words, &set, r, i)
 			i++
 		}
 		if err != nil {
@@ -181,6 +185,22 @@ func encodeArgv0Rule(words map[argvEntry]uint64, set *GuardTrustArgvSet, name st
 	return nil
 }
 
+// encodeKeywordRule maps a config keyword, lowercased as the kernel folds it, to argvDeny, or
+// argvWarn while every rule naming it warns. One holding a byte that ends or skips a keyword in
+// keyword_step (whitespace, '=', '"', NUL, \x01, \x02) could never match.
+func encodeKeywordRule(words map[argvEntry]uint64, r *daemonconfig.LaunchRule) error {
+	if len(r.Keyword) >= daemonconfig.MaxLaunchWordLen || strings.ContainsAny(r.Keyword, " =\"\t\n\v\f\r\x00\x01\x02") {
+		return fmt.Errorf("keyword rule %q: 1 to %d bytes, no separator", r.Keyword, daemonconfig.MaxLaunchWordLen-1)
+	}
+	switch e := (argvEntry{argvKeyword, asciiLower(r.Keyword)}); {
+	case !r.Warn:
+		words[e] = argvDeny
+	case words[e] == 0:
+		words[e] = argvWarn
+	}
+	return nil
+}
+
 // encodeSetFlags records a RootOnly or Short rule in set.
 func encodeSetFlags(set *GuardTrustArgvSet, r *daemonconfig.LaunchRule) error {
 	if r.RootOnly {
@@ -201,6 +221,13 @@ func encodeSetFlags(set *GuardTrustArgvSet, r *daemonconfig.LaunchRule) error {
 	if err != nil {
 		return err
 	}
+	line, err := shortMask(r.Short.Line)
+	if err != nil {
+		return err
+	}
+	if line&^args != 0 {
+		return fmt.Errorf("short-option rules %q: a Line letter takes a value, so it's in Args too", r.Short.Line)
+	}
 	// short_with is one per set: merged with another Short rule it would narrow that rule too.
 	if set.ShortDeny != 0 && set.ShortWith != with {
 		return fmt.Errorf("short-option rules %q: a With letter set can't share a binary with another", r.Short.Deny)
@@ -208,6 +235,7 @@ func encodeSetFlags(set *GuardTrustArgvSet, r *daemonconfig.LaunchRule) error {
 	set.ShortDeny |= deny
 	set.ShortArg |= args
 	set.ShortWith = with
+	set.ShortLine |= line
 	return nil
 }
 
@@ -236,17 +264,17 @@ func canonLaunchRules(rules []daemonconfig.LaunchRule, allowEnv []string) (canon
 	enc := func(r daemonconfig.LaunchRule) string {
 		short := ""
 		if r.Short != nil {
-			short = r.Short.Deny + "/" + r.Short.Args + "/" + r.Short.With
+			short = r.Short.Deny + "/" + r.Short.Args + "/" + r.Short.With + "/" + r.Short.Line
 		}
-		return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.RootOnly, short,
-			r.Profile, r.Argv0, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
+		return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.RootOnly, short,
+			r.Profile, r.Argv0, r.Keyword, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
 	}
 	canon = slices.Clone(rules)
 	slices.SortFunc(canon, func(a, b daemonconfig.LaunchRule) int { return strings.Compare(enc(a), enc(b)) })
 	canon = slices.CompactFunc(canon, func(a, b daemonconfig.LaunchRule) bool { return enc(a) == enc(b) })
 	keys := make([]string, 0, len(canon)+len(allowEnv))
-	for _, r := range canon {
-		keys = append(keys, enc(r))
+	for k := range canon {
+		keys = append(keys, enc(canon[k]))
 	}
 	for _, a := range allowEnv {
 		name, _, _ := strings.Cut(a, "=")

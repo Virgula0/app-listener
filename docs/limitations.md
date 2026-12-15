@@ -17,7 +17,9 @@ tripwire: a CLI has more ways to print a secret than any list names.
 
 Programs that read a configuration file can disclose too: `ssh` and `sshd` print each line of a
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
-by root, the routes to a config of the caller's choosing. `ssh-keygen -R` and `-H` copy the
+by root, the routes to a config of the caller's choosing. With `UpdateHostKeys`, `ssh` rewrites the
+known_hosts file it was told to use by copying every line to a temp file beside the name: the
+catalog refuses `ssh -o UserKnownHostsFile` in every spelling. `ssh-keygen -R` and `-H` copy the
 known_hosts file they rewrite to a temp file beside the name they were given, so a link in `/tmp`
 to a key puts a copy of the key in `/tmp`: the catalog refuses them with `-f`. `ssh-keygen -c` and
 `-p` save the key they loaded back to its name after a prompt, so a link swapped during the prompt
@@ -282,6 +284,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | Program | What stops working | Why it is refused | Do instead |
 |---|---|---|---|
 | `ssh` | `-F <any file>`, in any option cluster (`-4F/tmp/c`), also in a remote command (`ssh host ls -F`) and through `GIT_SSH_COMMAND="ssh -F ..."` | `ssh` prints each line of a config it can't parse, a private key included | Put the settings in `~/.ssh/config`, or pass them as `-o Option=value` |
+| `ssh` | `-o UserKnownHostsFile=<any file>`, in any spelling (`-oUserKnownHostsFile`, `-o 'userknownhostsfile /dev/null'`), also `/dev/null`, which `vagrant ssh` passes | With `UpdateHostKeys`, `ssh` copies every line of that file, a key included when it is a link to one, to a temp file beside the name | Set `UserKnownHostsFile` in a `Host` block of `~/.ssh/config` (through `edit-protected`) |
 | `sshd` | Any run by a user other than root (`sshd -t -f <file>`) | `sshd -t -f` prints the file it names line by line | Run it as root |
 | `ssh-keygen` | `-R` or `-H` with `-f <any file>`, in any option cluster (`-Hf`), also the `ssh-keygen -f ~/.ssh/known_hosts -R host` that `ssh` suggests | They copy every line of the file named, a key included, to a temp file beside that name | `ssh-keygen -R host` (no `-f`) |
 | `ssh-keygen` | `-c` and `-p` (change a key's comment or passphrase) | They save the key back to the name given after a prompt: a link swapped meanwhile gets the plaintext key | Stop the daemon, change it, start it again |

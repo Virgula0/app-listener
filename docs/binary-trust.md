@@ -229,7 +229,11 @@ file's name, in every section that whitelists a file of that name:
   caller's choosing.
 - `ssh`: `-F`, in any cluster of short options (`-4F/tmp/c`): `ssh` prints every line of a
   config file it can't parse, so `ssh -F ~/.ssh/id_ed25519 -G x` would print the key. Also matched
-  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself.
+  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself. Also
+  `-o UserKnownHostsFile`, in any spelling `ssh` reads (`-4oUserKnownHostsFile=x`, any case, a space
+  or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
+  `ssh` copies every line of that file, a key included when it is a link to one, to a temp file
+  beside the name, then renames the copy over the link. Logged as `word=userknownhostsfile`.
 - `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
   Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
   file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`

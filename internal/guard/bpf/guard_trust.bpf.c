@@ -376,6 +376,7 @@ struct {
 #define ARGV_PROFILE 4 // a profile anchor: a file name the browser creates or opens in its profile
 #define ARGV_WORD_FOLD 5
 #define ARGV_ARGV0 6 // a multicall binary runs another program under this argv[0] basename
+#define ARGV_KEYWORD 7 // a config keyword in a short_line letter's value (ssh -oKeyword=value)
 #define ARGV0_NAME 16 // longest ARGV_ARGV0 name with its NUL: MaxArgv0Len in userspace
 #define ARGV_DENY 1
 #define ARGV_WARN 2
@@ -398,7 +399,8 @@ struct {
 // log. short_deny/short_arg: getopt letters (A-Z, a-z, 0-9 = bits 0-61) refused anywhere in an
 // option cluster, and those taking the rest of it as their value (`ssh -4F/x`). short_with: if set,
 // a short_deny letter matches only once a short_with letter is in the argv too, in either order
-// (`ssh-keygen -R h -f /tmp/link`: the name -f gives is where its copy lands). ARGV_ROOT_ONLY: any
+// (`ssh-keygen -R h -f /tmp/link`: the name -f gives is where its copy lands). short_line: short_arg
+// letters whose value is a config line, its keyword judged by ARGV_KEYWORD. ARGV_ROOT_ONLY: any
 // launch by a non-root uid matches (sshd reads a config of the caller's choosing and prints its
 // lines). Written before any guard_bin_rules row names the set, never changed after.
 #define ARGV_ROOT_ONLY 1
@@ -412,6 +414,7 @@ struct argv_set {
 	__u64 short_deny;
 	__u64 short_arg;
 	__u64 short_with;
+	__u64 short_line;
 	__u64 flags;
 };
 
@@ -451,11 +454,17 @@ struct launch_scan {
 	__u32 argv_hit; // a deny rule matched
 	__u32 fold;     // the set is ARGV_FOLDED
 	__u32 argv0;    // the set is ARGV_HAS_ARGV0
+	__u32 kwoff;     // argv_short: buf's line value starts here
+	__u32 line_next; // argv_short: the next argv word is a line value
+	__u32 kw;        // >0: judging a line's keyword at buf[kw - 1], one byte per step
+	__u32 kwlen;     // keyword bytes in akey.name so far
+	__u32 kwquote;   // inside a quote opened before the keyword
 	__u64 lens;     // trust_argv_sets[set]
 	__u64 warn;
 	__u64 short_deny;
 	__u64 short_arg;
 	__u64 short_with;
+	__u64 short_line;
 	__u64 short_seen; // short_deny and short_with letters seen in any cluster so far
 	__u8 prog[ARGV_RULES]; // each rule's words seen so far
 	struct launch_key key;
@@ -1790,12 +1799,13 @@ static __always_inline int short_bit(char c)
 }
 
 // argv_short judges buf as a getopt cluster: a short_deny letter before any short_arg one (whose
-// value the rest is) matches, once a short_with letter was seen too when the set has any.
+// value the rest is) matches, once a short_with letter was seen too when the set has any. A
+// short_line letter's value, the rest or the next word, is left to keyword_step (kwoff, line_next).
 // Unanchored like the word rules: `ssh host ls -F` matches too. getopt reads a cluster to its end,
 // so one longer than the scan's bound matches (fail closed).
 static __noinline void argv_short(struct launch_scan *s)
 {
-	if (!s->short_deny || s->buf[0] != '-' || s->buf[1] == '-')
+	if (!(s->short_deny | s->short_line) || s->buf[0] != '-' || s->buf[1] == '-')
 		return;
 	for (int j = 1; j < 32; j++) {
 		int b = short_bit(s->buf[j]);
@@ -1807,11 +1817,91 @@ static __noinline void argv_short(struct launch_scan *s)
 			argv_matched(s, 0);
 			return;
 		}
-		if (s->short_arg & bit)
+		if (s->short_arg & bit) {
+			if (s->short_line & bit) {
+				if (s->buf[j + 1])
+					s->kwoff = j + 1;
+				else
+					s->line_next = 1;
+			}
 			return;
+		}
 		if (j == 31)
 			argv_matched(s, 0);
 	}
+}
+
+#define KW_END 0   // NUL
+#define KW_SEP 1   // whitespace, '='
+#define KW_QUOTE 2 // '"'
+// kw_class[c]: KW_* for a byte that ends or skips a keyword, else the byte ASCII-lowercased. A
+// table, not comparisons: each compared class is one more path per callback pass (~90k insns).
+static const __u8 kw_class[256] = {
+	0, 1, 1, 3, 4, 5, 6, 7, 8, 1, 1, 1, 1, 1, 14, 15,
+	16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+	1, 33, 2, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+	48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 1, 62, 63,
+	64, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+	112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 91, 92, 93, 94, 95,
+	96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+	112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
+	128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+	144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+	160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+	176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+	192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+	208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223,
+	224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
+	240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+};
+
+// keyword_step judges a config line (`ssh -o 'UserKnownHostsFile x'`) one byte per launch_step, as
+// readconf's strdelim reads its keyword: whitespace, '=' and quotes before it skipped, ended by
+// whitespace, '=' or the quote closing one opened before it (`"UserKnownHostsFile"/tmp/x`); ASCII
+// case folded. A quote inside an unquoted keyword (`User"KnownHostsFile"`, which ssh joins), and a
+// line the buffer cut before its keyword ended, match (fail closed). One byte a step: a loop over
+// the line is over the verifier's budget. 1 stops the walk.
+static __noinline long keyword_step(struct launch_scan *s)
+{
+	__u32 at = s->kw - 1;
+	__u8 c = kw_class[(__u8)s->buf[at & (LAUNCH_BUF - 1)]];
+	__u32 n = s->kwlen;
+	int lookup = 0;
+	s->kw = at + 2;
+	if (c == KW_END && s->cont) {
+		// the line goes on past the buffer, and its keyword may: match
+	} else if (!n && c <= KW_QUOTE) {
+		if (c == KW_QUOTE)
+			s->kwquote = !s->kwquote;
+		else if (c == KW_END)
+			s->kw = 0;
+		return 0;
+	} else if (c > KW_QUOTE) {
+		if (n >= ARGV_KEY - 1) {
+			s->kw = 0; // longer than any keyword
+			return 0;
+		}
+		s->akey.name[n & (ARGV_KEY - 1)] = c;
+		s->kwlen = n + 1;
+		return 0;
+	} else {
+		// KW_END or KW_SEP, or the quote closing one opened before the keyword: look it up. A quote
+		// opened inside an unquoted keyword (`User"KnownHostsFile"`, which ssh joins) matches.
+		lookup = c != KW_QUOTE || s->kwquote;
+	}
+	s->kw = 0;
+	int warn = 0;
+	if (lookup) {
+		__u64 *m = bpf_map_lookup_elem(&trust_argv, &s->akey);
+		if (!m)
+			return 0;
+		warn = *m == ARGV_WARN;
+	}
+	argv_matched(s, warn);
+	if (!s->argv_hit)
+		return 0;
+	s->done = 1;
+	return 1;
 }
 
 // argv_env judges an env string. ENV_OK is looked up first so the key a match reports is the NAME
@@ -1836,6 +1926,8 @@ static long launch_step(__u64 i, void *ctx)
 		return 1;
 	if (s->tok)
 		return launch_token(s);
+	if (s->kw)
+		return keyword_step(s);
 	if (s->pos >= s->env_end) {
 		s->done = 1;
 		return 1;
@@ -1860,6 +1952,9 @@ static long launch_step(__u64 i, void *ctx)
 		return 0;
 	}
 	if (s->rules) {
+		__u32 next = s->line_next;
+		s->line_next = 0;
+		s->kwoff = 0;
 		if (argv) {
 			argv_word(s); // fills akey with the word: argv_short's match reports it
 			argv_short(s);
@@ -1869,6 +1964,14 @@ static long launch_step(__u64 i, void *ctx)
 		if (s->argv_hit) {
 			s->done = 1;
 			return 1;
+		}
+		if (argv && (next || s->kwoff)) {
+			s->kw = (next ? 0 : s->kwoff) + 1;
+			s->kwlen = 0;
+			s->kwquote = 0;
+			s->akey.set = s->set;
+			s->akey.kind = ARGV_KEYWORD;
+			__builtin_memset(s->akey.name, 0, ARGV_KEY);
 		}
 	}
 	if (!s->classes)
@@ -1986,6 +2089,9 @@ int trust_exec_launch(unsigned long long *ctx)
 	s->argv0 = 0;
 	s->argv_hit = 0;
 	s->short_seen = 0;
+	s->kw = 0;
+	s->kwoff = 0;
+	s->line_next = 0;
 	__builtin_memset(s->prog, 0, sizeof(s->prog));
 	if (set) {
 		__u32 id = *set;
@@ -2002,6 +2108,7 @@ int trust_exec_launch(unsigned long long *ctx)
 			s->short_deny = as->short_deny;
 			s->short_arg = as->short_arg;
 			s->short_with = as->short_with;
+			s->short_line = as->short_line;
 		}
 	}
 	struct mm_struct *mm = BPF_CORE_READ(p, mm);

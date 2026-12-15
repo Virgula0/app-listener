@@ -285,7 +285,10 @@ var Catalog = []CandidateDir{
 		},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
-			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw"}}},
+			// UserKnownHostsFile: with UpdateHostKeys, ssh copies every line of that file (a link to a
+			// key) to a temp file beside the name, then renames it over the link.
+			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
+				{Keyword: "UserKnownHostsFile"}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
 			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped

@@ -19,3 +19,10 @@ func EncodeLaunchRules(rules []daemonconfig.LaunchRule) (map[string]uint64, Guar
 }
 
 func ShortRefused(set GuardTrustArgvSet, argv ...string) bool { return shortHit(set, argv...) }
+
+// KeywordRefused reports whether argv's short_line values hold a keyword rules deny.
+func KeywordRefused(rules []daemonconfig.LaunchRule, argv ...string) bool {
+	canon, allowed, _ := canonLaunchRules(append(rules, caEnvRules...), BuiltinAllowedEnv())
+	entries, set, err := encodeLaunchSet(canon, allowed)
+	return err == nil && lineHit(entries, set, argv...)
+}

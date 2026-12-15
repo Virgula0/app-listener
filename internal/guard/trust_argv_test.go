@@ -257,3 +257,100 @@ func TestEncodeLaunchSetArgv0(t *testing.T) {
 		}
 	}
 }
+
+// launchBuf: guard_trust.bpf.c LAUNCH_BUF, a read's bytes with its NUL.
+const launchBuf = 256
+
+// kwClass mirrors guard_trust.bpf.c kw_class: 0 NUL, 1 a separator, 2 '"', else the byte lowercased.
+func kwClass(c byte) byte {
+	switch {
+	case c == 0:
+		return 0
+	case c <= 2 || c == ' ' || c == '=' || (c >= '\t' && c <= '\r'):
+		return 1
+	case c == '"':
+		return 2
+	case c >= 'A' && c <= 'Z':
+		return c + 'a' - 'A'
+	}
+	return c
+}
+
+// lineHit models argv_short's hand-off of a short_line letter's value (the rest of the cluster, or
+// the next word) to keyword_step, which judges that line's keyword.
+func lineHit(words map[argvEntry]uint64, set GuardTrustArgvSet, argv ...string) bool {
+	next := false
+	for _, w := range argv {
+		off, judge := 0, next
+		next = false
+		for j := 1; len(w) >= 2 && w[0] == '-' && w[1] != '-' && j < len(w) && j < 32; j++ {
+			m, err := shortMask(w[j : j+1])
+			if err != nil || set.ShortArg&m != 0 {
+				if err == nil && set.ShortLine&m != 0 && j+1 < len(w) && !judge {
+					off, judge = j+1, true
+				} else if err == nil && set.ShortLine&m != 0 && j+1 == len(w) {
+					next = true
+				}
+				break
+			}
+		}
+		if judge && keywordHit(words, w, off) {
+			return true
+		}
+	}
+	return false
+}
+
+func keywordHit(words map[argvEntry]uint64, w string, off int) bool {
+	buf, cont := w, false
+	if len(buf) >= launchBuf {
+		buf, cont = buf[:launchBuf-1], true
+	}
+	quote := false
+	var name []byte
+	for at := off; ; at++ {
+		var c byte
+		if at < len(buf) {
+			c = kwClass(buf[at])
+		}
+		switch {
+		case c == 0 && cont:
+			return true
+		case len(name) == 0 && c <= 2:
+			if c == 2 {
+				quote = !quote
+			} else if c == 0 {
+				return false
+			}
+		case c > 2:
+			if len(name) >= 63 {
+				return false
+			}
+			name = append(name, c)
+		case c == 2 && !quote:
+			return true
+		default:
+			return words[argvEntry{argvKeyword, string(name)}] == argvDeny
+		}
+	}
+}
+
+func TestKeywordRuleEncoding(t *testing.T) {
+	words := map[argvEntry]uint64{}
+	if err := encodeKeywordRule(words, &daemonconfig.LaunchRule{Keyword: "UserKnownHostsFile"}); err != nil {
+		t.Fatal(err)
+	}
+	if words[argvEntry{argvKeyword, "userknownhostsfile"}] != argvDeny {
+		t.Fatalf("entries %v: the keyword lowercased, as the kernel folds it", words)
+	}
+	for _, kw := range []string{"User Known", "a=b", `"x"`, "x\x01", strings.Repeat("k", 63)} {
+		if err := encodeKeywordRule(words, &daemonconfig.LaunchRule{Keyword: kw}); err == nil {
+			t.Errorf("keyword %q accepted: it can never match", kw)
+		}
+	}
+	var set GuardTrustArgvSet
+	r := daemonconfig.LaunchRule{Short: &daemonconfig.ShortOpts{Args: "F", Line: "o"}}
+	if err := encodeSetFlags(&set, &r); err == nil {
+		t.Fatal("a Line letter outside Args: getopt would take no value for it")
+	}
+}

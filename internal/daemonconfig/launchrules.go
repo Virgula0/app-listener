@@ -19,11 +19,13 @@ type LaunchRule struct {
 	// Catalog only (no config syntax). RootOnly: a launch by any uid but 0 matches. Profile: a file
 	// name the browser creates or opens in the profile it runs on; doing so outside every guarded
 	// secret tree marks it for life (guard_trust.bpf.c trust_profile_anchor). Argv0: argv[0]'s
-	// basename, under which a multicall binary runs another program (claude's embedded rg).
+	// basename, under which a multicall binary runs another program (claude's embedded rg). Keyword:
+	// a config keyword, any case, in the value of a ShortOpts.Line letter (ssh -o UserKnownHostsFile).
 	RootOnly bool
 	Short    *ShortOpts
 	Profile  string
 	Argv0    string
+	Keyword  string
 	// FoldCase: the parser ignores ASCII case in this rule's words (Firefox's flags), so every
 	// spelling matches. EitherDash: a flag word written -x also matches --x and the reverse.
 	// Per rule: one parser can mix them (Firefox's -MOZ_LOG is case-sensitive).
@@ -33,8 +35,9 @@ type LaunchRule struct {
 
 // ShortOpts (catalog only): getopt letters refused anywhere in an option cluster before one of
 // Args, the letters taking the rest of it as their value. With: a Deny letter is refused only in a
-// launch whose clusters also hold one of these, in either order.
-type ShortOpts struct{ Deny, Args, With string }
+// launch whose clusters also hold one of these, in either order. Line: Args letters whose value
+// is a config line, judged by the binary's Keyword rules.
+type ShortOpts struct{ Deny, Args, With, Line string }
 
 // MaxLaunchRuleWords, MaxLaunchWordLen, MaxLaunchRules, MaxAllowEnvLen and MaxArgv0Len bound rules
 // to the kernel's (guard_trust.bpf.c ARGV_WORDS, LAUNCH_KEY with its NUL, ARGV_RULES argv rules per
@@ -50,7 +53,7 @@ const (
 // Same reports whether r and o are the same rule.
 func (r *LaunchRule) Same(o *LaunchRule) bool {
 	return r.Path == o.Path && r.Env == o.Env && r.Warn == o.Warn && r.Profile == o.Profile &&
-		r.Argv0 == o.Argv0 && r.FoldCase == o.FoldCase && r.EitherDash == o.EitherDash &&
+		r.Argv0 == o.Argv0 && r.Keyword == o.Keyword && r.FoldCase == o.FoldCase && r.EitherDash == o.EitherDash &&
 		slices.Equal(r.Words, o.Words)
 }
 
@@ -78,8 +81,8 @@ func applyLaunchRule(cfg *Config, line string, lineNo int) error {
 		}
 	}
 	argvRules := 0
-	for _, o := range cfg.LaunchRules {
-		if o.Path == r.Path && o.Env == "" {
+	for i := range cfg.LaunchRules {
+		if o := &cfg.LaunchRules[i]; o.Path == r.Path && o.Env == "" {
 			argvRules++
 		}
 	}

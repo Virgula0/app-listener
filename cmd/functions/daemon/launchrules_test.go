@@ -33,7 +33,8 @@ func TestLaunchRulesByPath(t *testing.T) {
 	if len(gh) != ghRules+1 || gh[ghRules].Words[0] != "repo" {
 		t.Errorf("gh (via its link's name, plus the rule naming the link) = %+v", gh)
 	}
-	if ssh := got["/usr/bin/ssh"]; len(ssh) != 2 || ssh[0].Short == nil || ssh[1].Env != "SSH_ASKPASS" {
+	sshRules := len(install.CatalogLaunchRules("ssh"))
+	if ssh := got["/usr/bin/ssh"]; len(ssh) != sshRules+1 || ssh[0].Short == nil || ssh[sshRules].Env != "SSH_ASKPASS" {
 		t.Errorf("ssh = %+v", ssh)
 	}
 	if want := install.CatalogLaunchRules("aws"); len(want) == 0 || len(got[pending]) != len(want) {

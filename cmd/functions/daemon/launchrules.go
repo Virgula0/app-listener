@@ -30,10 +30,10 @@ func launchRulesByPath(cfg *daemonconfig.Config) map[string][]daemonconfig.Launc
 			}
 		}
 	}
-	for i, r := range cfg.LaunchRules {
+	for i := range cfg.LaunchRules {
 		if !used[i] {
 			log.Warnf("daemon: [launch_rules] %s is not a whitelisted binary: its rule does nothing",
-				logging.SanitizeText(r.Path))
+				logging.SanitizeText(cfg.LaunchRules[i].Path))
 		}
 	}
 	for p, rules := range out {
@@ -61,9 +61,9 @@ func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used
 	if b.Link != "" && filepath.Base(b.Link) != filepath.Base(b.Path) {
 		rules = append(rules, install.CatalogLaunchRules(filepath.Base(b.Link))...)
 	}
-	for i, r := range cfg.LaunchRules {
-		if r.Path == b.Path || (b.Link != "" && r.Path == b.Link) {
-			rules = append(rules, r)
+	for i := range cfg.LaunchRules {
+		if r := &cfg.LaunchRules[i]; r.Path == b.Path || (b.Link != "" && r.Path == b.Link) {
+			rules = append(rules, *r)
 			used[i] = true
 		}
 	}

@@ -64,6 +64,35 @@ func TestSSHKeygenRewritesToANameRefused(t *testing.T) {
 	}
 }
 
+// ssh reads -o's value as a config line (readconf strdelim): any case, '=' or whitespace before the
+// value, padding, and one quoted part of the keyword, its closing quote ending it.
+func TestSSHKnownHostsFileRefusedInEverySpelling(t *testing.T) {
+	rules := install.CatalogLaunchRules("ssh")
+	for _, argv := range [][]string{
+		{"-o", "UserKnownHostsFile=/tmp/k"}, {"-oUserKnownHostsFile=/tmp/k"}, {"-4oUserKnownHostsFile /tmp/k"},
+		{"-vvo", "userknownhostsfile /tmp/k"}, {"-o", "  \t=USERKNOWNHOSTSFILE\t= /tmp/k"},
+		{"-o", `"UserKnownHostsFile"/tmp/k`}, {"-o", `  "UserKnownHostsFile"=/tmp/k`},
+		{"-o", `""UserKnownHostsFile /tmp/k`}, {"-o", `User"KnownHostsFile" /tmp/k`},
+		{"-o", `="UserKnownHostsFile" /tmp/k`}, {"-o", "UserKnownHostsFile"}, {"host", "-o", "UserKnownHostsFile=x"},
+		{"-o", strings.Repeat(" ", 300) + "UserKnownHostsFile=/tmp/k"},
+		{"-o", strings.Repeat(" ", 240) + "UserKnownHostsFile=/tmp/k"},
+	} {
+		if !guard.KeywordRefused(rules, argv...) {
+			t.Errorf("ssh %q: not refused", argv)
+		}
+	}
+	for _, argv := range [][]string{
+		{"-o", "StrictHostKeyChecking=no"}, {"-oGlobalKnownHostsFile=/tmp/k"}, {"-o", "UserKnownHostsFile2=x"},
+		{"-L", "UserKnownHostsFile=x"}, {"host", "UserKnownHostsFile=x"}, {"-o", `"User KnownHostsFile" x`},
+		{"-o", "-oUserKnownHostsFile=x"}, {"-o", ""}, {"-o"}, {"-o", "   "},
+		{"-o", "ProxyCommand=ssh -W %h:%p -o UserKnownHostsFile=x j"},
+	} {
+		if guard.KeywordRefused(rules, argv...) {
+			t.Errorf("ssh %q: refused", argv)
+		}
+	}
+}
+
 // getopt takes a letter's first occurrence: ssh-keygen's `g` is a flag, its later `g:` dead.
 func TestShortArgsMatchShippedOptstrings(t *testing.T) {
 	for name, optstring := range map[string]string{

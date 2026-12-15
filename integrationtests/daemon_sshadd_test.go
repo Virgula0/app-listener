@@ -152,6 +152,7 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		s.Require().NotContainsf(out, kh[:24], "ssh %s copied the key outside the tree: %s\n%s", opt, out,
 			s.readDaemonLog(c))
 	}
+	s.Require().Contains(s.readDaemonLog(c), "word=userknownhostsfile")
 	code, out = asUser("ssh-keygen -R x 2>&1")
 	s.Require().Equalf(0, code, "ssh-keygen -R on ~/.ssh/known_hosts: %s\n%s", out, s.readDaemonLog(c))
 	s.Require().Containsf(out, "updated", "ssh-keygen -R on ~/.ssh/known_hosts: %s", out)
