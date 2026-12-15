@@ -90,7 +90,8 @@ func TestCatalogMergedResources(t *testing.T) {
 		"Azure CLI":     {".azure", ".config/azure"},
 		"GNOME keyring": {".local/share/keyrings", ".keyring"},
 		"Zed editor":    {".config/zed", ".local/share/zed"},
-		"Steam":         {".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
+		"Steam": {".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf",
+			".local/share/Steam/local.vdf"},
 	}
 	for name, paths := range want {
 		var e *CandidateDir
@@ -1270,7 +1271,7 @@ func TestCatalogSteamReadable(t *testing.T) {
 	if want := []string{"virtualgamepadinfo.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("Steam readable = %v, want %v", got, want)
 	}
-	for _, secret := range []string{"config.vdf", "loginusers.vdf", "registry.vdf", "localconfig.vdf"} {
+	for _, secret := range []string{"config.vdf", "loginusers.vdf", "registry.vdf", "localconfig.vdf", "local.vdf"} {
 		if _, ok := e.Readable[secret]; ok {
 			t.Errorf("%s is a credential file", secret)
 		}
