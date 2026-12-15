@@ -107,7 +107,9 @@ with the catalog, never in the guard. Add your own in
   the app before you install, or add the missing `watch: <path>` line later with
   `sudo app-listener edit-protected config` ([`watch:`](config-reference.md#watch)).
   If none of them exists yet, the section guards the whole directory, which breaks Codex's
-  standalone updates in `~/.codex/packages`.
+  standalone updates in `~/.codex/packages`. The files an agent takes its server or code from are
+  created when missing, so they are guarded from the start: Codex's `config.toml` and `.env` (empty),
+  pi's `models.json` and `settings.json`.
 - **pi extensions.** pi runs every extension in `~/.pi/agent/extensions`, the packages in
   `~/.pi/agent/npm` and `~/.pi/agent/git`, and the `.pi/extensions` of each project
   `~/.pi/agent/trust.json` trusts, in its own process, where they can read its tokens. The entry

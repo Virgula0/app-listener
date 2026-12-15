@@ -512,10 +512,13 @@ var Catalog = []CandidateDir{
 	// only the secrets are watched. config.toml too: it sets the base URL Codex sends its token to.
 	{Name: "OpenAI Codex CLI", RelPaths: []string{".codex"},
 		WatchRelPaths: []string{
-			".codex/auth.json", ".codex/.credentials.json", ".codex/config.toml",
+			".codex/auth.json", ".codex/.credentials.json", ".codex/config.toml", ".codex/.env",
 			".codex/history.jsonl", ".codex/sessions", ".codex/archived_sessions",
 		},
-		Whitelist: codexBinaries,
+		// Codex takes its base URL (OPENAI_BASE_URL past the env rule) from config.toml and the .env
+		// beside it: seeded, so a caller can't create either outside the watch.
+		SeedWatchPaths: map[string]string{".codex/config.toml": "\n", ".codex/.env": "\n"},
+		Whitelist:      codexBinaries,
 		// -c overrides any config key, base URLs included: too common to refuse, so logged.
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"codex": {
 			{Env: "OPENAI_BASE_URL"}, warn("-c"), warn("--config"),
@@ -523,13 +526,15 @@ var Catalog = []CandidateDir{
 	// pi's installer and npm install a node script (its own install lives in ~/.pi/agent/install), so
 	// only the release tarball's Bun binary matches; otherwise pi is denied like gcloud. pi runs, in its
 	// own process, every extension in extensions/, the packages in npm/ and git/, and a trusted
-	// project's .pi/extensions (trust.json): all guarded, the first and the last seeded.
+	// project's .pi/extensions (trust.json): all guarded, the first and the last seeded, as are
+	// models.json and settings.json (provider base URLs, packages to load).
 	{Name: "pi coding agent", RelPaths: []string{".pi/agent"},
 		WatchRelPaths: []string{
 			".pi/agent/auth.json", ".pi/agent/models.json", ".pi/agent/settings.json", ".pi/agent/sessions",
 			".pi/agent/mcp.json", ".pi/agent/extensions", ".pi/agent/npm", ".pi/agent/git", ".pi/agent/trust.json",
 		},
-		SeedWatchPaths: map[string]string{".pi/agent/extensions": "", ".pi/agent/trust.json": "{}\n"},
+		SeedWatchPaths: map[string]string{".pi/agent/extensions": "", ".pi/agent/trust.json": "{}\n",
+			".pi/agent/models.json": "{\"providers\": {}}\n", ".pi/agent/settings.json": "{}\n"},
 		Whitelist: map[string][]string{
 			"%HOME%/.local/bin/pi": nil, "/usr/local/bin/pi": nil, "/opt/pi/pi": nil,
 		},
