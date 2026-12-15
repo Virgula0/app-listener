@@ -184,6 +184,19 @@ over a channel the guard doesn't see answers whoever asks:
   - a port the service picks at random (the opencode TUI's own server) can't be named;
   - user-mode network stacks (`pasta`, `slirp4netns`) connect as themselves, so a rootless
     container reaching the host's service needs them whitelisted, which admits every container.
+- **A running app's command channel.** Some apps take command lines from a second launch over a
+  socket outside every guarded tree, with no check of who sent them, and act on them in the running,
+  whitelisted process, where no launch rule sees them:
+  - a JetBrains IDE listens on `~/.cache/JetBrains/<product>/.port`: `ideScript <file>` runs a
+    script in it;
+  - VS Code (and Insiders, VSCodium, Cursor, the Antigravity IDE) on
+    `$XDG_RUNTIME_DIR/vscode-*-main.sock`: `--extensionDevelopmentPath` loads an extension from any
+    folder into it;
+  - Chromium-based browsers on their `SingletonSocket` in `/tmp`: a `file://` URL, which the
+    [browser `file://` block](installation.md#browser-file-block) refuses.
+
+  Close the app while you are away from it; the launch rules cover only a launch with no running
+  instance.
 - **The display.** Under X11, any client can read the clipboard, other windows' contents and
   keystrokes. Wayland compositors isolate clients, but the clipboard is still shared. Neither is in
   scope.
@@ -277,7 +290,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `aws` | `configure export-credentials`, `configure get` | They print the keys | Read `~/.aws` with an editor through `edit-protected` |
 | `gpg` | `--export-secret-keys`, `--export-secret-subkeys`, `--export-secret-ssh-key`, `--enarmor`, `--store`, in every abbreviation | They print the secret keys, or wrap any file `gpg` reads | None today |
 | `claude` | Run as `rg`, `ugrep`, `ug` or `bfs` (`exec -a`, a link of that name, `ARGV0`): its Bash tool's `rg`, `grep` and `find` in a guarded tree; `ANTHROPIC_BASE_URL`, `--settings`, `--args-from-env`, `CLAUDE_CODE_ARGS_FROM_ENV` | `claude` is also ripgrep, ugrep and bfs, which print any file it reads, its token included; the rest send the token to a server of the caller's choosing | Search `~/.claude` through `edit-protected`; set the base URL in `~/.claude/settings.json` |
-| JetBrains IDEs, `pi`, `opencode`, `codex` | `installPlugins`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE; keep these in the app's own config |
+| JetBrains IDEs, `pi`, `opencode`, `codex` | `installPlugins`, `ideScript`, `mcpServer`, `inspect`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE; keep these in the app's own config |
 | Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
 
 ## Project status

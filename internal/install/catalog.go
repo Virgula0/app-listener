@@ -584,7 +584,7 @@ var Catalog = []CandidateDir{
 		LibDirRelPaths: []string{".local/share/JetBrains"},
 		LibDirWriters: append(jetbrainsLauncherPaths(),
 			"%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"),
-		// A launcher installs any plugin from any repository it is given; the plugin then runs in the IDE.
+		// Starters that run the caller's code or files: see jetbrainsStarters.
 		LaunchRules: jetbrainsLaunchRules()},
 	// Config (~/.config/zed) and data (~/.local/share/zed, holds the auth token): one resource, two
 	// watch roots.
@@ -997,10 +997,20 @@ func jetbrainsLauncherPaths() []string {
 	return append(out, "%HOME%/.goland/bin/goland")
 }
 
+// jetbrainsStarters: application starters that run the caller's code or files in a fresh IDE
+// (an internal one is only left out of --list-commands): installPlugins installs a plugin from any
+// repository, ideScript runs script files in the IDE, mcpServer serves a project's files headless,
+// inspect analyzes a caller's project, whose content roots can hold the config, into reports quoting
+// what it flags. A running IDE takes the same command lines from anyone over <system dir>/.port,
+// unauthenticated, which no launch rule sees.
+var jetbrainsStarters = []daemonconfig.LaunchRule{
+	deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect"),
+}
+
 func jetbrainsLaunchRules() map[string][]daemonconfig.LaunchRule {
 	m := make(map[string][]daemonconfig.LaunchRule, len(jetbrainsLauncherNames))
 	for _, n := range jetbrainsLauncherNames {
-		m[n] = []daemonconfig.LaunchRule{deny("installPlugins")}
+		m[n] = jetbrainsStarters
 	}
 	return m
 }

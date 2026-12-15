@@ -247,8 +247,12 @@ file's name, in every section that whitelists a file of that name:
   case (Firefox ignores a flag's case: `-HEADLESS` runs headless), and the variables `MOZ_HEADLESS`,
   `MOZ_MARIONETTE`, `MOZ_LOG` and `SSLKEYLOGFILE`: the same output, remote-control and log routes
   as Chromium's.
-- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins`, which
-  installs a plugin from any repository; the plugin then runs in the IDE.
+- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` (a
+  plugin from any repository, which then runs in the IDE), `ideScript` (runs script files in the
+  IDE), `mcpServer` (serves a project's files to MCP clients, headless) and `inspect` (analyzes a
+  project of the caller's choosing into reports that quote what they flag). A running IDE takes
+  these from any program over its own socket, which no launch rule sees
+  ([Limitations](limitations.md#secrets-served-over-ipc)).
 - `wassabee` (Wasabi Wallet, a .NET app): the variables `DOTNET_STARTUP_HOOKS` (an assembly run
   before the app), `DOTNET_ADDITIONAL_DEPS`, `DOTNET_DiagnosticPorts` and `COMPlus_DiagnosticPorts`
   (the runtime connects to a diagnostics socket its caller listens on, which can apply a startup
