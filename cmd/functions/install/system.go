@@ -248,6 +248,9 @@ func installSSHAgent(u inst.User) error {
 	if err := unix.Symlinkat(unitPath, wantsFD, "ssh-agent.service"); err != nil && !errors.Is(err, unix.EEXIST) {
 		return fmt.Errorf("enabling ssh-agent for %s: %w", u.Name, err)
 	}
+	if err := disableCompetingAgents(u, unitDirFD); err != nil {
+		return err
+	}
 	log.Infof("ssh-agent enabled for %s (relogin or start manually: systemctl --user start ssh-agent)", u.Name)
 	return installSSHAgentEnv(u)
 }

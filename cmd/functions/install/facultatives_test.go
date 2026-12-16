@@ -59,6 +59,10 @@ func TestListFacultativesMarksGuardedSSH(t *testing.T) {
 }
 
 func TestInstallSSHAgentFacultative(t *testing.T) {
+	prevDirs, prevCtl := systemUserUnitDirs, userSystemctl
+	t.Cleanup(func() { systemUserUnitDirs, userSystemctl = prevDirs, prevCtl })
+	systemUserUnitDirs = nil // the host's enabled agents would prompt
+	userSystemctl = func(string, ...string) error { return nil }
 	for _, guarded := range []bool{false, true} {
 		u := facultativeUser(t)
 		if u.UID == 0 {

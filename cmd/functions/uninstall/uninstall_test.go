@@ -1,8 +1,10 @@
 package uninstall
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,11 +66,24 @@ func TestRemoveSSHAgentUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	defer func(prev func(string, ...string) error) { userSystemctl = prev }(userSystemctl)
+	var calls []string
+	userSystemctl = func(user string, args ...string) error {
+		_, unitPresent := os.Lstat(unitPath)
+		calls = append(calls, fmt.Sprintf("%s %s unit-present=%v", user, strings.Join(args, " "), unitPresent == nil))
+		return nil
+	}
+
 	if err := removeSSHAgentUnit(userSSHAgentUnit{
 		User: inst.User{Name: "alice"},
 		Path: unitPath,
 	}); err != nil {
 		t.Fatalf("removeSSHAgentUnit: %v", err)
+	}
+	// Stop while the unit is still loaded, reload once it is gone, both on alice's own manager.
+	want := []string{"alice stop ssh-agent.service unit-present=true", "alice daemon-reload unit-present=false"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("systemctl calls = %q, want %q", calls, want)
 	}
 	if _, err := os.Lstat(unitPath); !os.IsNotExist(err) {
 		t.Errorf("unit file still present after revert: %v", err)
@@ -139,5 +154,81 @@ func TestRunWithRefusesConcurrentRun(t *testing.T) {
 	defer runMu.Unlock()
 	if err := RunWith(nil, Request{}); err == nil || !strings.Contains(err.Error(), "already in progress") {
 		t.Fatalf("RunWith during a run = %v, want an in-progress refusal", err)
+	}
+}
+
+// Uninstall unmasks only what the installer recorded and is still a mask: the user's own mask of
+// another agent, and a recorded one they have since replaced with a unit file, stay.
+func TestRemoveSSHAgentUnitRestoresOnlyRecordedMasks(t *testing.T) {
+	home := t.TempDir()
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	if err := os.MkdirAll(unitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unitPath := filepath.Join(unitDir, "ssh-agent.service")
+	files := map[string]string{"ssh-agent.service": "[Unit]\n", "gcr-ssh-agent.socket": "mine",
+		inst.AgentMaskRecord: "ssh-agent.socket\ngcr-ssh-agent.socket\nsshd.service\n"}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(unitDir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, unit := range []string{"ssh-agent.socket", "gpg-agent-ssh.socket", "sshd.service"} {
+		if err := os.Symlink(os.DevNull, filepath.Join(unitDir, unit)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func(prev func(string, ...string) error) { userSystemctl = prev }(userSystemctl)
+	var calls []string
+	userSystemctl = func(user string, args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+
+	if err := removeSSHAgentUnit(userSSHAgentUnit{User: inst.User{Name: "alice", Home: home}, Path: unitPath}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(unitDir, "ssh-agent.socket")); !os.IsNotExist(err) {
+		t.Errorf("the recorded mask must go: %v", err)
+	}
+	for _, unit := range []string{"gpg-agent-ssh.socket", "sshd.service"} {
+		if target, err := os.Readlink(filepath.Join(unitDir, unit)); err != nil || target != os.DevNull {
+			t.Errorf("%s: the user's own mask was touched (%q, %v)", unit, target, err)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(unitDir, "gcr-ssh-agent.socket")); string(data) != "mine" {
+		t.Errorf("the user's gcr-ssh-agent.socket was touched: %q", data)
+	}
+	if _, err := os.Lstat(filepath.Join(unitDir, inst.AgentMaskRecord)); !os.IsNotExist(err) {
+		t.Errorf("record left behind: %v", err)
+	}
+	want := []string{"stop ssh-agent.service", "daemon-reload", "start ssh-agent.socket"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("systemctl calls = %q, want %q", calls, want)
+	}
+}
+
+// A unit dir the user swapped for a symlink must not let root unmask the admin's units.
+func TestRestoreCompetingAgentsRefusesSymlinkedUnitDir(t *testing.T) {
+	home, admin := t.TempDir(), t.TempDir()
+	if err := os.Symlink(os.DevNull, filepath.Join(admin, "ssh-agent.socket")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(admin, inst.AgentMaskRecord), []byte("ssh-agent.socket\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".config", "systemd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(admin, filepath.Join(home, ".config", "systemd", "user")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := restoreCompetingAgents(inst.User{Name: "alice", Home: home}, filepath.Join(home, ".config", "systemd", "user"))
+	if len(got) != 0 {
+		t.Fatalf("restored %v through a symlinked unit dir", got)
+	}
+	if target, err := os.Readlink(filepath.Join(admin, "ssh-agent.socket")); err != nil || target != os.DevNull {
+		t.Fatalf("the admin's mask was removed: %q, %v", target, err)
 	}
 }

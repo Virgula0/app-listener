@@ -105,8 +105,6 @@ func removeFacultative(f *installedFacultative) error {
 		if err := removeSSHAgentUnit(userSSHAgentUnit{User: f.user, Path: inst.SSHAgentUnitPath(f.user.Home)}); err != nil {
 			return err
 		}
-		log.Infof("an ssh-agent already running for %s keeps running until logout (systemctl --user stop ssh-agent)",
-			f.user.Name)
 	}
 	return removeSSHAgentEnv(f.user, f.sshGuarded)
 }

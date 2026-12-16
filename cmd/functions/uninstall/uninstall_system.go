@@ -2,15 +2,19 @@ package uninstall
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
 	"github.com/Virgula0/app-listener/internal/binledger"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	inst "github.com/Virgula0/app-listener/internal/install"
+	"github.com/Virgula0/app-listener/internal/safeio"
 	"github.com/Virgula0/app-listener/internal/systemd"
 	"github.com/Virgula0/app-listener/internal/wizard"
 )
@@ -296,9 +300,16 @@ func removeSSHAgentEnv(u inst.User, keepSSHConfig bool) error {
 	return nil
 }
 
-// removeSSHAgentUnit reverts one per-user unit: the default.target.wants symlink (created by the
-// installer instead of `systemctl --user enable`) and the unit file.
+// userSystemctl is systemd.UserCtl; tests replace it.
+var userSystemctl = systemd.UserCtl
+
+// removeSSHAgentUnit reverts one per-user unit: stops the agent it runs, removes the
+// default.target.wants symlink (created by the installer instead of `systemctl --user enable`) and
+// the unit file, then reloads the user's manager. Unreloaded, it keeps the deleted unit loaded until
+// logout, and that unit's Restart= respawns a killed agent. Only on the user's choice to remove it.
 func removeSSHAgentUnit(u userSSHAgentUnit) error {
+	name := u.User.Name
+	stopErr := userSystemctl(name, "stop", "ssh-agent.service")
 	wants := filepath.Join(filepath.Dir(u.Path), "default.target.wants", "ssh-agent.service")
 	if err := os.Remove(wants); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing symlink %s: %w", wants, err)
@@ -306,8 +317,77 @@ func removeSSHAgentUnit(u userSSHAgentUnit) error {
 	if err := os.Remove(u.Path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing unit %s: %w", u.Path, err)
 	}
-	log.Infof("reverted ssh-agent unit for %s", u.User.Name)
+	log.Infof("reverted ssh-agent unit for %s", name)
+	restored := restoreCompetingAgents(u.User, filepath.Dir(u.Path))
+	if err := userSystemctl(name, "daemon-reload"); err != nil {
+		// No user manager (logged out): nothing runs the unit, and the next login won't load it.
+		log.Infof("no running systemd user session for %s to reload; the unit is gone from its next login", name)
+		log.Debugf("reloading %s's user manager: %v", name, err)
+		return nil
+	}
+	if len(restored) > 0 {
+		if err := userSystemctl(name, append([]string{"start"}, restored...)...); err != nil {
+			log.Warnf("could not start %s for %s now: %v (it starts at the next login)", strings.Join(restored, ", "), name, err)
+		}
+	}
+	if stopErr != nil {
+		log.Warnf("could not stop %s's ssh-agent: %v; as %s run: systemctl --user stop ssh-agent", name, stopErr, name)
+		return nil
+	}
+	log.Infof("stopped %s's ssh-agent and reloaded its systemd user manager", name)
 	return nil
+}
+
+// restoreCompetingAgents unmasks the agent sockets the installer masked in u's unitDir
+// (inst.AgentMaskRecord), each only while it is still a mask, and drops the record. The dir is
+// resolved no-follow from the home: a symlinked parent must not steer root to the admin's masks.
+func restoreCompetingAgents(u inst.User, unitDir string) []string {
+	rel, err := filepath.Rel(u.Home, unitDir)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	homeFD, err := unix.Open(u.Home, unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(homeFD)
+	dirFD, err := safeio.DescendNoFollow(homeFD, strings.Split(rel, string(filepath.Separator)), false, 0)
+	if err != nil {
+		return nil
+	}
+	defer unix.Close(dirFD)
+	data, err := readFileAt(dirFD, inst.AgentMaskRecord)
+	if err != nil {
+		return nil
+	}
+	var restored []string
+	buf := make([]byte, len(os.DevNull)+1)
+	for _, unit := range inst.ParseAgentMaskRecord(data) {
+		if n, rerr := unix.Readlinkat(dirFD, unit, buf); rerr != nil || string(buf[:n]) != os.DevNull {
+			continue
+		}
+		if err := unix.Unlinkat(dirFD, unit, 0); err != nil {
+			log.Warnf("unmasking %s for %s: %v", unit, u.Name, err)
+			continue
+		}
+		restored = append(restored, unit)
+	}
+	_ = unix.Unlinkat(dirFD, inst.AgentMaskRecord, 0)
+	if len(restored) > 0 {
+		log.Infof("unmasked %s for %s", strings.Join(restored, ", "), u.Name)
+	}
+	return restored
+}
+
+// readFileAt reads dirFD/name, never through a symlink.
+func readFileAt(dirFD int, name string) ([]byte, error) {
+	fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 // removeMasterKey deletes the fscrypt master key and the directory if it becomes empty. Only after

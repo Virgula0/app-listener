@@ -16,8 +16,10 @@ func SSHAgentUnitPath(home string) string {
 	return filepath.Join(home, ".config", "systemd", "user", "ssh-agent.service")
 }
 
-// legacySSHAgentUnit is the ssh-agent.service earlier releases deployed (socket in %t, unguarded).
-const legacySSHAgentUnit = `[Unit]
+// previousSSHAgentUnits are the ssh-agent.service files earlier releases deployed, still theirs for
+// uninstall to remove: the unguarded one (socket in %t), then the guarded one without
+// SuccessExitStatus. Never edit one: matching is byte-exact.
+var previousSSHAgentUnits = []string{`[Unit]
 Description=SSH key agent
 Documentation=man:ssh-agent(1)
 
@@ -32,7 +34,26 @@ RestartSec=2s
 
 [Install]
 WantedBy=default.target
-`
+`, `[Unit]
+Description=SSH key agent
+Documentation=man:ssh-agent(1)
+
+[Service]
+Type=simple
+Environment=SSH_AUTH_SOCK=%t/ssh-agent/socket
+# app-listener's daemon makes and guards %t/ssh-agent at login (a runtime section of daemon.conf),
+# so only whitelisted binaries may connect. mkdir covers a login with no daemon running; rm clears
+# a socket a killed agent left behind, which would block the bind. The minus sign (-) ignores a
+# failure (the directory exists, no socket to remove).
+ExecStartPre=-/usr/bin/mkdir -p -m 0700 %t/ssh-agent
+ExecStartPre=-/usr/bin/rm -f %t/ssh-agent/socket
+ExecStart=/usr/bin/ssh-agent -D -a %t/ssh-agent/socket
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=default.target
+`}
 
 // SSHAgentRuntimeDir is the /run/user/<uid> directory the bundled ssh-agent unit binds in.
 const SSHAgentRuntimeDir = "ssh-agent"
@@ -43,10 +64,10 @@ func SSHAgentSocketGuarded(cfg *daemonconfig.Config, u User) bool {
 }
 
 // IsInstallerSSHAgentUnit reports whether data is an ssh-agent unit the installer deployed: the
-// bundled one or an earlier release's.
+// bundled one or an earlier release's (previousSSHAgentUnits).
 func IsInstallerSSHAgentUnit(data []byte) bool {
 	sample, err := SampleContent("ssh-agent.service")
-	return (err == nil && bytes.Equal(data, sample)) || string(data) == legacySSHAgentUnit
+	return (err == nil && bytes.Equal(data, sample)) || slices.Contains(previousSSHAgentUnits, string(data))
 }
 
 // LoadConfigIfPresent parses the daemon.conf at path; a missing file (nothing installed) is an

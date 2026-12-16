@@ -12,6 +12,8 @@ Environment=SSH_AUTH_SOCK=%t/ssh-agent/socket
 ExecStartPre=-/usr/bin/mkdir -p -m 0700 %t/ssh-agent
 ExecStartPre=-/usr/bin/rm -f %t/ssh-agent/socket
 ExecStart=/usr/bin/ssh-agent -D -a %t/ssh-agent/socket
+# ssh-agent -D exits 2 on SIGTERM: a stop or kill, not a crash for Restart= to undo.
+SuccessExitStatus=2
 Restart=on-failure
 RestartSec=2s
 

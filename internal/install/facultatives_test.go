@@ -98,13 +98,18 @@ func TestIsInstallerSSHAgentUnit(t *testing.T) {
 		want bool
 	}{
 		{"bundled", string(sample), true},
-		{"earlier release", legacySSHAgentUnit, true},
+		{"unguarded release", previousSSHAgentUnits[0], true},
+		{"guarded release without SuccessExitStatus", previousSSHAgentUnits[1], true},
 		{"modified", "# custom\n" + string(sample), false},
 		{"empty", "", false},
 	} {
 		if got := IsInstallerSSHAgentUnit([]byte(c.data)); got != c.want {
 			t.Errorf("%s: IsInstallerSSHAgentUnit = %v, want %v", c.name, got, c.want)
 		}
+	}
+	// Without it, a killed agent's exit 2 counts as a crash and Restart= respawns it.
+	if !strings.Contains(string(sample), "\nSuccessExitStatus=2\n") {
+		t.Fatalf("the bundled ssh-agent must treat exit 2 (SIGTERM) as success:\n%s", sample)
 	}
 	// The runtime catalog entry guards exactly this directory.
 	if !strings.Contains(string(sample), "-a %t/ssh-agent/socket") {
