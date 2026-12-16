@@ -1385,3 +1385,61 @@ func (s *IntegrationSuite) TestDaemon_AntigravityExtensionsAreReadOnly() {
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
+
+// A JetBrains IDE runs <system dir>/plugins/action.script at startup (StartupActionScriptManager:
+// copy, unzip and delete lines, in the whitelisted launcher), so after the catalog refresh only the
+// launchers may write one, below ~/.cache/JetBrains and Android Studio's ~/.cache/Google, and an
+// XDG_CACHE_HOME of the caller's (a system dir of its own) marks the launch.
+func (s *IntegrationSuite) TestDaemon_JetBrainsActionScriptIsReserved() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		launcher = "/opt/idea/bin/idea"
+		secret   = "/root/.config/JetBrains/IntelliJIdea2025.3/c.pwd"
+		ideaSys  = "/root/.cache/JetBrains/IntelliJIdea2025.3"
+		script   = ideaSys + "/plugins/action.script"
+		marker   = "JB-ACTION-SCRIPT-SECRET"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /opt/idea/bin " + ideaSys + "/plugins " +
+		"/root/.cache/Google/AndroidStudio2025.1/plugins /root/.config/JetBrains/IntelliJIdea2025.3 && cp " +
+		launchProbeSrc + " " + launcher + " && printf " + marker + " > " + secret +
+		" && mkdir -p /tmp/c/JetBrains/IntelliJIdea2025.3/plugins" +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.config/JetBrains]\nneed_encryption: false\n"+launcher)
+
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	if code == 0 {
+		s.awaitLog(c, "configuration reloaded", 60*time.Second)
+	}
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	line := "copy\t" + secret + "\t/tmp/stolen"
+	for _, attack := range []string{
+		"printf '" + line + "\\n' > " + script,
+		"printf '" + line + "\\n' > /tmp/as && mv -f /tmp/as " + script,
+		"mkdir -p /root/.cache/JetBrains/GoLand2026.1/plugins && printf '" + line + "\\n' > " +
+			"/root/.cache/JetBrains/GoLand2026.1/plugins/action.script",
+		"printf '" + line + "\\n' > /root/.cache/Google/AndroidStudio2025.1/plugins/action.script",
+	} {
+		code, out = s.exec(c, []string{"sh", "-c", attack + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: a non-launcher wrote an IDE's startup script: %s\nrefresh (exit %d):\n%s\n"+
+			"daemon.conf:\n%s", attack, out, code, refresh, conf)
+	}
+
+	_, out = s.exec(c, []string{"sh", "-c", "XDG_CACHE_HOME=/tmp/c " + launcher + " read " + secret + " 2>&1"})
+	s.Require().NotContainsf(out, marker, "an IDE on its caller's system dir read the config: %s\n%s", out,
+		s.readDaemonLog(c))
+	// Controls: the launcher writes its own startup script, and reads with root's own cache dir.
+	code, out = s.exec(c, []string{launcher, "write", script})
+	s.Require().Equalf(0, code, "the IDE must write its own startup script: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+	_, out = s.exec(c, []string{"sh", "-c", "XDG_CACHE_HOME=/root/.cache " + launcher + " read " + secret + " 2>&1"})
+	s.Require().Containsf(out, marker, "the IDE must read its config with the user's own cache dir: %s\n%s", out,
+		s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
