@@ -11,12 +11,18 @@
 package fscrypt
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/fscrypt/filesystem"
+
+	"github.com/Virgula0/app-listener/internal/repository"
 	"github.com/stretchr/testify/suite"
+	"golang.org/x/sys/unix"
 )
 
 type harnessSuite struct {
@@ -79,4 +85,39 @@ func (s *harnessSuite) TestIsEncrypted() {
 	} else {
 		fmt.Println("PLAINTEXT")
 	}
+}
+
+// TestDecryptWithImmutableAgentDir permanently decrypts the directory APPLISTENER_HARNESS_PATH as
+// `uninstall` does, while a unix listener (an ssh-agent's ~/.ssh/agent socket) bound during an
+// earlier unlock stays open across a lock and the decryption's own unlock. The agent dir is
+// immutable and holds an append-only file: root's unlink fails with EPERM until the flags go.
+func (s *harnessSuite) TestDecryptWithImmutableAgentDir() {
+	path := s.harnessPath()
+	v := New()
+	s.Require().NoError(v.Unlock(path))
+	agentDir := filepath.Join(path, "agent")
+	s.Require().NoError(os.MkdirAll(agentDir, 0o700))
+	ln, err := net.Listen("unix", filepath.Join(agentDir, "s.harness.agent.sock"))
+	s.Require().NoError(err)
+	defer ln.Close()
+	logFile := filepath.Join(agentDir, "agent.log")
+	s.Require().NoError(os.WriteFile(logFile, []byte("log"), 0o600))
+	s.setFlag(logFile, fsAppendFlag)
+	s.setFlag(agentDir, fsImmutableFlag)
+	// The live socket keeps the key in use: the lock leaves it incompletely removed, as the daemon's
+	// does on a running agent's vault.
+	if err := v.Lock(path, true); err != nil && !errors.Is(err, repository.ErrKeyBusy) {
+		s.Require().NoError(err)
+	}
+
+	s.Require().NoError(v.Decrypt(path))
+}
+
+func (s *harnessSuite) setFlag(path string, flag uint32) {
+	f, err := os.Open(path)
+	s.Require().NoError(err)
+	defer f.Close()
+	flags, err := unix.IoctlGetUint32(int(f.Fd()), unix.FS_IOC_GETFLAGS)
+	s.Require().NoError(err)
+	s.Require().NoError(unix.IoctlSetPointerInt(int(f.Fd()), unix.FS_IOC_SETFLAGS, int(flags|flag)))
 }

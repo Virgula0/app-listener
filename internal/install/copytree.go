@@ -89,7 +89,7 @@ func copyTreeRoot(src, dst string, report func(int64)) error {
 // the source's perms throughout the copy, so its (unprivileged) eventual owner cannot inject entries
 // mid-copy.
 func copyDirContents(sfd int, srcDir string, dfd int, info fs.FileInfo, depth int, report func(int64)) error {
-	names, err := readDirNames(sfd)
+	names, err := ReadDirNames(sfd)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", srcDir, err)
 	}
@@ -107,8 +107,8 @@ func copyDirContents(sfd int, srcDir string, dfd int, info fs.FileInfo, depth in
 	return futimesFromInfo(dfd, info)
 }
 
-// readDirNames lists the open directory sfd without consuming it.
-func readDirNames(sfd int) ([]string, error) {
+// ReadDirNames lists the open directory sfd without consuming it.
+func ReadDirNames(sfd int) ([]string, error) {
 	dup, err := unix.Dup(sfd)
 	if err != nil {
 		return nil, err

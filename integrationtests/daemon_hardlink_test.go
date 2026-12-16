@@ -88,3 +88,39 @@ func (s *IntegrationSuite) awaitDaemonUpOrDead(c testcontainers.Container, resou
 	s.Require().Failf("daemon neither started nor exited", "log:\n%s", s.readDaemonLog(c))
 	return false
 }
+
+// TestUninstall_DecryptImmutableAgentDir: uninstall's permanent decryption of a vault whose agent
+// dir is immutable (root's unlink fails with EPERM) and holds a live socket must end with every file
+// in plaintext at the vault path and nothing left behind; never with both copies gone.
+func (s *IntegrationSuite) TestUninstall_DecryptImmutableAgentDir() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.copyFscryptHarness(c)
+
+	const marker = "DECRYPT-KEEPS-KEY-7A41"
+	const mnt = "/mnt/fscrypt-dir"
+	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
+	defer s.exec(c, []string{"sh", "-c", "chattr -R -i -a " + mnt + " 2>/dev/null; umount " + mnt +
+		" 2>/dev/null; losetup -D 2>/dev/null; true"})
+
+	vault := mnt + "/.ssh"
+	s.exec(c, []string{"sh", "-c", fmt.Sprintf(
+		"mkdir -p %s /etc/app-listener && printf '%s' > %s/id_test && printf 'Host *' > %s/config && "+
+			"chmod 700 %s && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && "+
+			"chmod 600 /etc/app-listener/fscrypt.key",
+		vault, marker, vault, vault, vault)})
+	s.harnessMigrate(c, vault)
+	s.Require().True(s.harnessIsEncrypted(c, vault), "setup: the vault must be encrypted")
+
+	out := s.harnessRun(c, "TestDecryptWithImmutableAgentDir", vault)
+	s.Require().NotContains(out, "could not be fully deleted", "the flags must not block the cleanup")
+
+	s.Require().False(s.harnessIsEncrypted(c, vault), "the vault must be decrypted")
+	_, got := s.exec(c, []string{"cat", vault + "/id_test", vault + "/config", vault + "/agent/agent.log"})
+	s.Require().Containsf(got, marker, "the key file must survive the decryption in plaintext")
+	s.Require().Contains(got, "Host *")
+	for _, leftover := range []string{".app_listener.decrypt", ".app_listener.ciphertext"} {
+		code, _ := s.exec(c, []string{"test", "-e", vault + leftover})
+		s.Require().NotEqualf(0, code, "%s must not be left behind", vault+leftover)
+	}
+}
