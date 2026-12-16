@@ -155,3 +155,32 @@ func TestGPGSecretExportsRefusedInEverySpelling(t *testing.T) {
 		}
 	}
 }
+
+// Discord's crash handler is whitelisted on its own Crashpad database only: the options that copy a
+// file into it (--attachment), dump another process (--trace-parent-with-exception) or pass either to
+// its monitor (--monitor-self-argument) are refused in every getopt_long spelling, the ones Discord
+// starts it with are not.
+func TestCrashpadHandlerLaunchRules(t *testing.T) {
+	words, _ := encodeCatalog(t, "chrome_crashpad_handler")
+	refused := func(w string) bool {
+		w, _, _ = strings.Cut(w, "=") // the kernel compares a flag up to '='
+		return words[w] != 0
+	}
+	discord := []string{"--monitor-self-annotation=ptype=crashpad-handler", "--no-rate-limit",
+		"--database=/home/u/.config/discord/Crashpad", "--url=https://f.a.k/e",
+		"--annotation=_productName=discord", "--annotation=_version=1.0.175", "--annotation=lsb-release=Ubuntu",
+		"--annotation=plat=Linux", "--annotation=prod=Electron", "--annotation=ver=44.12.1",
+		"--initial-client-fd=33", "--shared-client-connection", "--monitor-self", "--a=x"}
+	for _, w := range discord {
+		if refused(w) {
+			t.Errorf("chrome_crashpad_handler %s is refused: Discord starts its handler with it", w)
+		}
+	}
+	for _, w := range []string{"--attachment=/x", "--attachment", "--att=/x", "--at=/x",
+		"--trace-parent-with-exception=0x1", "--trace", "--t=0x1",
+		"--monitor-self-argument=--attachment=/x", "--monitor-self-ar=x"} {
+		if !refused(w) {
+			t.Errorf("chrome_crashpad_handler %s is not refused", w)
+		}
+	}
+}

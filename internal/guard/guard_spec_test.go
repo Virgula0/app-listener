@@ -136,3 +136,32 @@ func TestDecodeGuardEventMatchesBinaryRead(t *testing.T) {
 		t.Fatal("parseGuardEvent accepted a short record")
 	}
 }
+
+// Without cred_prepare a same-uid process can SIGSEGV a whitelisted app and read its core dump.
+func TestCoredumpGateRequired(t *testing.T) {
+	var o GuardObjects
+	attached := false
+	for _, h := range guardLSMHooks(&o, false) {
+		attached = attached || h.hook == "cred_prepare"
+	}
+	if !attached || !requiredHooks["cred_prepare"] {
+		t.Fatalf("cred_prepare attached=%v required=%v: core dumps of whitelisted apps would be written",
+			attached, requiredHooks["cred_prepare"])
+	}
+}
+
+// The kernel names the dumping task itself in path/fd, like the other process gates.
+func TestParseGuardEventCoredumpLabel(t *testing.T) {
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.LittleEndian, bpfGuardEvent{Reason: 10, Blocked: 1, FD: 42}); err != nil {
+		t.Fatal(err)
+	}
+	ev, _, ok := parseGuardEvent(buf.Bytes())
+	if !ok {
+		t.Fatal("decode failed")
+	}
+	if ev.Process != "COREDUMP" || ev.Op() != "COREDUMP" || ev.FsGate != "" || ev.Path != "pid=42 comm=" {
+		t.Fatalf("Process=%q Op=%q FsGate=%q Path=%q, want COREDUMP COREDUMP \"\" \"pid=42 comm=\"",
+			ev.Process, ev.Op(), ev.FsGate, ev.Path)
+	}
+}

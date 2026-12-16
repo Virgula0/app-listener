@@ -139,11 +139,24 @@ func (s *IntegrationSuite) confirmConfigBinaries(c testcontainers.Container) {
 	s.Require().Equalf(0, code, "confirming daemon.conf's binaries: %s", out)
 }
 
-// configBinaryLines are the binary paths of a daemon.conf: whitelist, lib_binary and [secret_service] lines.
+// configBinaryLines are the binary paths of a daemon.conf: whitelist, lib_binary, scoped_binary and
+// [secret_service] lines.
 func configBinaryLines(conf string) []string {
 	var out []string
 	for line := range strings.SplitSeq(conf, "\n") {
 		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "scoped_binary "); ok {
+			// The scope (a watch path) comes first: keep the binary after it.
+			rest = strings.TrimSpace(rest)
+			if strings.HasPrefix(rest, `"`) {
+				if end := strings.Index(rest[1:], `"`); end >= 0 {
+					rest = rest[end+2:]
+				}
+			} else if f := strings.Fields(rest); len(f) > 0 {
+				rest = strings.TrimPrefix(rest, f[0])
+			}
+			line = strings.TrimSpace(rest)
+		}
 		for _, kw := range []string{"lib_binary", "provider ", "prompter ", "manager "} {
 			line = strings.TrimSpace(strings.TrimPrefix(line, kw))
 		}
