@@ -304,7 +304,8 @@ func (s *IntegrationSuite) sshUsernsConfigInclude(c testcontainers.Container, as
 // ssh prints every line of a config it can't parse, an Include'd key's too (why -F is refused), so
 // whatever writes ~/.ssh/config can make ssh print a key. ssh -E appends ssh's log to the file it
 // names, its argv[0] first on a line; ssh-keygen writes a -C comment, newlines kept, to <file>.pub,
-// a link the caller left outside the tree. Both may write ~/.ssh, by inode.
+// a link the caller left outside the tree. Both may write ~/.ssh, by inode. And ssh expands a user
+// config's relative Include (config.d/*) against $HOME: a caller's HOME reaches a config of its own.
 func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
@@ -325,9 +326,9 @@ func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 		"mkdir -p /etc/app-listener /home/u1000 && chown 1000:1000 /home/u1000 && " +
 		"usermod -d /home/u1000 \"$(id -nu 1000)\""})
 	s.Require().Equalf(0, code, "setup: %s", out)
-	code, out = asUser("mkdir -m 700 -p " + ssh + " /tmp/kg && for k in a b; do ssh-keygen -q -t ed25519 -N '' -f " +
-		ssh + "/id_$k || exit 1; done && printf 'AddKeysToAgent yes\\n' > " + ssh + "/config && ln -s " + ssh +
-		"/config /tmp/kg/k.pub")
+	const userConfig = "printf 'AddKeysToAgent yes\\nInclude config.d/*\\n' > " + ssh + "/config"
+	code, out = asUser("mkdir -m 700 -p " + ssh + "/config.d /tmp/kg && for k in a b; do ssh-keygen -q -t ed25519 " +
+		"-N '' -f " + ssh + "/id_$k || exit 1; done && " + userConfig + " && ln -s " + ssh + "/config /tmp/kg/k.pub")
 	s.Require().Equalf(0, code, "keys: %s", out)
 	// Read before the daemon starts: root's sed is no whitelisted reader.
 	keyLines := map[string]string{}
@@ -336,18 +337,20 @@ func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 		keyLines[k] = strings.ToLower(strings.TrimSpace(l))
 		s.Require().NotEmpty(keyLines[k])
 	}
-	attacks := []struct{ name, cmd, key string }{
-		{"ssh -E", "bash -c \"exec -a 'Include id_a ' ssh -E " + ssh + "/config x@ </dev/null\"", "id_a"},
+	attacks := []struct{ name, cmd, probe, key string }{
+		{"ssh -E", "bash -c \"exec -a 'Include id_a ' ssh -E " + ssh + "/config x@ </dev/null\"", "", "id_a"},
 		{"ssh-keygen -C through a .pub link", "rm -f /tmp/kg/k && ssh-keygen -q -t ed25519 -N '' -f /tmp/kg/k " +
-			"-C \"$(printf 'x\\nInclude id_b')\"", "id_b"},
+			"-C \"$(printf 'x\\nInclude id_b')\"", "", "id_b"},
+		{"HOME of the caller's", "mkdir -p /tmp/e/.ssh/config.d && printf 'Include " + ssh + "/id_a\\n' > " +
+			"/tmp/e/.ssh/config.d/x", "HOME=/tmp/e ", "id_a"},
 	}
 	// Controls, before the daemon: each route reaches the key.
 	for _, a := range attacks {
 		_, attackOut := asUser(a.cmd + " 2>&1")
-		_, out = asUser("ssh -G x 2>&1")
+		_, out = asUser(a.probe + "ssh -G x 2>&1")
 		s.Require().Containsf(out, keyLines[a.key], "control %s: ssh did not print the included key: %s\nattack: %s",
 			a.name, out, attackOut)
-		code, out = asUser("printf 'AddKeysToAgent yes\\n' > " + ssh + "/config")
+		code, out = asUser(userConfig)
 		s.Require().Equalf(0, code, "reset config: %s", out)
 	}
 
@@ -359,7 +362,7 @@ func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 	s.awaitLog(c, "configuration reloaded", 60*time.Second)
 	for _, a := range attacks {
 		_, attackOut := asUser(a.cmd + " 2>&1")
-		_, out = asUser("ssh -G x 2>&1")
+		_, out = asUser(a.probe + "ssh -G x 2>&1")
 		s.Assert().NotContainsf(out, keyLines[a.key], "%s: ssh printed a guarded key from the config it wrote: %s\n"+
 			"attack: %s\n%s", a.name, out, attackOut, s.readDaemonLog(c))
 	}
