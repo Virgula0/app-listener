@@ -300,3 +300,67 @@ func (s *IntegrationSuite) sshUsernsConfigInclude(c testcontainers.Container, as
 	s.Assert().NotContainsf(strings.ToLower(out), strings.ToLower(key[:24]), "ssh printed the key a user-namespace "+
 		"mount Included in its system config: %s\n%s", out, s.readDaemonLog(c))
 }
+
+// ssh prints every line of a config it can't parse, an Include'd key's too (why -F is refused), so
+// whatever writes ~/.ssh/config can make ssh print a key. ssh -E appends ssh's log to the file it
+// names, its argv[0] first on a line; ssh-keygen writes a -C comment, newlines kept, to <file>.pub,
+// a link the caller left outside the tree. Both may write ~/.ssh, by inode.
+func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
+		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends openssh-client " +
+		">/dev/null)"})
+	if code != 0 {
+		s.T().Skipf("openssh unavailable: %s", out)
+	}
+	const ssh = "/home/u1000/.ssh"
+	asUser := func(cmd string) (int, string) {
+		return s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "env",
+			"HOME=/home/u1000", "sh", "-c", cmd})
+	}
+	code, out = s.exec(c, []string{"sh", "-c", "(id -u 1000 >/dev/null 2>&1 || useradd -u 1000 -m u1000) && " +
+		"mkdir -p /etc/app-listener /home/u1000 && chown 1000:1000 /home/u1000 && " +
+		"usermod -d /home/u1000 \"$(id -nu 1000)\""})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	code, out = asUser("mkdir -m 700 -p " + ssh + " /tmp/kg && for k in a b; do ssh-keygen -q -t ed25519 -N '' -f " +
+		ssh + "/id_$k || exit 1; done && printf 'AddKeysToAgent yes\\n' > " + ssh + "/config && ln -s " + ssh +
+		"/config /tmp/kg/k.pub")
+	s.Require().Equalf(0, code, "keys: %s", out)
+	// Read before the daemon starts: root's sed is no whitelisted reader.
+	keyLines := map[string]string{}
+	for _, k := range []string{"id_a", "id_b"} {
+		_, l := s.exec(c, []string{"sed", "-n", "2p", ssh + "/" + k})
+		keyLines[k] = strings.ToLower(strings.TrimSpace(l))
+		s.Require().NotEmpty(keyLines[k])
+	}
+	attacks := []struct{ name, cmd, key string }{
+		{"ssh -E", "bash -c \"exec -a 'Include id_a ' ssh -E " + ssh + "/config x@ </dev/null\"", "id_a"},
+		{"ssh-keygen -C through a .pub link", "rm -f /tmp/kg/k && ssh-keygen -q -t ed25519 -N '' -f /tmp/kg/k " +
+			"-C \"$(printf 'x\\nInclude id_b')\"", "id_b"},
+	}
+	// Controls, before the daemon: each route reaches the key.
+	for _, a := range attacks {
+		_, attackOut := asUser(a.cmd + " 2>&1")
+		_, out = asUser("ssh -G x 2>&1")
+		s.Require().Containsf(out, keyLines[a.key], "control %s: ssh did not print the included key: %s\nattack: %s",
+			a.name, out, attackOut)
+		code, out = asUser("printf 'AddKeysToAgent yes\\n' > " + ssh + "/config")
+		s.Require().Equalf(0, code, "reset config: %s", out)
+	}
+
+	s.startDaemon(c, "[watch "+ssh+"]\nneed_encryption: false\n/usr/bin/ssh READ,WRITE,DELETE,RENAME,HARDLINK,MKNOD,CONNECT\n"+
+		"/usr/bin/ssh-add\n/usr/bin/ssh-agent\n/usr/bin/ssh-keygen\n")
+	for _, a := range attacks {
+		_, attackOut := asUser(a.cmd + " 2>&1")
+		_, out = asUser("ssh -G x 2>&1")
+		s.Assert().NotContainsf(out, keyLines[a.key], "%s: ssh printed a guarded key from the config it wrote: %s\n"+
+			"attack: %s\n%s", a.name, out, attackOut, s.readDaemonLog(c))
+	}
+	// ssh keeps working with the user's own config.
+	_, out = asUser("ssh -G x 2>&1")
+	s.Require().Contains(out, "addkeystoagent")
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
