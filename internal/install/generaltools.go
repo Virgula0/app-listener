@@ -33,6 +33,8 @@ var generalTools = []string{
 	"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn",
 	// Prints any file it can read (-translate-sql-script), from argv no launch rule sees (@argfiles).
 	"dbeaver",
+	// Run their caller's Solidity, whose vm.readFile reads what the caller's foundry.toml allows.
+	"forge", "chisel",
 }
 
 // ResolvesToGeneralTool reports whether path, or the file it resolves to, is named like a general

@@ -81,6 +81,10 @@ sense of protection:
   withdraw commands, the authority changes and `program` spend with it for whoever runs them: more
   commands than launch rules can name. Keep the key on a hardware wallet (`usb://ledger`), or have
   the CLI ask for the seed phrase each time (`--keypair prompt://`) instead of keeping `id.json`.
+- **Foundry** (`~/.foundry`): `forge script` and `chisel` run their caller's Solidity, and its
+  `vm.readFile` reads any file the project's `foundry.toml` allows (`fs_permissions`), a keystore
+  included. Use `cast wallet` with a hardware wallet (`--ledger`, `--trezor`), or keep keystores
+  under a strong password.
 - **LND, Core Lightning** (`~/.lnd`, `~/.lightning`): `lnd` and `lightningd` started by another
   program, once the running node is stopped, open the real data directory and serve the node over
   that program's RPC.
@@ -92,7 +96,7 @@ sense of protection:
   "Save password" is off) or in a password manager.
 
 The installer and the daemon warn about a section an older catalog wrote for `rclone`, `kubectl`,
-`oc`, `helm`, `chezmoi`, `openvpn` or `dbeaver`, which now count as general tools (see below). Remove such a
+`oc`, `helm`, `chezmoi`, `openvpn`, `dbeaver`, `forge` or `chisel`, which now count as general tools (see below). Remove such a
 section, or keep it knowing what it doesn't stop.
 
 Python- and Node-launched tools are the opposite case: because a `#!` script runs as its

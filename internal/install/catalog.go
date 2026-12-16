@@ -805,9 +805,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/geth": nil}},
 	// No LND or Core Lightning: lnd and lightningd started by anyone run on the real datadir for
 	// their caller, the macaroons and hsm_secret included (docs/limitations.md).
-	// Binaries live inside the guarded dir next to the keystores: glob needed.
-	{Name: "Foundry", RelPaths: []string{".foundry"},
-		Whitelist: map[string][]string{"%HOME%/.foundry/bin/*": nil}},
+	// No ~/.foundry entry: forge script and chisel run their caller's Solidity, whose vm.readFile
+	// reads any file a foundry.toml of the caller's (fs_permissions) allows, the keystores included.
 	{Name: "KDE Wallet", RelPaths: []string{".local/share/kwalletd"},
 		Whitelist: map[string][]string{"/usr/bin/kwalletd5": nil, "/usr/bin/kwalletd6": nil, "/usr/bin/kwalletmanager5": nil, "/usr/bin/kwalletmanager6": nil}},
 
