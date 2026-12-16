@@ -1121,7 +1121,11 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		"solana", "solana-keygen",
 		// dbeaver's picocli expands @argfiles, so `-translate-sql-script dialect,<file>` (prints the
 		// file) hides from every argv rule; its OSGi configuration area sits in unguarded ~/.eclipse.
-		"dbeaver"}
+		"dbeaver",
+		// forge script and chisel run their caller's Solidity: vm.readFile reads what its foundry.toml allows.
+		"forge", "chisel"}
+	// Foundry whitelisted its tools through a bin/* glob, which names none of them.
+	dirOut := []string{".foundry"}
 	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
 	// the client of its own port.
 	fileOut := []string{"adb"}
@@ -1130,6 +1134,11 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		for p := range c.Whitelist {
 			if slices.Contains(out, filepath.Base(p)) || len(c.Ports) == 0 && slices.Contains(fileOut, filepath.Base(p)) {
 				t.Errorf("%s whitelists %s", c.Name, p)
+			}
+		}
+		for _, rel := range c.RelPaths {
+			if slices.Contains(dirOut, rel) {
+				t.Errorf("%s guards %s", c.Name, rel)
 			}
 		}
 	}
