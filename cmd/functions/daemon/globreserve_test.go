@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
@@ -377,9 +378,9 @@ func TestBuildGlobReservations_BunRootsListed(t *testing.T) {
 		cfg.Resources = append(cfg.Resources, daemonconfig.Resource{Path: filepath.Join(h, ".config/opencode"),
 			Binaries: []daemonconfig.BinaryRule{{Path: filepath.Join(h, ".local/bin/opencode")}}})
 	}
-	_, bun := buildGlobReservations(&cfg, []install.User{{Name: "a", Home: withDir}, {Name: "b", Home: without}})
-	if len(bun) != 1 || bun[0].Home != withDir {
-		t.Errorf("only the user with a reserved Bun tmp dir must be vetted: %+v", bun)
+	_, pin := buildGlobReservations(&cfg, []install.User{{Name: "a", Home: withDir}, {Name: "b", Home: without}})
+	if len(pin.bun) != 1 || pin.bun[0].Home != withDir {
+		t.Errorf("only the user with a reserved Bun tmp dir must be vetted: %+v", pin.bun)
 	}
 }
 
@@ -464,7 +465,8 @@ func TestBuildGlobReservations_MissingInputRootNotWidened(t *testing.T) {
 }
 
 // The IDE reaches action.script through directories the user may symlink: only the anchored bit
-// makes its launchers refuse one found outside ~/.cache/JetBrains, and a missing root keeps it.
+// makes its launchers refuse one found outside ~/.cache. That root is left to reserveGlobs to pin
+// (never registered by path), whether ~/.cache/JetBrains exists or not.
 func TestBuildGlobReservations_JetBrainsActionScriptAnchored(t *testing.T) {
 	for _, present := range []bool{true, false} {
 		home := t.TempDir()
@@ -477,7 +479,7 @@ func TestBuildGlobReservations_JetBrainsActionScriptAnchored(t *testing.T) {
 			{Path: filepath.Join(home, ".config/JetBrains"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/idea"}}},
 			{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
 		}}
-		r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+		r, pin := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
 		bit := bitOf(t, r, "action.script")
 		if r.Anchored&bit == 0 {
 			t.Errorf("present=%v: action.script is not anchored: %b", present, r.Anchored)
@@ -485,13 +487,72 @@ func TestBuildGlobReservations_JetBrainsActionScriptAnchored(t *testing.T) {
 		if r.Writers["/usr/bin/idea"]&bit == 0 || r.Writers["/usr/bin/ssh"]&bit != 0 {
 			t.Errorf("present=%v: only the launcher writes action.script: %v", present, r.Writers)
 		}
-		if present && r.Roots[cache]&bit == 0 {
-			t.Errorf("action.script not reserved below %s: %v", cache, r.Roots)
+		for p, bits := range r.Roots {
+			if bits&bit != 0 {
+				t.Errorf("present=%v: action.script registered by path at %s", present, p)
+			}
+		}
+		for _, c := range r.Children {
+			if c.Bits&bit != 0 {
+				t.Errorf("present=%v: action.script's root child registered by path: %+v", present, c)
+			}
+		}
+		if len(pin.anchored) != 1 || pin.anchored[0].rel != ".cache" || pin.anchored[0].bits != bit ||
+			pin.anchored[0].user.Home != home {
+			t.Errorf("present=%v: ~/.cache must be the one anchored root: %+v", present, pin.anchored)
 		}
 		for i, p := range r.Patterns {
 			if r.Anchored&(1<<uint(i)) != 0 && p != "action.script" {
 				t.Errorf("present=%v: %s is anchored", present, p)
 			}
 		}
+	}
+}
+
+func TestPinAnchored(t *testing.T) {
+	u := install.User{Name: "u", Home: t.TempDir(), UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
+	a := anchoredRoot{user: u, rel: ".cache", bits: 4}
+	pin := func() (guard.GlobReservations, []*pinnedAnchor) {
+		r := guard.GlobReservations{Roots: map[string]uint64{}}
+		open := pinAnchored(&r, []anchoredRoot{a})
+		t.Cleanup(func() {
+			for _, p := range open {
+				p.close()
+			}
+		})
+		return r, open
+	}
+
+	// Missing: made 0700 (handed over only once reserved), then reserved by fd with its home child.
+	r, open := pin()
+	fi, err := os.Lstat(filepath.Join(u.Home, ".cache"))
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("~/.cache not made 0700: %v %v", fi, err)
+	}
+	if len(open) != 1 || !open[0].made || r.Roots[fdPath(open[0].root)] != 4 ||
+		!slices.Contains(r.Children, guard.GlobChild{Parent: fdPath(open[0].home), Name: ".cache", Bits: 4}) {
+		t.Fatalf("not pinned: %+v %+v", r.Roots, r.Children)
+	}
+	root, _ := fileID(open[0].root)
+	want, _ := os.Stat(filepath.Join(u.Home, ".cache"))
+	if st := want.Sys().(*syscall.Stat_t); root != (inodeID{st.Dev, st.Ino}) {
+		t.Fatal("the fd pinned is not ~/.cache")
+	}
+	open[0].handOver()
+
+	// Existing: pinned as is, never handed over again.
+	if _, open = pin(); len(open) != 1 || open[0].made {
+		t.Fatalf("an existing ~/.cache was made again: %+v", open)
+	}
+
+	// A symlink is refused, never followed.
+	if err := os.Remove(filepath.Join(u.Home, ".cache")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(u.Home, ".cache")); err != nil {
+		t.Fatal(err)
+	}
+	if r, open = pin(); len(open) != 0 || len(r.Roots) != 0 || len(r.Children) != 0 {
+		t.Fatalf("a symlinked ~/.cache was reserved: %+v %+v", r.Roots, r.Children)
 	}
 }

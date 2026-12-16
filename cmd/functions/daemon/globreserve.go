@@ -17,8 +17,9 @@ import (
 // globs the catalog refresh expands. An entry counts for a user only when one of its locations is
 // a configured resource: that resource's binaries become the only writers of its reserved names
 // (an unconfigured app has no writers, and reserving would lock its own installer out). It also
-// returns the users whose Bun tmp dir is a reserved root (trustManager.reserveGlobs vets it).
-func buildGlobReservations(cfg *daemonconfig.Config, users []install.User) (guard.GlobReservations, []install.User) {
+// returns the roots trustManager.reserveGlobs vets and pins: the users' reserved Bun tmp dirs and
+// the anchored roots.
+func buildGlobReservations(cfg *daemonconfig.Config, users []install.User) (guard.GlobReservations, pinnedRoots) {
 	b := globBuilder{
 		cfg:      cfg,
 		r:        guard.GlobReservations{Roots: map[string]uint64{}, Writers: map[string]uint64{}},
@@ -42,7 +43,21 @@ func buildGlobReservations(cfg *daemonconfig.Config, users []install.User) (guar
 		}
 		return b.r.Children[i].Name < b.r.Children[j].Name
 	})
-	return b.r, b.bun
+	return b.r, b.pin
+}
+
+// pinnedRoots are the roots reserveGlobs opens and vets itself, reserving the inode it vetted.
+type pinnedRoots struct {
+	bun      []install.User
+	anchored []anchoredRoot
+}
+
+// anchoredRoot: where anchored names are reserved for bits, the first fixed component of their
+// globs (~/.cache), registered only at apply (openAnchoredRoot).
+type anchoredRoot struct {
+	user install.User
+	rel  string
+	bits uint64
 }
 
 type globBuilder struct {
@@ -50,7 +65,7 @@ type globBuilder struct {
 	r        guard.GlobReservations
 	bitOf    map[string]int
 	children map[[2]string]uint64
-	bun      []install.User
+	pin      pinnedRoots
 }
 
 func (b *globBuilder) addEntry(e *install.CandidateDir, u install.User) {
@@ -81,10 +96,37 @@ func (b *globBuilder) addEntry(e *install.CandidateDir, u install.User) {
 	for _, g := range e.ReservedNameGlobs(u.Name, u.Home) {
 		b.reserve(g, e.Name+"\x00name\x00"+g.Name, writers)
 	}
-	// Anchored even when the root is missing: the writers then open no such file at all.
 	for _, g := range e.AnchoredNameGlobs(u.Name, u.Home) {
-		b.r.Anchored |= b.reserve(g, e.Name+"\x00anchored\x00"+g.Name, writers)
+		b.reserveAnchored(e, u, g, writers)
 	}
+}
+
+// reserveAnchored reserves g's name at its first fixed component (~/.cache for
+// ~/.cache/JetBrains/action.script), not at its root: a missing root, or one renamed away and
+// recreated, is a directory anyone could have planted in before the next reload registers it.
+// ~/.cache stays where it is (a reserved child of the home, glob_child_denied). Anchored even when
+// it can't be registered: the writers then open no such file at all.
+func (b *globBuilder) reserveAnchored(e *install.CandidateDir, u install.User, g install.TrustGlob, writers []string) {
+	if len(g.Fixed) == 0 || underResource(b.cfg, filepath.Join(g.Home, g.Fixed[0])) {
+		return
+	}
+	if _, _, ok := guard.ParseGlobName(g.Name); !ok {
+		log.Warnf("trust guard: anchored name %s/%s cannot be reserved (only exact, prefix* and *suffix "+
+			"names)", g.Root(), g.Name)
+		return
+	}
+	mask := b.bit(e.Name+"\x00anchored\x00"+g.Name, g.Name)
+	b.r.Anchored |= mask
+	for _, w := range writers {
+		b.r.Writers[w] |= mask
+	}
+	for i := range b.pin.anchored {
+		if a := &b.pin.anchored[i]; a.user.Home == u.Home && a.rel == g.Fixed[0] {
+			a.bits |= mask
+			return
+		}
+	}
+	b.pin.anchored = append(b.pin.anchored, anchoredRoot{user: u, rel: g.Fixed[0], bits: mask})
 }
 
 // reserveBunTmp reserves the shared Bun extraction name (.bun-*) under ~/.cache/app-listener/bun for
@@ -122,7 +164,7 @@ func (b *globBuilder) reserveBunTmp(u install.User) {
 	}
 	b.reserve(g, "\x00bun-shared", writers)
 	if b.r.Roots[g.Root()] != 0 {
-		b.bun = append(b.bun, u)
+		b.pin.bun = append(b.pin.bun, u)
 	}
 }
 
@@ -195,10 +237,9 @@ func (b *globBuilder) reserveExactPath(dir string, comps []string, mask uint64) 
 	}
 }
 
-// reserve returns the bit it granted writers, 0 when it reserved nothing.
-func (b *globBuilder) reserve(g install.TrustGlob, key string, writers []string) uint64 {
+func (b *globBuilder) reserve(g install.TrustGlob, key string, writers []string) {
 	if underResource(b.cfg, g.Root()) {
-		return 0 // that resource's own guard already gates every write below it
+		return // that resource's own guard already gates every write below it
 	}
 	if _, _, ok := guard.ParseGlobName(g.Name); !ok {
 		if g.Lib {
@@ -208,14 +249,13 @@ func (b *globBuilder) reserve(g install.TrustGlob, key string, writers []string)
 			log.Warnf("trust guard: %s/%s cannot be reserved (only exact, prefix* and *suffix names): "+
 				"a same-user plant matching it would be trusted at the next catalog refresh", g.Root(), g.Name)
 		}
-		return 0
+		return
 	}
 	mask := b.bit(key, g.Name)
 	reserveChain(g, mask, b.r.Roots, b.children)
 	for _, w := range writers {
 		b.r.Writers[w] |= mask
 	}
-	return mask
 }
 
 // bit returns key's mask for pattern name, assigning the next bit on first use. Past 64 keys the

@@ -187,6 +187,10 @@ The daemon follows them:
   from `daemon.conf` by the refresh that deletion triggers.
 - A process that creates such a directory without being one of the app's binaries can't plant the
   binary name there (the names are reserved), so nothing it does is admitted.
+- The directories on the way to such a reserved root (`~/.config/discord`, `~/.local/share/Steam`)
+  are reserved in their parents too: only the app's binaries may create, rename or remove them. A
+  root renamed away and recreated would be a new directory, holding whatever was planted in it, that
+  the next reload reserves as the app's own.
 
 Only the sensitive subtrees are guarded (Discord's `Local Storage/`, `Cookies`, ...); the root the
 updater writes to stays unguarded. The code these apps run is not left writable either. These are
@@ -195,13 +199,18 @@ read-only `lib_dir`s that only the app's own binaries may change:
 - Discord's `app-*` version dirs (inside its vault, guarded once unlocked)
 - `~/.vscode`, `~/.vscode-insiders`, `~/.vscode-oss`, `~/.antigravity` (Antigravity 1.x),
   `~/.antigravity-ide` (extensions)
-- `~/.local/share/JetBrains` (plugins), and the IDEs' startup script `plugins/action.script` below
-  `~/.cache/JetBrains` and Android Studio's `~/.cache/Google` (a reserved name: it copies, unzips
-  and deletes any path at the next start). The `plugins` and product dirs on the way stay the
-  user's, so a launcher opens an `action.script` only where it really sits below those dirs: one
-  reached through a symlink or a mount elsewhere is refused (`TRUST DENIED  op=ANCHORED`), as is a
-  project file of that name, one in a system dir moved by `idea.system.path`, and every one while
-  `~/.cache/JetBrains` was missing when the daemon loaded (until the next reload)
+- `~/.local/share/JetBrains` (plugins), and the IDEs' startup script `plugins/action.script` in
+  `~/.cache/JetBrains` and Android Studio's `~/.cache/Google` (it copies, unzips and deletes any
+  path at the next start). The name is reserved anywhere below `~/.cache`: only the IDEs' launchers
+  may create a file of that name there, and a launcher opens one only where it really sits below
+  `~/.cache`. One reached through a symlink or a mount elsewhere is refused (`TRUST DENIED
+  op=ANCHORED`), as is a project file of that name and one in a system dir moved by
+  `idea.system.path`. Reserved at `~/.cache`, not at the product dirs, so a dir made or replaced
+  before a reload holds no plant the reload would adopt. The daemon makes `~/.cache` when it is
+  missing. It reserves nothing while `~/.cache` is a symlink or a FUSE mount, and the launchers then
+  open no `action.script` at all. While JetBrains is configured, only its launchers may rename
+  `~/.cache` or remove it (`rm -rf ~/.cache` empties it but leaves the directory), and only they may
+  move a directory into it from elsewhere
 - `~/.goland`, a GoLand unpacked there: its launcher loads the JARs, runtime and `.vmoptions` in it.
   GoLand's own updater runs as the bundled `java`, which is not a writer, so its patches fail while
   the daemon runs: update through Toolbox, or unpack the new version with the daemon stopped

@@ -1075,6 +1075,32 @@ static __noinline int glob_denied(struct dentry *dir, struct dentry *dentry)
 	return (reserved & ~trust_writer_bits()) != 0;
 }
 
+// glob_child_denied: dentry is a reserved child of dir (a fixed directory on the way to a glob root)
+// and the current exe writes none of its bits. Roots are inode-keyed: a non-writer that renamed or
+// removed one could have a writer recreate it unregistered, plant in it, and have the next reload
+// register the plant (an anchored input, a lib dir the refresh adopts).
+static __noinline int glob_child_denied(struct dentry *dir, struct dentry *dentry)
+{
+	if (!dir || !dentry)
+		return 0;
+	const unsigned char *name = NULL;
+	__u32 n = 0;
+	bpf_probe_read_kernel(&name, sizeof(name), &dentry->d_name.name);
+	bpf_probe_read_kernel(&n, sizeof(n), &dentry->d_name.len);
+	if (!name || !n || n >= GLOB_NAME_MAX)
+		return 0;
+	struct inode *dino = NULL;
+	bpf_probe_read_kernel(&dino, sizeof(dino), &dir->d_inode);
+	struct glob_child_key ck = {};
+	if (!fill_inode_key(dino, &ck.parent))
+		return 0;
+	bpf_probe_read_kernel(ck.s, n & (GLOB_NAME_MAX - 1), name);
+	__u64 *v = bpf_map_lookup_elem(&guard_glob_children, &ck);
+	if (!v || !*v)
+		return 0;
+	return (*v & ~trust_writer_bits()) != 0;
+}
+
 // glob_move_denied: a directory moved under roots it was not already under carries its whole
 // subtree past glob_denied's per-name check (plant outside, mv in).
 static __noinline int glob_move_denied(struct dentry *from_dir, struct dentry *to_dir)
@@ -1464,7 +1490,19 @@ int trust_path_rename(unsigned long long *ctx)
 			return deny_plant(old_dentry);
 		if (dentry_is_dir(new_dentry) && glob_move_denied(new_dir, old_dir))
 			return deny_plant(old_dentry);
+	} else if (glob_child_denied(old_dir, old_dentry)) {
+		return deny_plant(old_dentry);
 	}
+	return 0;
+}
+
+SEC("lsm/path_rmdir")
+int trust_path_rmdir(unsigned long long *ctx)
+{
+	// A reserved child removed, like one renamed away (glob_child_denied).
+	struct dentry *dentry = (struct dentry *)ctx[1];
+	if (glob_child_denied(path_dentry((void *)ctx[0]), dentry))
+		return deny_plant(dentry);
 	return 0;
 }
 

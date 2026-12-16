@@ -2677,10 +2677,9 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 
 	s.Require().Contains(s.readDaemonLog(c), "TRUST DENIED  op=PLANT", "denials must be logged")
 
-	// Renaming the root away is allowed, but recreating it would give an unregistered root.
-	code, out = s.exec(c, []string{"mv", steamCommon, steamCommon + ".old"})
-	s.Require().Equalf(0, code, "renaming the root away is harmless: %s", out)
-	s.assertNotPlanted(c, "root recreation", steamCommon, []string{"mkdir", steamCommon})
+	// Renaming the root away is refused too: Steam would recreate it, a root unregistered (and open to a
+	// plant) until the next reload registers it with the plant inside.
+	s.assertNotPlanted(c, "root renamed away", steamCommon+".old", []string{"mv", steamCommon, steamCommon + ".old"})
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
