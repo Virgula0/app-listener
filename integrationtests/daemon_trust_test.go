@@ -1340,3 +1340,48 @@ func (s *IntegrationSuite) TestDaemon_GolandHomeInstallIsReadOnly() {
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
+
+// Antigravity 1.x (the deb's product.json: dataFolderName .antigravity) runs the extensions in
+// ~/.antigravity inside the whitelisted app, which reads its OAuth token: after the catalog refresh,
+// no other process may change them.
+func (s *IntegrationSuite) TestDaemon_AntigravityExtensionsAreReadOnly() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		app = "/usr/share/antigravity/antigravity"
+		ext = "/root/.antigravity/extensions/pub.ext-1.0.0"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.config/Antigravity/User " +
+		"/usr/share/antigravity " + ext + " && cp " + launchProbeSrc + " " + app + " && echo ok > " + ext +
+		"/extension.js && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && " +
+		"chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.config/Antigravity]\nneed_encryption: false\n"+app)
+
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	if code == 0 {
+		s.awaitLog(c, "configuration reloaded", 60*time.Second)
+	}
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	for _, attack := range []string{
+		"echo evil > " + ext + "/extension.js",
+		"mkdir /root/.antigravity/extensions/evil.ext-1.0.0",
+		"echo '[]' > /root/.antigravity/argv.json",
+	} {
+		code, out = s.exec(c, []string{"sh", "-c", attack + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: a non-writer changed Antigravity's extensions: %s\nrefresh (exit %d):\n%s\n"+
+			"daemon.conf:\n%s", attack, out, code, refresh, conf)
+	}
+	s.Require().Equal("ok", s.steamFile(c, ext+"/extension.js"))
+
+	// Control: Antigravity itself still installs extensions.
+	code, out = s.exec(c, []string{app, "write", ext + "/extension.js"})
+	s.Require().Equalf(0, code, "Antigravity must write its own extensions: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
