@@ -251,8 +251,23 @@ func installSSHAgent(u inst.User) error {
 	if err := disableCompetingAgents(u, unitDirFD); err != nil {
 		return err
 	}
-	log.Infof("ssh-agent enabled for %s (relogin or start manually: systemctl --user start ssh-agent)", u.Name)
+	warnSSHAgentNeedsLogin(u)
 	return installSSHAgentEnv(u)
+}
+
+// warnSSHAgentNeedsLogin says when u's agent starts. The daemon makes and guards its socket
+// directory only at login (`daemon login`, before u's manager runs): started by hand in a session
+// already open, the agent binds in a directory nothing guards, and the daemon refuses ssh its socket.
+func warnSSHAgentNeedsLogin(u inst.User) {
+	runtimeDir := fmt.Sprintf("/run/user/%d", u.UID)
+	if _, err := os.Stat(runtimeDir); err != nil {
+		log.Infof("ssh-agent enabled for %s: it starts at their next login", u.Name)
+		return
+	}
+	log.Warnf("ssh-agent enabled for %s, who is logged in: it starts at their next login. Log out of "+
+		"every session of %s first (or reboot): only a fresh login makes %s/%s guarded. Don't start it "+
+		"by hand now: its socket would be unguarded, and ssh is refused an unguarded agent",
+		u.Name, u.Name, runtimeDir, inst.SSHAgentRuntimeDir)
 }
 
 // dupFD duplicates fd (DescendCreateOwned consumes/closes the fd it is handed, but the caller still

@@ -46,7 +46,7 @@ func (f *facultative) label() string {
 	var s string
 	switch f.kind {
 	case facultativeSSHAgent:
-		s = fmt.Sprintf("ssh-agent for %s: user unit %s, SSH_AUTH_SOCK in the shell startup file",
+		s = fmt.Sprintf("ssh-agent for %s: user unit %s, SSH_AUTH_SOCK in the shell startup files",
 			f.user.Name, inst.SSHAgentUnitPath(f.user.Home))
 		if f.sshGuarded {
 			s += " (~/.ssh is guarded: its config is left as is)"
@@ -136,7 +136,7 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 			out = append(out, facultative{kind: facultativeSSHAgent, user: u,
 				sshGuarded:    inst.PathCovered(filepath.Join(u.Home, ".ssh"), covered),
 				socketGuarded: inst.SSHAgentSocketGuarded(cfg, u),
-				installed:     bytes.Equal(unit, sample) && inst.HasSSHAgentEnv(u)})
+				installed:     bytes.Equal(unit, sample) && inst.SSHAgentEnvCurrent(u)})
 		}
 		if launchers := bunLaunchersOffered(cfg, u); len(launchers) > 0 {
 			_, dirErr := os.Stat(inst.BunTmpDir(u.Home))
