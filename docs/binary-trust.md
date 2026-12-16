@@ -114,7 +114,8 @@ native `claude`.
 
 A launch is **risky** when it has any of:
 
-- environment: `ELECTRON_RUN_AS_NODE`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, or
+- environment: `ELECTRON_RUN_AS_NODE`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, `PKG_EXECPATH`
+  (a Node app built with pkg, like the Bitwarden CLI, runs as plain `node` with it), or
   `NODE_OPTIONS` / `JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` / `JDK_JAVA_OPTIONS` holding anything but
   a short allowlist of harmless options (heap size, warnings, TLS/CA settings, font and UI
   scaling);
