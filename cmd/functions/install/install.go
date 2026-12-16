@@ -194,6 +194,12 @@ func runWizard() error {
 		return err
 	}
 
+	// While the daemon is stopped: once it runs, only its own binary may open a guarded path, and
+	// a first install runs from the copied exe (ensureInstalledBinary), the GUI from its own.
+	if err := cleanOrphanedFscrypt(cfg); err != nil {
+		return err
+	}
+
 	wizard.Stage("Installing services and starting the daemon")
 	if err := deploy(cfgText, sshUsers, bunUsers, editPassword); err != nil {
 		return err
@@ -206,21 +212,19 @@ func runWizard() error {
 	}
 
 	wizard.Stage("Cleaning up")
-	if err := cleanOrphanedFscrypt(cfg); err != nil {
-		return err
-	}
 	// Before the backup prompts: keeping or skipping a backup doesn't make the install incomplete.
 	certifyInstall()
 
 	return cleanupBackups(cfg)
 }
 
-// certifyInstall records the completed install, after which the wizard refuses to run again. Under
-// the GUI the installed binary writes it (see --mark-complete). A failure only loses that refusal,
-// never protection, so it warns instead of failing a finished install.
+// certifyInstall records the completed install, after which the wizard refuses to run again. Unless
+// this process is the installed binary (GUI, or a first install from a copied exe), the installed
+// binary writes it (see --mark-complete): the daemon's self-guard admits only its own exe. A failure
+// only loses that refusal, never protection, so it warns instead of failing a finished install.
 func certifyInstall() {
 	var err error
-	if deploySource == "" {
+	if deploySource == "" && runningInstalledBinary() {
 		err = markInstallComplete()
 	} else {
 		err = systemd.RunCmd(systemd.InstallBinaryPath, "install", "--mark-complete")
@@ -392,28 +396,15 @@ var installedBinaryPath = systemd.InstallBinaryPath
 // That write now happens before first start, but the mismatch is still a footgun for other
 // self-guarded writes. os.SameFile compares dev:ino like the guard.
 func checkRunningBinaryMatchesInstalled() error {
-	installedInfo, err := os.Stat(installedBinaryPath)
-	if err != nil {
+	if _, err := os.Stat(installedBinaryPath); err != nil {
 		return nil //nolint:nilerr // nothing installed yet: ensureInstalledBinary deploys this exact binary next
 	}
 	if deploySource != "" {
 		return checkInstalledMatchesSource()
 	}
-
-	self, err := os.Executable()
-	if err != nil {
+	self, err := runningExe()
+	if err != nil || runningInstalledBinary() {
 		return nil //nolint:nilerr // best-effort: let the wizard proceed and surface any real error itself
-	}
-	if resolved, resolveErr := filepath.EvalSymlinks(self); resolveErr == nil {
-		self = resolved
-	}
-	selfInfo, err := os.Stat(self)
-	if err != nil {
-		return nil //nolint:nilerr // same reasoning
-	}
-
-	if os.SameFile(selfInfo, installedInfo) {
-		return nil
 	}
 	return fmt.Errorf(
 		"this binary (%s) is not the one already installed at %s — `install` leaves an existing binary "+
@@ -424,6 +415,33 @@ func checkRunningBinaryMatchesInstalled() error {
 			"Run 'sudo %s install binary' (or 'app-listener update') first to deploy this binary and "+
 			"restart the daemon on it, then re-run 'sudo app-listener install'",
 		self, installedBinaryPath, self)
+}
+
+// runningExe is this process's executable, symlinks resolved.
+func runningExe() (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(self); resolveErr == nil {
+		self = resolved
+	}
+	return self, nil
+}
+
+// runningInstalledBinary reports whether this process runs installedBinaryPath's inode (dev:ino,
+// like the guard): only that exe gets the daemon's root self access to guarded paths.
+func runningInstalledBinary() bool {
+	self, err := runningExe()
+	if err != nil {
+		return false
+	}
+	selfInfo, err := os.Stat(self)
+	if err != nil {
+		return false
+	}
+	installedInfo, err := os.Stat(installedBinaryPath)
+	return err == nil && os.SameFile(selfInfo, installedInfo)
 }
 
 // checkInstalledMatchesSource is checkRunningBinaryMatchesInstalled for a GUI run: the window is
