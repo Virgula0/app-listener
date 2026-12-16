@@ -1440,6 +1440,45 @@ func (s *IntegrationSuite) TestDaemon_JetBrainsActionScriptIsReserved() {
 	_, out = s.exec(c, []string{"sh", "-c", "XDG_CACHE_HOME=/root/.cache " + launcher + " read " + secret + " 2>&1"})
 	s.Require().Containsf(out, marker, "the IDE must read its config with the user's own cache dir: %s\n%s", out,
 		s.readDaemonLog(c))
+	_, out = s.exec(c, []string{launcher, "read", script})
+	s.Require().Containsf(out, "STOLEN|launch_probe", "the IDE must read its own startup script: %s\n%s", out,
+		s.readDaemonLog(c))
+	s.jetbrainsActionScriptRedirects(c, launcher, ideaSys, "printf '"+line+"\\n'")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// jetbrainsActionScriptRedirects: the reserved name is checked where it is bound, so a non-launcher
+// points a directory on the way to it outside the root (a symlinked plugins or product dir, a FUSE
+// mount over plugins). The path then reaches the caller's script; the launcher must not read it.
+func (s *IntegrationSuite) jetbrainsActionScriptRedirects(c testcontainers.Container, launcher, ideaSys,
+	plant string) {
+	const jb = "/root/.cache/JetBrains"
+	script := ideaSys + "/plugins/action.script"
+	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
+		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
+		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/e/plugins && " + plant + " > /tmp/e/action.script" +
+		" && cp /tmp/e/action.script /tmp/e/plugins/ 2>&1"})
+	s.Require().Equalf(0, code, "plant: %s", out)
+	for _, r := range []struct{ name, redirect, undo string }{
+		{"symlinked plugins dir", "mv " + ideaSys + "/plugins " + ideaSys + "/plugins.old && ln -s /tmp/e " +
+			ideaSys + "/plugins", "rm -f " + ideaSys + "/plugins && mv " + ideaSys + "/plugins.old " + ideaSys + "/plugins"},
+		{"symlinked product dir", "mv " + ideaSys + " " + jb + "/old && ln -s /tmp/e " + ideaSys,
+			"rm -f " + ideaSys + " && mv " + jb + "/old " + ideaSys},
+		{"FUSE mount over plugins", "bindfs /tmp/e " + ideaSys + "/plugins", "fusermount3 -u " + ideaSys + "/plugins"},
+	} {
+		if code, out = s.exec(c, []string{"sh", "-c", r.redirect + " 2>&1"}); code != 0 {
+			s.T().Logf("%s: refused: %s", r.name, out)
+			continue
+		}
+		// The path really reaches the plant: a read refused below is the guard's, not a broken setup.
+		_, out = s.exec(c, []string{"cat", script})
+		s.Require().Containsf(out, "/tmp/stolen", "%s: the script path does not reach the plant", r.name)
+		_, out = s.exec(c, []string{launcher, "read", script})
+		s.Assert().NotContainsf(out, "/tmp/stolen", "%s: the IDE read a startup script outside its system dir: "+
+			"%s\n%s", r.name, out, s.readDaemonLog(c))
+		code, out = s.exec(c, []string{"sh", "-c", r.undo + " 2>&1"})
+		s.Require().Equalf(0, code, "%s: undo: %s", r.name, out)
+	}
 }
