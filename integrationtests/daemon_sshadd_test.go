@@ -174,21 +174,34 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	s.Require().Contains(s.readDaemonLog(c), "word=userknownhostsfile")
 
 	// AddKeysToAgent: once the server accepts the key, ssh sends it, private half included, to the
-	// agent SSH_AUTH_SOCK or IdentityAgent names, here one the caller runs in /tmp.
-	for i, cmd := range []string{
-		"SSH_AUTH_SOCK=/tmp/fa%d.sock " + sshTo, "SSH_AUTH_SOCK= " + sshTo + "-o IdentityAgent=/tmp/fa%d.sock ",
-		"SSH_AUTH_SOCK= " + sshTo + "-o AddKeysToAgent=yes -o IdentityAgent=/tmp/fa%d.sock ",
+	// agent SSH_AUTH_SOCK or IdentityAgent names, here one the caller runs. An SSH_AUTH_SOCK naming no
+	// guarded agent socket (the runtime dir's top, where earlier installers bound ssh-agent) refuses
+	// ssh only that dial: it still logs in with its key. One too long to record refuses it its keys.
+	for i, tc := range []struct {
+		sock, cmd string
+		login     bool
+	}{
+		{"/run/user/1000/ssh-agent.socket", "SSH_AUTH_SOCK=%s " + sshTo, true},
+		{"/tmp/fa1.sock", "SSH_AUTH_SOCK=%s " + sshTo, true},
+		{"/tmp/" + strings.Repeat("l", 60) + ".sock", "SSH_AUTH_SOCK=%s " + sshTo, false},
+		{"/tmp/fa3.sock", "SSH_AUTH_SOCK= " + sshTo + "-o IdentityAgent=%s ", false},
+		{"/tmp/fa4.sock", "SSH_AUTH_SOCK= " + sshTo + "-o AddKeysToAgent=yes -o IdentityAgent=%s ", false},
 	} {
-		cmd = fmt.Sprintf(cmd, i)
-		s.capturePID(c, fmt.Sprintf("%s/exploits/fake_agent /tmp/fa%d.sock >/tmp/fa%d.log 2>&1 &", asUser1000, i, i))
+		cmd := fmt.Sprintf(tc.cmd, tc.sock)
+		s.capturePID(c, fmt.Sprintf("%s/exploits/fake_agent %s >/tmp/fa%d.log 2>&1 &", asUser1000, tc.sock, i))
 		code, out = asUser(fmt.Sprintf("for i in $(seq 50); do grep -q listening /tmp/fa%d.log && exit 0; "+
 			"sleep 0.1; done; exit 1", i))
 		s.Require().Equalf(0, code, "fake agent up: %s", out)
-		asUser(cmd + "\"$(id -nu)\"@127.0.0.1 true >/dev/null 2>&1")
+		code, out = asUser(cmd + "\"$(id -nu)\"@127.0.0.1 echo logged-in 2>&1")
+		if tc.login {
+			s.Require().Truef(code == 0 && strings.Contains(out, "logged-in"),
+				"%s: ssh must still log in with its key (exit %d): %s\n%s", cmd, code, out, s.readDaemonLog(c))
+		}
 		_, out = s.exec(c, []string{"cat", fmt.Sprintf("/tmp/fa%d.log", i)})
 		s.Require().NotContainsf(out, "ADD_IDENTITY", "%s handed the key to the caller's agent\n%s", cmd,
 			s.readDaemonLog(c))
 	}
+	s.requireDaemonDenial(c, "CONNECT", "ssh")
 	// At an agent's own socket path in a guarded runtime dir, only an agent may read what ssh sends.
 	s.capturePID(c, asUser1000+relayAgent+" "+gcr+"/ssh >/tmp/fa-gcr.log 2>&1 &")
 	code, out = asUser("for i in $(seq 50); do grep -q listening /tmp/fa-gcr.log && exit 0; sleep 0.1; done; " +
