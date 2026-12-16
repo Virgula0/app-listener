@@ -251,7 +251,9 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   same way: `ssh` appends its log to the file it names, its `argv[0]` first on a line, so
   `exec -a 'Include id_ed25519 ' ssh -E ~/.ssh/config x@` would write an Include of the key into
   the config. What `ssh` reads as config no whitelisted binary writes at all (see
-  [Catalog](catalog.md)). Also
+  [Catalog](catalog.md)). Also `HOME` set to anything but a login user's own home: `ssh` looks for
+  a relative or `~/` Include of `~/.ssh/config` (`Include config.d/*`) below `$HOME`, so
+  `HOME=/tmp/x ssh` would read a config of its caller's that includes a key. Also
   `-o UserKnownHostsFile`, in any spelling `ssh` reads (`-4oUserKnownHostsFile=x`, any case, a space
   or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
   `ssh` copies every line of that file, a key included when it is a link to one, to a temp file

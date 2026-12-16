@@ -19,7 +19,8 @@ const sshIncludeDepth = 16
 // prints every line of a config it can't parse, so a file it reads as config that anyone can write,
 // or that a whitelisted binary writes (ssh -E, a ssh-keygen .pub through a link), makes ssh print an
 // Include'd key. A config that is a link, or an Include outside location (or one only ssh resolves:
-// %tokens, ${VAR}, ~user), refuses the location: nothing guards the file ssh would read.
+// %tokens, ${VAR}, ~user), refuses the location: nothing guards the file ssh would read. ssh expands a
+// relative or ~/ Include against $HOME, which the catalog keeps at the passwd home ({Env: "HOME"}).
 func sshConfigInputs(location string) (map[string]bool, error) {
 	r := sshConfigScan{location: location, home: filepath.Dir(location), inputs: map[string]bool{}}
 	if err := r.file("config", 0); err != nil {

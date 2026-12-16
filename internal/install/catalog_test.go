@@ -1206,6 +1206,8 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
 			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors")},
 		"codex": {{Env: "OPENAI_BASE_URL"}},
+		// ssh globs the user config's relative Includes against HOME.
+		"ssh": {{Env: "HOME"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
 		"idea":   jetbrainsWant,

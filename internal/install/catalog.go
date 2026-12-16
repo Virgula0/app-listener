@@ -332,8 +332,11 @@ var Catalog = []CandidateDir{
 			// AddKeysToAgent, ssh hands each key it loads to that agent. So with SSH_AUTH_SOCK naming
 			// no guarded agent socket (the daemon's allowedEnv) its dial there must reach one (Dial).
 			// -E appends ssh's log, its argv[0] first on a line, to the file it names: an Include there.
+			// HOME: ssh globs a relative or ~/ Include of the user's config against it, not the passwd
+			// home sshConfigInputs guards (only a login user's own passes, homeEnv).
 			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "EF", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
-				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true}},
+				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true},
+				{Env: "HOME"}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
 			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped
