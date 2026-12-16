@@ -46,6 +46,14 @@ func (c *CandidateDir) NarrowSectionsFor(location string, allow []BinaryRule) []
 		}
 		out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.Narrowed[rel])})
 	}
+	inputs, _ := c.configInputs(location)
+	for _, rel := range slices.Sorted(maps.Keys(inputs)) {
+		p := filepath.Join(location, rel)
+		if fi, err := os.Lstat(p); err != nil || fi.IsDir() != inputs[rel] || !readableTarget(p) {
+			continue
+		}
+		out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.ConfigReaders)})
+	}
 	for _, rel := range slices.Sorted(maps.Keys(c.Readable)) {
 		p := filepath.Join(location, rel)
 		if !readableTarget(p) {
@@ -69,17 +77,47 @@ func readableTarget(p string) bool {
 	return fi.Mode().IsRegular() && ok && st.Nlink == 1
 }
 
-// SeedNarrowed makes c's missing Narrowed directories of location (inside u's home) as u. One made
-// later, by the app, would sit under the location's wider whitelist until a catalog refresh.
+// SeedNarrowed makes c's missing Narrowed directories and ConfigInputs of location (inside u's home)
+// as u. One made later, by the app, would sit under the location's wider whitelist until a catalog
+// refresh; a config input made by a whitelisted binary would carry what that binary wrote.
 func (c *CandidateDir) SeedNarrowed(u User, location string) error {
-	for _, rel := range slices.Sorted(maps.Keys(c.Narrowed)) {
+	seeds := map[string]string{}
+	for rel := range c.Narrowed {
+		seeds[rel] = ""
+	}
+	inputs, _ := c.configInputs(location)
+	for rel, dir := range inputs {
+		seeds[rel] = "\n" // seedPath makes a file holding it; "" makes a directory
+		if dir {
+			seeds[rel] = ""
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(seeds)) {
 		homeRel, err := filepath.Rel(u.Home, filepath.Join(location, rel))
 		if err != nil || homeRel == ".." || strings.HasPrefix(homeRel, "../") {
 			continue // a system location: nothing to make as the user
 		}
-		if err := seedPath(u, homeRel, ""); err != nil {
+		if err := seedPath(u, homeRel, seeds[rel]); err != nil {
 			return fmt.Errorf("seeding %s: %w", filepath.Join(location, rel), err)
 		}
+	}
+	return nil
+}
+
+// configInputs is c.ConfigInputs at location; none without the hook.
+func (c *CandidateDir) configInputs(location string) (map[string]bool, error) {
+	if c.ConfigInputs == nil {
+		return nil, nil
+	}
+	return c.ConfigInputs(location)
+}
+
+// vetConfigInputs refuses a location whose config inputs no section can guard (see ConfigInputs).
+func (c *CandidateDir) vetConfigInputs(location string) error {
+	if _, err := c.configInputs(location); err != nil {
+		return fmt.Errorf("%w: anyone could write a file %s reads as configuration. Keep it and every file it "+
+			"includes as regular files inside %s, then run install (or a catalog refresh) again", err,
+			filepath.Base(location), location)
 	}
 	return nil
 }

@@ -308,6 +308,7 @@ func (s *IntegrationSuite) sshUsernsConfigInclude(c testcontainers.Container, as
 func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
 
 	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
 		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends openssh-client " +
@@ -352,6 +353,10 @@ func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 
 	s.startDaemon(c, "[watch "+ssh+"]\nneed_encryption: false\n/usr/bin/ssh READ,WRITE,DELETE,RENAME,HARDLINK,MKNOD,CONNECT\n"+
 		"/usr/bin/ssh-add\n/usr/bin/ssh-agent\n/usr/bin/ssh-keygen\n")
+	// The section as the catalog makes it (its [narrow] of the config included).
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	s.Require().Equalf(0, code, "refresh: %s", refresh)
+	s.awaitLog(c, "configuration reloaded", 60*time.Second)
 	for _, a := range attacks {
 		_, attackOut := asUser(a.cmd + " 2>&1")
 		_, out = asUser("ssh -G x 2>&1")

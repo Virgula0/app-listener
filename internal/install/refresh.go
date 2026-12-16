@@ -74,6 +74,34 @@ func RefreshCatalog(confText string, cfg *daemonconfig.Config, users []User, opt
 	return confText, changes, nil
 }
 
+// refreshEntry is the catalog entry and user of a section (nil for a user section, kept as is), its
+// config inputs vetted.
+func refreshEntry(sectionPath string, users []User, opts RefreshOptions) (*CandidateDir, *User) {
+	entry, user := ResolveCatalogEntry(sectionPath, users)
+	if entry == nil {
+		log.Infof("keeping user section as-is: %s", sectionPath)
+		return nil, nil
+	}
+	refreshConfigInputs(entry, user, sectionPath, opts)
+	return entry, user
+}
+
+// refreshConfigInputs warns about a section whose config inputs can't be guarded (it stays guarded:
+// dropping it would be worse) and, in the daemon's own refresh, which may write the tree, makes the
+// ones missing since install.
+func refreshConfigInputs(entry *CandidateDir, user *User, sectionPath string, opts RefreshOptions) {
+	if vetErr := entry.vetConfigInputs(sectionPath); vetErr != nil {
+		log.Warnf("%s stays guarded, but %v", sectionPath, vetErr)
+		return
+	}
+	if !opts.KeepExisting {
+		return
+	}
+	if seedErr := entry.SeedNarrowed(*user, sectionPath); seedErr != nil {
+		log.Warnf("refresh: %v", seedErr)
+	}
+}
+
 // RefreshSection re-expands one resource's section if it matches a catalog entry; false for a
 // user-added section. A live re-scan that comes back EMPTY for an encrypted section that listed
 // binaries is refused (vault locked, or this binary isn't the running daemon's): persisting it
@@ -83,12 +111,10 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	// The SECTION path is what the text helpers address: the group root for grouped sections.
 	sectionPath := r.EncryptionRootOrPath()
 	change = SectionChange{Section: sectionPath}
-	entry, user := ResolveCatalogEntry(sectionPath, users)
+	entry, user := refreshEntry(sectionPath, users, opts)
 	if entry == nil {
-		log.Infof("keeping user section as-is: %s", sectionPath)
 		return confText, change, false, nil
 	}
-
 	candidate := Candidate{User: *user, Entry: *entry, Path: sectionPath}
 	old := ParseSectionWhitelist(confText, sectionPath)
 	fresh, encrypted, err := opts.Scan(r, candidate.FilterExistingWhitelist)

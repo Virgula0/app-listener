@@ -84,6 +84,13 @@ with the catalog, never in the guard. Add your own in
   `~/.local/share/opencode/opencode.db`, which the entry guards. opencode runs `git` on its snapshot
   repositories in the same directory, and `git` is never whitelisted (it would print the database), so
   snapshots fail while the directory is guarded.
+- **`~/.ssh/config`.** `ssh` prints every line of a config it can't parse, a key it includes too,
+  so the SSH entry makes `~/.ssh/config` and every file it includes inside `~/.ssh` (a directory
+  for an `Include config.d/*`) [`[narrow]`](config-reference.md#narrow-path) sections only `ssh` may
+  read, and creates an empty config when there is none. Edit them through `edit-protected`. A
+  config that is a symlink, or that includes a file outside `~/.ssh` (OrbStack's, Colima's), or one
+  only `ssh` can resolve (`%d`, `${VAR}`), leaves `~/.ssh` unguarded: `install` says why and skips
+  it. Move the file into `~/.ssh` (or copy what the include holds) and run `install` again.
 - **File copiers on `~/.ssh`.** The SSH entry whitelists neither `scp`, `sftp` nor `sftp-server`:
   each copies or serves whatever file its caller names, the keys included. Their `ssh` child does the
   reading they need, so `scp` and `sftp` keep working. A section an older installer wrote may still

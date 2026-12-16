@@ -246,7 +246,11 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   caller's choosing.
 - `ssh`: `-F`, in any cluster of short options (`-4F/tmp/c`): `ssh` prints every line of a
   config file it can't parse, so `ssh -F ~/.ssh/id_ed25519 -G x` would print the key. Also matched
-  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself. Also
+  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself. Also `-E`, the
+  same way: `ssh` appends its log to the file it names, its `argv[0]` first on a line, so
+  `exec -a 'Include id_ed25519 ' ssh -E ~/.ssh/config x@` would write an Include of the key into
+  the config. What `ssh` reads as config no whitelisted binary writes at all (see
+  [Catalog](catalog.md)). Also
   `-o UserKnownHostsFile`, in any spelling `ssh` reads (`-4oUserKnownHostsFile=x`, any case, a space
   or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
   `ssh` copies every line of that file, a key included when it is a link to one, to a temp file

@@ -78,6 +78,11 @@ type CandidateDir struct {
 	// made: one missing is left out until a refresh finds it, its files staying under the location's
 	// list.
 	Readable map[string]map[string][]string
+	// ConfigInputs lists what of a location the app parses as configuration and no whitelisted
+	// binary may write (location-relative path -> directory?), each a [narrow] granting ConfigReaders,
+	// made when missing (a 0700 directory, a file holding a newline). An error refuses the location.
+	ConfigInputs  func(location string) (map[string]bool, error)
+	ConfigReaders map[string][]string
 	// Libs are extra libraries the entry's whitelisted binaries may load (`allow_lib`). Only needed
 	// for user-writable libraries at FIXED paths an app dlopen()s: root-owned system libs are
 	// auto-trusted and in-tree ones trusted by location. %HOME%/%USER% expand. Per-launch ephemeral
@@ -316,13 +321,18 @@ var Catalog = []CandidateDir{
 			"/usr/lib/ssh/ssh-pkcs11-helper":       nil,
 			"/usr/lib/openssh/ssh-session-cleanup": nil,
 		},
+		// ssh prints every line of a config it can't parse (a key it Includes too): only ssh reads the
+		// config and what it Includes, and nothing writes them (see sshConfigInputs).
+		ConfigInputs:  sshConfigInputs,
+		ConfigReaders: map[string][]string{"ssh": {"READ"}},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
 			// UserKnownHostsFile: with UpdateHostKeys, ssh copies every line of that file (a link to a
 			// key) to a temp file beside the name, then renames it over the link. IdentityAgent: with
 			// AddKeysToAgent, ssh hands each key it loads to that agent. So with SSH_AUTH_SOCK naming
 			// no guarded agent socket (the daemon's allowedEnv) its dial there must reach one (Dial).
-			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
+			// -E appends ssh's log, its argv[0] first on a line, to the file it names: an Include there.
+			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "EF", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
 				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
@@ -1401,9 +1411,14 @@ func Discover(user User) []Candidate {
 			continue
 		}
 		for _, path := range entry.PathsFor(home, user.Name) {
-			if _, err := os.Lstat(path); err == nil {
-				out = append(out, Candidate{User: user, Entry: *entry, Path: path})
+			if _, err := os.Lstat(path); err != nil {
+				continue
 			}
+			if err := entry.vetConfigInputs(path); err != nil {
+				log.Warnf("not guarding %s: %v", path, err)
+				continue
+			}
+			out = append(out, Candidate{User: user, Entry: *entry, Path: path})
 		}
 	}
 	return out
