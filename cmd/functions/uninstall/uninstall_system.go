@@ -43,6 +43,8 @@ func revertSystemFiles(keepGUI bool) error {
 		editprotected.LegacyHashFile,
 		binledger.DefaultPath,
 		binledger.JournalPath(binledger.DefaultPath),
+		systemd.PinStatePath,
+		systemd.TempGrantJournalPath,
 	}, systemd.LegacyCatalogRefreshFiles()...) {
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
 			continue

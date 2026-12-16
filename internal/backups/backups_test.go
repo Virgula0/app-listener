@@ -85,3 +85,33 @@ func TestFindUnstattableResources(t *testing.T) {
 		t.Fatalf("find = %+v, want %s and %s", got, file, vault)
 	}
 }
+
+// A decryption's ciphertext leftover is offered for deletion only, never as a restorable backup.
+func TestFindLeftoversNeverBackups(t *testing.T) {
+	root := t.TempDir()
+	withBackup := filepath.Join(root, "gnupg")
+	decrypted := filepath.Join(root, "ssh")
+	for _, p := range []string{withBackup + fscrypt.BackupSuffix, decrypted + fscrypt.CiphertextSuffix} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := filepath.Join(root, "daemon.conf") // does not exist: no installed config
+	users := func() ([]install.User, error) { return nil, nil }
+	catalog := func([]install.User) []string { return []string{withBackup, decrypted} }
+
+	backups, err := find(conf, users, catalog)
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if len(backups) != 1 || backups[0].Path != withBackup {
+		t.Fatalf("find = %+v, want only %s", backups, withBackup)
+	}
+	leftovers, err := findLeftovers(conf, users, catalog)
+	if err != nil {
+		t.Fatalf("findLeftovers: %v", err)
+	}
+	if len(leftovers) != 1 || leftovers[0] != decrypted+fscrypt.CiphertextSuffix {
+		t.Fatalf("findLeftovers = %v, want only %s", leftovers, decrypted+fscrypt.CiphertextSuffix)
+	}
+}

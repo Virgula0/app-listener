@@ -9,6 +9,8 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+
+	"github.com/Virgula0/app-listener/internal/systemd"
 )
 
 // pinStateFile records which pin generation (and PID) this process's CONFIG guards (the [watch]
@@ -20,7 +22,7 @@ import (
 // Lives beside fscrypt.key and binaries.db in the self-guarded /etc/app-listener (ModeReadOnly,
 // selfProtectSpecs). pid+gen aren't secret, but their INTEGRITY matters, which the RO self-guard
 // provides once a daemon runs (only the app-listener binary may overwrite it).
-const pinStateFileProd = "/etc/app-listener/pin-state.json"
+const pinStateFileProd = systemd.PinStatePath
 
 // pinStateFile is pinStateFileProd in production; tests point it at a temp file.
 var pinStateFile = pinStateFileProd

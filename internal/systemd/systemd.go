@@ -32,6 +32,10 @@ const (
 	// SystemConfigDir and SystemConfigPath hold the installed daemon config.
 	SystemConfigDir  = "/etc/app-listener"
 	SystemConfigPath = "/etc/app-listener/daemon.conf"
+	// PinStatePath and TempGrantJournalPath are daemon state (cmd/functions/daemon pinstate.go,
+	// tempjournal.go) that uninstall removes.
+	PinStatePath         = "/etc/app-listener/pin-state.json"
+	TempGrantJournalPath = "/etc/app-listener/temp-grants.json"
 	// SystemdDir is the system unit directory.
 	SystemdDir = "/etc/systemd/system"
 	// DaemonServiceName is the systemd unit name (without .service).
@@ -171,6 +175,12 @@ func RunCmd(prog string, args ...string) error {
 		return fmt.Errorf("%s %s: %w\n%s", prog, strings.Join(args, " "), err, out)
 	}
 	return nil
+}
+
+// UserCtl runs systemctl on user's own service manager (systemctl --user --machine=<user>@), which
+// fails when the user has no running session.
+func UserCtl(user string, args ...string) error {
+	return RunCmd("systemctl", append([]string{"--user", "--machine=" + user + "@"}, args...)...)
 }
 
 // SystemctlOutput runs a read-only systemctl query (trimmed, "" on failure).
