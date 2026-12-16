@@ -1188,6 +1188,12 @@ func TestCatalogRetiredPatternsAreNotProduced(t *testing.T) {
 // Extension loaders, env and config flags that redirect an agent's token or load a config of its
 // caller's choosing, a multicall's embedded tools, and a browser's headless and remote-control switches.
 func TestCatalogAgentLaunchRules(t *testing.T) {
+	// The remote-dev and Code With Me hosts serve the IDE, editor included, to whoever holds the join
+	// link they print; qodana, duplocate and dump-shared-index write out what they read of a project.
+	jetbrainsWant := []daemonconfig.LaunchRule{deny("installPlugins"), deny("ideScript"), deny("mcpServer"),
+		deny("inspect"), deny("installFrontendPlugins"), deny("remoteDevHost"), deny("serverMode"),
+		deny("splitMode"), deny("rdserver-headless"), deny("cwmHost"), deny("cwmHostNoLobby"), deny("qodana"),
+		deny("duplocate"), deny("dump-shared-index")}
 	has := func(name string, want daemonconfig.LaunchRule) bool {
 		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool {
 			return r.Env == want.Env && r.Argv0 == want.Argv0 && slices.Equal(r.Words, want.Words) && !r.Warn &&
@@ -1202,8 +1208,8 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		"codex": {{Env: "OPENAI_BASE_URL"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
-		"idea":   {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
-		"studio": {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
+		"idea":   jetbrainsWant,
+		"studio": jetbrainsWant,
 		// --command runs an editor command (open_file, select_all, copy: the file on the clipboard).
 		"sublime_text": flagRules(false, "--command"),
 		// .NET host and runtime knobs that load the caller's code into the process.
