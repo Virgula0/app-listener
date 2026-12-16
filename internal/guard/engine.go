@@ -309,6 +309,10 @@ func (e *engine) startLocked() error {
 		e.stopLocked()
 		return err
 	}
+	if err := e.syncAgentPathsLocked(); err != nil {
+		e.stopLocked()
+		return err
+	}
 	e.setPortNetNSLocked()
 	e.setBusPidNSLocked()
 

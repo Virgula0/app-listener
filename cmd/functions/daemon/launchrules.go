@@ -125,16 +125,27 @@ func homeEnv(users []install.User) []string {
 // socket in a guarded section (install.AgentSocketsIn): ssh hands a key it loads to that agent
 // (AddKeysToAgent), and only an agent may serve those sections' sockets (guard.WithAgentSockets).
 func agentSocketEnv(cfg *daemonconfig.Config) []string {
-	out := []string{sshAuthSock + "="}
+	socks := agentSocketPaths(cfg)
+	out := make([]string, 0, len(socks)+1)
+	out = append(out, sshAuthSock+"=")
+	for _, sock := range socks {
+		out = append(out, sshAuthSock+"="+sock)
+	}
+	return out
+}
+
+// agentSocketPaths are the agent sockets SSH_AUTH_SOCK may name (agentSocketEnv). The guard also
+// refuses ssh a listener at one of them outside every guarded tree (guard.AddAgentSocketPaths).
+func agentSocketPaths(cfg *daemonconfig.Config) []string {
+	var out []string
 	for _, root := range sectionRoots(cfg) {
 		for _, sock := range install.AgentSocketsIn(root) {
-			a := sshAuthSock + "=" + sock
-			if len(a) > daemonconfig.MaxAllowEnvLen {
+			if len(sshAuthSock)+1+len(sock) > daemonconfig.MaxAllowEnvLen {
 				log.Warnf("daemon: agent socket %s: too long for a launch rule; ssh naming it in "+
 					"SSH_AUTH_SOCK is refused its keys", logging.SanitizeText(sock))
 				continue
 			}
-			out = append(out, a)
+			out = append(out, sock)
 		}
 	}
 	return out

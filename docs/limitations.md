@@ -173,7 +173,11 @@ over a channel the guard doesn't see answers whoever asks:
   a user known only to `sssd` or LDAP `ssh-add` fails (`nscd` is skipped, local users work). `ssh`
   with `AddKeysToAgent` sends the same key to its agent: it may name only an agent socket the
   catalog guards (`SSH_AUTH_SOCK`), and a listener another program made in those sections gets
-  nothing from it either. Its other sockets (ControlMaster, X11, forwards) are not judged. Any
+  nothing from it either. The path alone proves nothing (a FUSE mount or a mount in a user
+  namespace over `/run/user/<uid>` puts any listener there): dialing one of those paths, `ssh` must
+  reach a socket inside a guarded tree, or the connect is refused (`DAEMON DENIED op=CONNECT
+  comm=ssh resource=unguarded-socket`). Its other sockets (ControlMaster, X11, forwards) are not
+  judged. Any
   `gpg-agent` counts as an agent, including one a program starts on a home directory of its own,
   and `gpg-agent` hands its keys to any client that asks (see [Whitelisted programs that disclose on request](#whitelisted-programs-that-disclose-on-request)).
 - **Secret scopes.** The gate covers gnome-keyring's Secret Service only:

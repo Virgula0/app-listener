@@ -520,6 +520,9 @@ func loadDaemonConfig() (string, *daemonconfig.Config, error) {
 	if _, err := guard.ConfigureInodeCapacity(cfg.MaxInodes); err != nil {
 		return "", nil, fmt.Errorf("%w: config %s: %w", constants.ErrCriticalStartup, configPath, err)
 	}
+	if err := guard.AddAgentSocketPaths(agentSocketPaths(cfg)); err != nil {
+		return "", nil, fmt.Errorf("%w: config %s: %w", constants.ErrCriticalStartup, configPath, err)
+	}
 	return configPath, cfg, nil
 }
 
@@ -635,6 +638,11 @@ func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault
 		return "", nil, resolveErr
 	}
 	awaitReloadGate()
+	// Old and new paths both listed until the commit, before the new guards admit ssh.
+	if err := guard.AddAgentSocketPaths(agentSocketPaths(cfg)); err != nil {
+		pending.lockRoots(vault)
+		return "", nil, err
+	}
 	// Verdicts judge the new config against the running trust plan: a new line's creator must be an
 	// updater of its resource now (binaryVetter.decide).
 	vet.begin(cfg)
@@ -646,6 +654,9 @@ func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault
 	if reloadErr := d.Reload(cfg.Resources, newGuards); reloadErr != nil {
 		pending.lockRoots(vault)
 		return "", nil, reloadErr
+	}
+	if err := guard.PruneAgentSocketPaths(agentSocketPaths(cfg)); err != nil {
+		log.Warnf("daemon: %v", err)
 	}
 	// Reload committed: the usecase now owns the new roots (locked on Stop); the deferred
 	// pending.stop retires the ephemeral guards.

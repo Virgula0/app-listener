@@ -256,7 +256,8 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   one's exact path, up to 63 bytes with the name), and `-o IdentityAgent`: with `AddKeysToAgent`,
   `ssh` hands each key it loads to that agent. In those sections only an agent program
   (`ssh-agent`, `gpg-agent`, `gcr-ssh-agent`, `1password`) may read what `ssh` sends: a socket unit
-  binding the agent's path for another program gets nothing.
+  binding the agent's path for another program gets nothing. `ssh` dialing one of those paths must
+  reach a socket inside a guarded tree, so a mount over the runtime dir can't put a listener there.
 - `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
   Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
   file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`

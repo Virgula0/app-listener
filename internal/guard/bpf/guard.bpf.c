@@ -1530,24 +1530,81 @@ static __always_inline __u8 current_unix_role(void)
 	return r ? *r : 0;
 }
 
+// guard_agent_paths: the agent socket paths SSH_AUTH_SOCK may name (userspace's agentSocketEnv),
+// NUL-padded. A path proves nothing: a mount over an ancestor (FUSE, a user namespace) or a chroot
+// puts any listener there. So a UNIX_AGENT_CLIENT's connect dialing one (guard_agent_dials, set at
+// socket_connect, before the unix hooks resolve the peer) must reach a guarded socket, whose
+// server end is then agents-only whatever its resource.
+#define AGENT_PATH_MAX 64
+struct agent_path {
+	char p[AGENT_PATH_MAX];
+};
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 64);
+	__type(key, struct agent_path);
+	__type(value, __u8);
+} guard_agent_paths SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, __u8);
+} guard_agent_dials SEC(".maps");
+
+static __always_inline bool agent_dialed(struct sock *sk)
+{
+	__u8 *d = sk ? bpf_sk_storage_get(&guard_agent_dials, sk, 0, 0) : NULL;
+	return d && *d;
+}
+
+// note_agent_dial records whether a UNIX_AGENT_CLIENT's connect names an agent path. sun_path is
+// read up to addrlen, as the kernel resolves it; no storage for a hit: refused.
+static __noinline int note_agent_dial(struct sock *sk, struct sockaddr *addr, int addrlen)
+{
+	struct agent_path k = {};
+	__u16 family = 0;
+	if (!sk || !addr || addrlen <= (int)offsetof(struct sockaddr_un, sun_path))
+		return 0;
+	bpf_probe_read_kernel(&family, sizeof(family), &addr->sa_family);
+	if (family != AF_UNIX || !(current_unix_role() & UNIX_AGENT_CLIENT))
+		return 0;
+	__u32 n = addrlen - offsetof(struct sockaddr_un, sun_path);
+	if (n > AGENT_PATH_MAX - 1)
+		n = AGENT_PATH_MAX - 1;
+	bpf_probe_read_kernel_str(k.p, (n & (AGENT_PATH_MAX - 1)) + 1, ((struct sockaddr_un *)addr)->sun_path);
+	if (!bpf_map_lookup_elem(&guard_agent_paths, &k)) {
+		__u8 *d = bpf_sk_storage_get(&guard_agent_dials, sk, 0, 0);
+		if (d)
+			*d = 0;
+		return 0;
+	}
+	__u8 *d = bpf_sk_storage_get(&guard_agent_dials, sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+	if (!d)
+		return emit_process_denial(GUARD_REASON_CONFINED, EVENT_CONNECT, NULL, 0, 0, GUARD_RES_GLOBAL);
+	*d = 1;
+	return 0;
+}
+
 // unguarded_peer: sk reaches a socket outside every guarded tree (or an abstract or unbound one).
 // Out of line: one body for both unix hooks.
-static __noinline int unguarded_peer(void)
+static __noinline int unguarded_peer(struct sock *sk)
 {
-	if (!(current_unix_role() & UNIX_CONFINED))
+	if (!(current_unix_role() & UNIX_CONFINED) && !agent_dialed(sk))
 		return 0;
 	return emit_process_denial(GUARD_REASON_CONFINED, EVENT_CONNECT, NULL, 0, 0, GUARD_RES_GLOBAL);
 }
 
 // confine_peer tags newsk, a UNIX_CONFINED exe's connection's server end (a UNIX_AGENT_CLIENT's
-// to a socket in res, an agent_sockets resource), for agents only. No newsk (a datagram) or no
-// storage: refused.
-static __noinline int confine_peer(struct sock *newsk, __u32 res)
+// to a socket in res, an agent_sockets resource, or dialed at an agent path), for agents only. No
+// newsk (a datagram) or no storage: refused.
+static __noinline int confine_peer(struct sock *sk, struct sock *newsk, __u32 res)
 {
 	__u8 role = current_unix_role();
 	if (!(role & UNIX_CONFINED)) {
 		struct res_config *cfg = bpf_map_lookup_elem(&guard_res_config, &res);
-		if (!(role & UNIX_AGENT_CLIENT) || (cfg && !cfg->agent_sockets))
+		if (!(role & UNIX_AGENT_CLIENT) || (cfg && !cfg->agent_sockets && !agent_dialed(sk)))
 			return 0;
 	}
 	__u8 *t = newsk ? bpf_sk_storage_get(&guard_agent_conns, newsk, 0, BPF_SK_STORAGE_GET_F_CREATE) : NULL;
@@ -1574,20 +1631,20 @@ static __always_inline int judge_unix_connect(struct emit_args *ea, struct sock 
 	struct dentry *dentry = NULL;
 	struct inode *inode = NULL;
 	if (!peer)
-		return unguarded_peer();
+		return unguarded_peer(sk);
 	bpf_probe_read_kernel(&dentry, sizeof(dentry), &((struct unix_sock *)peer)->path.dentry);
 	if (!dentry)
-		return unguarded_peer();
+		return unguarded_peer(sk);
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
 	if (off_guarded_fs(dentry, inode) || !is_guarded_access(dentry, inode, &res))
-		return unguarded_peer();
+		return unguarded_peer(sk);
 	int ret = check_and_emit(EVENT_CONNECT, dentry, NULL, false, NULL, false, false, res);
 	if (ret)
 		return ret;
 	ret = mark_conn(sk, res, EVENT_CONNECT);
 	if (ret)
 		return ret;
-	return confine_peer(newsk, res);
+	return confine_peer(sk, newsk, res);
 }
 
 static __noinline __u32 unmarked_port_res(struct sock *sk); // the loopback-port section below
@@ -2858,6 +2915,8 @@ int guard_socket_connect(unsigned long long *ctx)
 	struct emit_args ea_buf = {};
 	struct socket *sock = (struct socket *)ctx[0];
 	struct sock *sk = sock ? sock->sk : NULL;
+	if (sk && sk->__sk_common.skc_family == AF_UNIX)
+		return note_agent_dial(sk, (struct sockaddr *)ctx[1], (int)ctx[2]);
 	__u32 res = port_connect_res(sock, sk, (struct sockaddr *)ctx[1], (int)ctx[2]);
 	if (res == GUARD_RES_NONE)
 		return 0;

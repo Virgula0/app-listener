@@ -1,11 +1,14 @@
 package guard
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
+	cilium "github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
@@ -118,4 +121,71 @@ func (e *engine) syncUnixRolesLocked() error {
 		}
 	}
 	return nil
+}
+
+// agentPaths is guard_agent_paths's content (under sharedEngine.mu), re-listed in a fresh engine.
+var agentPaths = map[string]bool{}
+
+// AddAgentSocketPaths lists the agent socket paths SSH_AUTH_SOCK may name: an AgentClientNames
+// binary dialing one must reach a guarded socket, which a path alone can't prove (a mount or a
+// chroot puts any listener there). Call before any guard admits such a binary.
+func AddAgentSocketPaths(paths []string) error {
+	e := &sharedEngine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, p := range paths {
+		k, err := agentPathKey(p)
+		if err != nil {
+			return err
+		}
+		if e.objs.GuardAgentPaths != nil {
+			if err := e.objs.GuardAgentPaths.Put(k, uint8(1)); err != nil {
+				return fmt.Errorf("listing agent socket %s: %w", p, err)
+			}
+		}
+		agentPaths[p] = true
+	}
+	return nil
+}
+
+// PruneAgentSocketPaths drops every listed path not in keep (a stale one only refuses more).
+func PruneAgentSocketPaths(keep []string) error {
+	e := &sharedEngine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for p := range agentPaths {
+		if slices.Contains(keep, p) {
+			continue
+		}
+		if e.objs.GuardAgentPaths != nil {
+			k, _ := agentPathKey(p)
+			if err := e.objs.GuardAgentPaths.Delete(k); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
+				return fmt.Errorf("unlisting agent socket %s: %w", p, err)
+			}
+		}
+		delete(agentPaths, p)
+	}
+	return nil
+}
+
+func (e *engine) syncAgentPathsLocked() error {
+	for p := range agentPaths {
+		k, _ := agentPathKey(p)
+		if err := e.objs.GuardAgentPaths.Put(k, uint8(1)); err != nil {
+			return fmt.Errorf("listing agent socket %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// agentPathKey is p as the kernel's sun_path, NUL-padded (guard.bpf.c struct agent_path).
+func agentPathKey(p string) (GuardAgentPath, error) {
+	var k GuardAgentPath
+	if !filepath.IsAbs(p) || len(p) >= len(k.P) || strings.IndexByte(p, 0) >= 0 {
+		return k, fmt.Errorf("agent socket %q: not an absolute path under %d bytes", p, len(k.P))
+	}
+	for i := range len(p) {
+		k.P[i] = int8(p[i]) //nolint:gosec // byte reinterpreted as a C char
+	}
+	return k, nil
 }
