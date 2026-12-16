@@ -1481,4 +1481,5 @@ func (s *IntegrationSuite) jetbrainsActionScriptRedirects(c testcontainers.Conta
 		code, out = s.exec(c, []string{"sh", "-c", r.undo + " 2>&1"})
 		s.Require().Equalf(0, code, "%s: undo: %s", r.name, out)
 	}
+	s.Assert().Contains(s.readDaemonLog(c), "op=ANCHORED")
 }

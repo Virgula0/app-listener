@@ -190,7 +190,11 @@ read-only `lib_dir`s that only the app's own binaries may change:
   `~/.antigravity-ide` (extensions)
 - `~/.local/share/JetBrains` (plugins), and the IDEs' startup script `plugins/action.script` below
   `~/.cache/JetBrains` and Android Studio's `~/.cache/Google` (a reserved name: it copies, unzips
-  and deletes any path at the next start)
+  and deletes any path at the next start). The `plugins` and product dirs on the way stay the
+  user's, so a launcher opens an `action.script` only where it really sits below those dirs: one
+  reached through a symlink or a mount elsewhere is refused (`TRUST DENIED  op=ANCHORED`), as is a
+  project file of that name, one in a system dir moved by `idea.system.path`, and every one while
+  `~/.cache/JetBrains` was missing when the daemon loaded (until the next reload)
 - `~/.goland`, a GoLand unpacked there: its launcher loads the JARs, runtime and `.vmoptions` in it.
   GoLand's own updater runs as the bundled `java`, which is not a writer, so its patches fail while
   the daemon runs: update through Toolbox, or unpack the new version with the daemon stopped

@@ -51,6 +51,7 @@ const (
 	trustBunfig      uint32 = 8
 	trustProfile     uint32 = 9
 	trustProfileMark uint32 = 10
+	trustAnchored    uint32 = 11
 )
 
 // TrustGuard owns guard_trusted_files and the daemon-wide trusted-binary/library protections
@@ -593,6 +594,26 @@ func procCaller(pid uint32) string {
 	return "  commFullPath=" + exe(self) + "  parentFullPath=" + parent
 }
 
+// trustDenials are the reports whose op and reason are fixed text.
+var trustDenials = map[uint32][2]string{
+	trustWriteblock: {"WRITE", "a non-whitelisted process tried to modify a protected binary"},
+	trustPlant:      {"PLANT", "only the owning app's binaries may create or modify a file a catalog glob reserves"},
+	trustSuspect: {"PRELOADED",
+		"this process mapped untrusted code before its binary was whitelisted; restart it"},
+	trustLaunch: {"LAUNCH", "this process was started with an env var or flag that runs other code in it " +
+		"(NODE_OPTIONS, ELECTRON_RUN_AS_NODE, JAVA_TOOL_OPTIONS, --inspect, --remote-debugging-port, " +
+		"--load-extension); start it without"},
+	trustBunfig: {"BUNFIG", "this Bun app runs the preload of any bunfig.toml in its working directory, so it " +
+		"never reads a secret; rebuild it with --no-compile-autoload-bunfig"},
+	trustProfile: {"PROFILE", "this browser runs on a profile outside its guarded tree (--profile, " +
+		"--user-data-dir, HOME), whose settings or extensions are its caller's; it and what it starts never " +
+		"read a secret"},
+	trustAnchored: {"ANCHORED", "the app reads this file only below its own directory: a symlink or mount on " +
+		"the way leads to another file"},
+	trustLibload: {"LIBLOAD", "a whitelisted binary tried to exec-map an untrusted file " +
+		"(not root-owned, not in a guarded tree, not allow_lib, not its app's reserved library)"},
+}
+
 func (t *TrustGuard) readLoop() {
 	matched := argvMatches{}
 	for {
@@ -609,33 +630,11 @@ func (t *TrustGuard) readLoop() {
 		}
 		comm, path := logging.SanitizeText(cStr(ev.Comm[:])), logging.SanitizeText(cStr(ev.Path[:]))
 		switch ev.Kind {
-		case trustWriteblock:
-			logTrustDenied("WRITE", comm, ev.PID, ev.UID, path,
-				"a non-whitelisted process tried to modify a protected binary")
-		case trustPlant:
-			logTrustDenied("PLANT", comm, ev.PID, ev.UID, path,
-				"only the owning app's binaries may create or modify a file a catalog glob reserves")
-		case trustSuspect:
-			logTrustDenied("PRELOADED", comm, ev.PID, ev.UID, path,
-				"this process mapped untrusted code before its binary was whitelisted; restart it")
-		case trustLaunch:
-			logTrustDenied("LAUNCH", comm, ev.PID, ev.UID, path,
-				"this process was started with an env var or flag that runs other code in it "+
-					"(NODE_OPTIONS, ELECTRON_RUN_AS_NODE, JAVA_TOOL_OPTIONS, --inspect, --remote-debugging-port, "+
-					"--load-extension); start it without")
 		case trustArgv:
 			logTrustDenied("ARGV", comm+procCaller(ev.PID), ev.PID, ev.UID, matched.label(ev.PID, path),
 				"launched with arguments or env a launch rule denies")
 		case trustArgvMatch:
 			matched.note(ev.PID, path)
-		case trustBunfig:
-			logTrustDenied("BUNFIG", comm, ev.PID, ev.UID, path,
-				"this Bun app runs the preload of any bunfig.toml in its working directory, so it never "+
-					"reads a secret; rebuild it with --no-compile-autoload-bunfig")
-		case trustProfile:
-			logTrustDenied("PROFILE", comm, ev.PID, ev.UID, path,
-				"this browser runs on a profile outside its guarded tree (--profile, --user-data-dir, "+
-					"HOME), whose settings or extensions are its caller's; it and what it starts never read a secret")
 		case trustProfileMark:
 			log.Warnf("trust guard: PROFILE comm=%s pid=%d uid=%d anchor=%s%s: a browser started on a profile "+
 				"outside its guarded tree is refused its secrets for life", comm, ev.PID, ev.UID, path, procCaller(ev.PID))
@@ -643,9 +642,11 @@ func (t *TrustGuard) readLoop() {
 			log.Warnf("trust guard: ARGV comm=%s pid=%d uid=%d word=%s: a warn-only launch rule matched",
 				comm, ev.PID, ev.UID, path)
 		default:
-			logTrustDenied("LIBLOAD", comm, ev.PID, ev.UID, path,
-				"a whitelisted binary tried to exec-map an untrusted file "+
-					"(not root-owned, not in a guarded tree, not allow_lib, not its app's reserved library)")
+			d, ok := trustDenials[ev.Kind]
+			if !ok {
+				d = trustDenials[trustLibload]
+			}
+			logTrustDenied(d[0], comm, ev.PID, ev.UID, path, d[1])
 		}
 	}
 }

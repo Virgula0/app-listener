@@ -75,6 +75,7 @@
 #define TRUST_BUNFIG 8     // a code-suspect TRUSTED_BUNFIG process opened a guarded file (marked at exec)
 #define TRUST_PROFILE 9    // the same, marked for running on a profile its caller made
 #define TRUST_PROFILE_MARK 10 // a browser locked or opened a profile anchor outside every secret root
+#define TRUST_ANCHORED 11  // an app opened its anchored input outside every root reserving it
 
 struct inode_key {
 	__u64 dev;
@@ -229,6 +230,15 @@ struct {
 	__type(key, struct inode_key);
 	__type(value, __u64);
 } guard_glob_root_writers SEC(".maps");
+
+// guard_glob_anchored[0]: the bits of anchored input names. A writer of one opens a matching name
+// only below a root reserving it for that bit (trust_input_misplaced).
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} guard_glob_anchored SEC(".maps");
 
 // #1 updater scoping. A bit is one set of resources (userspace assigns them): a protected file
 // carries the bits of the resources whitelisting it, an exe the bits of the resources it may update.
@@ -882,17 +892,28 @@ static __always_inline void fill_path(struct dentry *dentry, char *out)
 	}
 }
 
-static __always_inline void emit(struct dentry *dentry, __u32 kind)
+// trust_emit: one global body for every report: the path walk inlined at each site cost ~200k
+// verifier steps apiece (1M-insn budget).
+__noinline int trust_emit(__u64 d, __u32 kind)
 {
 	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
 	if (!e)
-		return;
+		return 0;
 	e->pid = bpf_get_current_pid_tgid() >> 32;
 	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
 	e->kind = kind;
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
-	fill_path(dentry, e->path);
+	fill_path((struct dentry *)d, e->path);
 	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+// A hook's ctx dentry is a typed pointer, which a global function refuses: pass it as a scalar.
+static __always_inline void emit(struct dentry *dentry, __u32 kind)
+{
+	__u64 d = 0;
+	bpf_probe_read_kernel(&d, sizeof(d), &dentry);
+	trust_emit(d, kind);
 }
 
 // --- #3: reserved glob names ---
@@ -1088,6 +1109,41 @@ static __noinline int glob_lib_trusted(struct dentry *dentry)
 	if (!dir || dir == dentry)
 		return 0;
 	return (glob_root_bits(dir) & bits) != 0;
+}
+
+// trust_input_misplaced: d's name is an anchored input of the current exe's app, and no ancestor
+// root reserves it for that app: it emits and returns 1. The name is checked only where it is bound,
+// so a directory on the way symlinked or mounted elsewhere (a FUSE mount root has no parent) reaches
+// a caller's file. Global, so the verifier checks it once (1M-insn budget).
+__noinline int trust_input_misplaced(__u64 d)
+{
+	struct dentry *dentry = (struct dentry *)d;
+	if (!dentry)
+		return 0;
+	__u32 zero = 0;
+	__u64 *anchored = bpf_map_lookup_elem(&guard_glob_anchored, &zero);
+	if (!anchored)
+		return 0;
+	__u64 bits = *anchored;
+	if (!bits)
+		return 0;
+	bits &= current_writer_bits(); // before the name probes: most opens are by no writer
+	if (!bits)
+		return 0;
+	const unsigned char *name = NULL;
+	__u32 n = 0;
+	bpf_probe_read_kernel(&name, sizeof(name), &dentry->d_name.name);
+	bpf_probe_read_kernel(&n, sizeof(n), &dentry->d_name.len);
+	if (!name || !n)
+		return 0;
+	bits &= glob_name_bits(name, n);
+	if (!bits)
+		return 0;
+	struct dentry *dir = dentry_parent(dentry);
+	if (dir && dir != dentry && (glob_root_bits(dir) & bits))
+		return 0;
+	emit(dentry, TRUST_ANCHORED);
+	return 1;
 }
 
 static __always_inline int deny_plant(struct dentry *dentry)
@@ -1440,8 +1496,12 @@ int trust_file_open(unsigned long long *ctx)
 		int r = suspect_denied(dentry, (f_mode & FMODE_WRITE) != 0);
 		if (r)
 			return r;
-		if (!creds_overridden() && trust_profile_anchor(dentry_parent(dentry), dentry))
-			return -EPERM;
+		if (!creds_overridden()) {
+			if (trust_profile_anchor(dentry_parent(dentry), dentry))
+				return -EPERM;
+			if (trust_input_misplaced((__u64)dentry))
+				return -EPERM;
+		}
 	}
 
 	if (!(f_mode & FMODE_WRITE))

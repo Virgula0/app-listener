@@ -118,6 +118,10 @@ type CandidateDir struct {
 	// updater trusts as input: reserved below dir for the entry's binaries (guard_trust.bpf.c #3), so
 	// no other process creates, replaces or writes one. Unlike ReservedLibs, never loadable code.
 	ReservedNames []string
+	// AnchoredNames are ReservedNames the app reaches through directories below dir that a same-user
+	// process can point elsewhere (a symlink, a FUSE mount): reserved as ReservedNames, and the
+	// entry's binaries may open such a name only where it really sits below dir (guard_trust.bpf.c).
+	AnchoredNames []string
 	// BunLaunchers marks a Bun-based app whose runtime extracts a native library to
 	// $TMPDIR/.bun-<uid>-<hash>.so and dlopen()s it — untrustable on world-writable /tmp. The listed
 	// command names get a $TMPDIR-scoping launcher wrapper at install (opt-in), pointing them at the
@@ -634,8 +638,9 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"),
 		// At startup the IDE runs <system dir>/plugins/action.script (StartupActionScriptManager):
 		// copy, unzip and delete, any path, as the launcher. System dirs: ~/.cache/JetBrains/<product>,
-		// Android Studio's ~/.cache/Google/AndroidStudio<version>.
-		ReservedNames: []string{"%HOME%/.cache/JetBrains/action.script", "%HOME%/.cache/Google/action.script"},
+		// Android Studio's ~/.cache/Google/AndroidStudio<version>. Anchored: plugins and the product
+		// dir are the user's to symlink.
+		AnchoredNames: []string{"%HOME%/.cache/JetBrains/action.script", "%HOME%/.cache/Google/action.script"},
 		// Starters that run the caller's code or files: see jetbrainsStarters.
 		LaunchRules: jetbrainsLaunchRules()},
 	// Config (~/.config/zed) and data (~/.local/share/zed, holds the auth token): one resource, two

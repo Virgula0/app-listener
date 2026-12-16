@@ -36,6 +36,8 @@ type GlobReservations struct {
 	Children []GlobChild
 	// Writers maps an executable to the bits it may bind.
 	Writers map[string]uint64
+	// Anchored are input bits whose writers open a matching name only below a root reserving it.
+	Anchored uint64
 }
 
 // GlobChild reserves Name directly inside Parent for Bits.
@@ -161,6 +163,10 @@ func (t *TrustGuard) SetGlobReservations(r GlobReservations) error {
 	}
 	if err := syncMap(t.objs.GuardGlobChildren, children); err != nil {
 		return fmt.Errorf("glob children: %w", err)
+	}
+	// After the roots: an anchored bit whose root is not in yet refuses the app its own input.
+	if err := t.objs.GuardGlobAnchored.Put(uint32(0), r.Anchored); err != nil {
+		return fmt.Errorf("glob anchored: %w", err)
 	}
 	log.Infof("trust guard: %d reserved glob name(s) under %d root(s), %d writer(s)",
 		len(r.Patterns), len(roots), len(writers))

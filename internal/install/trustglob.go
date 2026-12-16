@@ -9,7 +9,7 @@ import (
 // TrustGlob is a Whitelist/LibDirWriters glob under a home whose matches the catalog refresh turns
 // into trust grants. Fixed are the wildcard-free components between Home and the first wildcard
 // one; Name is the last component. The daemon reserves Name below Root (guard_trust.bpf.c #3).
-// Lib marks a ReservedLibs pattern, Input a ReservedNames one.
+// Lib marks a ReservedLibs pattern, Input a ReservedNames or AnchoredNames one.
 type TrustGlob struct {
 	Home  string
 	Fixed []string
@@ -76,6 +76,11 @@ func (c *CandidateDir) ReservedLibGlobs(user, home string) []TrustGlob {
 // ReservedNameGlobs returns the entry's %HOME% ReservedNames patterns for one user.
 func (c *CandidateDir) ReservedNameGlobs(user, home string) []TrustGlob {
 	return reservedGlobs(c.ReservedNames, false, user, home)
+}
+
+// AnchoredNameGlobs returns the entry's %HOME% AnchoredNames patterns for one user.
+func (c *CandidateDir) AnchoredNameGlobs(user, home string) []TrustGlob {
+	return reservedGlobs(c.AnchoredNames, false, user, home)
 }
 
 func reservedGlobs(pats []string, lib bool, user, home string) []TrustGlob {

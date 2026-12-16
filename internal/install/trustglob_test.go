@@ -3,6 +3,7 @@ package install
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,7 +65,8 @@ func TestCatalogTrustGlobsAreReservable(t *testing.T) {
 				t.Errorf("%s: library pattern %s needs a wildcard-free %%HOME%% directory", e.Name, p)
 			}
 		}
-		for _, g := range append(e.TrustGlobs("u", home), e.ReservedLibGlobs("u", home)...) {
+		for _, g := range slices.Concat(e.TrustGlobs("u", home), e.ReservedLibGlobs("u", home),
+			e.ReservedNameGlobs("u", home), e.AnchoredNameGlobs("u", home)) {
 			if inOwnTree(e, g.Root()) {
 				continue
 			}
@@ -77,7 +79,7 @@ func TestCatalogTrustGlobsAreReservable(t *testing.T) {
 				}
 			}
 			names[g.Name] = true
-			if g.Lib {
+			if g.Lib || g.Input {
 				bits[e.Name+"\x00"+g.Name] = true
 			} else {
 				bits[g.Name] = true
@@ -95,7 +97,7 @@ func TestCatalogTrustGlobsAreReservable(t *testing.T) {
 	if len(affixes) > 8 {
 		t.Errorf("%d prefix/suffix shapes; guard_trust.bpf.c probes at most 8", len(affixes))
 	}
-	if !names["steamwebhelper"] || !names["Discord"] || !names["*.node"] {
+	if !names["steamwebhelper"] || !names["Discord"] || !names["*.node"] || !names["action.script"] {
 		t.Errorf("expected the Steam and Discord globs to be reserved, got %v", names)
 	}
 }

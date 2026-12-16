@@ -462,3 +462,36 @@ func TestBuildGlobReservations_MissingInputRootNotWidened(t *testing.T) {
 		}
 	}
 }
+
+// The IDE reaches action.script through directories the user may symlink: only the anchored bit
+// makes its launchers refuse one found outside ~/.cache/JetBrains, and a missing root keeps it.
+func TestBuildGlobReservations_JetBrainsActionScriptAnchored(t *testing.T) {
+	for _, present := range []bool{true, false} {
+		home := t.TempDir()
+		cache := filepath.Join(home, ".cache/JetBrains")
+		mkdirs(t, filepath.Join(home, ".cache"))
+		if present {
+			mkdirs(t, cache)
+		}
+		cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
+			{Path: filepath.Join(home, ".config/JetBrains"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/idea"}}},
+			{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
+		}}
+		r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+		bit := bitOf(t, r, "action.script")
+		if r.Anchored&bit == 0 {
+			t.Errorf("present=%v: action.script is not anchored: %b", present, r.Anchored)
+		}
+		if r.Writers["/usr/bin/idea"]&bit == 0 || r.Writers["/usr/bin/ssh"]&bit != 0 {
+			t.Errorf("present=%v: only the launcher writes action.script: %v", present, r.Writers)
+		}
+		if present && r.Roots[cache]&bit == 0 {
+			t.Errorf("action.script not reserved below %s: %v", cache, r.Roots)
+		}
+		for i, p := range r.Patterns {
+			if r.Anchored&(1<<uint(i)) != 0 && p != "action.script" {
+				t.Errorf("present=%v: %s is anchored", present, p)
+			}
+		}
+	}
+}
