@@ -1378,8 +1378,9 @@ func TestCatalogHomeRelocationRules(t *testing.T) {
 		"code":          {"HOME", "XDG_CONFIG_HOME", "VSCODE_EXTENSIONS", "VSCODE_PORTABLE", "VSCODE_APPDATA"},
 		"code-insiders": {"HOME", "VSCODE_EXTENSIONS"}, "codium": {"HOME", "VSCODE_EXTENSIONS"},
 		"cursor": {"HOME", "VSCODE_EXTENSIONS"}, "antigravity": {"HOME"}, "antigravity-ide": {"HOME"},
-		"idea": {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}, "goland": {"XDG_DATA_HOME"},
-		"gh": {"GH_CONFIG_DIR", "HOME", "XDG_CONFIG_HOME"}, "Discord": {"HOME", "XDG_CONFIG_HOME"}, "gnome-keyring-daemon": {"HOME", "XDG_DATA_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
+		"idea": {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"}, "goland": {"XDG_DATA_HOME"},
+		"studio": {"XDG_CACHE_HOME"},
+		"gh":     {"GH_CONFIG_DIR", "HOME", "XDG_CONFIG_HOME"}, "Discord": {"HOME", "XDG_CONFIG_HOME"}, "gnome-keyring-daemon": {"HOME", "XDG_DATA_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
 	} {
 		rules := CatalogLaunchRules(name)
 		for _, env := range envs {

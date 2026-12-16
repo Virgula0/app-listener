@@ -188,7 +188,9 @@ read-only `lib_dir`s that only the app's own binaries may change:
 - Discord's `app-*` version dirs (inside its vault, guarded once unlocked)
 - `~/.vscode`, `~/.vscode-insiders`, `~/.vscode-oss`, `~/.antigravity` (Antigravity 1.x),
   `~/.antigravity-ide` (extensions)
-- `~/.local/share/JetBrains` (plugins)
+- `~/.local/share/JetBrains` (plugins), and the IDEs' startup script `plugins/action.script` below
+  `~/.cache/JetBrains` and Android Studio's `~/.cache/Google` (a reserved name: it copies, unzips
+  and deletes any path at the next start)
 - `~/.goland`, a GoLand unpacked there: its launcher loads the JARs, runtime and `.vmoptions` in it.
   GoLand's own updater runs as the bundled `java`, which is not a writer, so its patches fail while
   the daemon runs: update through Toolbox, or unpack the new version with the daemon stopped

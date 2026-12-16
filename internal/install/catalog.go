@@ -632,6 +632,10 @@ var Catalog = []CandidateDir{
 		LibDirRelPaths: []string{".local/share/JetBrains", ".goland"},
 		LibDirWriters: append(jetbrainsLauncherPaths(),
 			"%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"),
+		// At startup the IDE runs <system dir>/plugins/action.script (StartupActionScriptManager):
+		// copy, unzip and delete, any path, as the launcher. System dirs: ~/.cache/JetBrains/<product>,
+		// Android Studio's ~/.cache/Google/AndroidStudio<version>.
+		ReservedNames: []string{"%HOME%/.cache/JetBrains/action.script", "%HOME%/.cache/Google/action.script"},
 		// Starters that run the caller's code or files: see jetbrainsStarters.
 		LaunchRules: jetbrainsLaunchRules()},
 	// Config (~/.config/zed) and data (~/.local/share/zed, holds the auth token): one resource, two
@@ -1086,11 +1090,12 @@ var jetbrainsStarters = []daemonconfig.LaunchRule{
 }
 
 // jetbrainsLaunchRules: the starters, and homeRelocation: the launcher finds the user's vmoptions
-// (-javaagent) in XDG_CONFIG_HOME, the IDE its plugins in XDG_DATA_HOME.
+// (-javaagent) in XDG_CONFIG_HOME, the IDE its plugins in XDG_DATA_HOME and its startup
+// action.script in XDG_CACHE_HOME.
 func jetbrainsLaunchRules() map[string][]daemonconfig.LaunchRule {
 	m := make(map[string][]daemonconfig.LaunchRule, len(jetbrainsLauncherNames))
 	for _, n := range jetbrainsLauncherNames {
-		m[n] = slices.Concat(jetbrainsStarters, homeRelocation)
+		m[n] = slices.Concat(jetbrainsStarters, homeRelocation, []daemonconfig.LaunchRule{{Env: "XDG_CACHE_HOME"}})
 	}
 	return m
 }

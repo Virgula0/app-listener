@@ -295,7 +295,8 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   `/home/u/.local/share`, from `/etc/passwd` when the daemon loads): VS Code, Insiders, VSCodium,
   Cursor and the Antigravity apps (extensions in `~/.vscode`, user data in `~/.config/Code`), also
   refused `VSCODE_EXTENSIONS`, `VSCODE_PORTABLE` and `VSCODE_APPDATA`; the JetBrains launchers (the
-  user's vmoptions, which can add a `-javaagent`, and the plugins); Discord (its modules),
+  user's vmoptions, which can add a `-javaagent`, and the plugins), also refused `XDG_CACHE_HOME`
+  but the user's `~/.cache` (the IDE runs the `plugins/action.script` it finds there at startup); Discord (its modules),
   Insomnia (its plugins) and `gnome-keyring-daemon` (its keyrings: as the
   [Secret Service](config-reference.md#secret_service) provider on a caller's dir, it would keep
   what apps store from then on where the caller reads it; marked, it can't reach the relay). An unset variable passes; a value longer than a launch rule key (63

@@ -101,14 +101,15 @@ func allowedEnv(cfg *daemonconfig.Config) []string {
 	return out
 }
 
-// homeEnv returns HOME, XDG_CONFIG_HOME and XDG_DATA_HOME at each user's passwd home and its
+// homeEnv returns HOME and the XDG config, data and cache dirs at each user's passwd home and its
 // defaults below it: install.CatalogLaunchRules refuses any other value to an app that loads code
 // from there (VS Code, JetBrains, Discord), so a caller can't point it at a dir of its own.
 func homeEnv(users []install.User) []string {
 	var out []string
 	for _, u := range users {
 		for _, a := range []string{"HOME=" + u.Home, "XDG_CONFIG_HOME=" + filepath.Join(u.Home, ".config"),
-			"XDG_DATA_HOME=" + filepath.Join(u.Home, ".local", "share")} {
+			"XDG_DATA_HOME=" + filepath.Join(u.Home, ".local", "share"),
+			"XDG_CACHE_HOME=" + filepath.Join(u.Home, ".cache")} {
 			if len(a) > daemonconfig.MaxAllowEnvLen {
 				log.Warnf("daemon: %s: too long for a launch rule; apps that load code from it launch marked "+
 					"with it set", logging.SanitizeText(a))

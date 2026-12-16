@@ -103,7 +103,7 @@ func TestRefuseUnfitLaunchRules(t *testing.T) {
 func TestHomeEnvAllowsEachUsersOwnDirs(t *testing.T) {
 	got := homeEnv([]install.User{{Name: "u", Home: "/home/u"}, {Name: "l", Home: "/home/" + strings.Repeat("l", 40)}})
 	for _, want := range []string{"HOME=/home/u", "XDG_CONFIG_HOME=/home/u/.config", "XDG_DATA_HOME=/home/u/.local/share",
-		"HOME=/home/" + strings.Repeat("l", 40)} {
+		"XDG_CACHE_HOME=/home/u/.cache", "HOME=/home/" + strings.Repeat("l", 40)} {
 		if !slices.Contains(got, want) {
 			t.Errorf("%s not allowed: %v", want, got)
 		}
