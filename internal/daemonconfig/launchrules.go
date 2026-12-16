@@ -31,6 +31,10 @@ type LaunchRule struct {
 	// Per rule: one parser can mix them (Firefox's -MOZ_LOG is case-sensitive).
 	FoldCase   bool
 	EitherDash bool
+	// Dial (catalog only, with Env): the variable names a socket the binary hands secrets to (ssh's
+	// SSH_AUTH_SOCK). A value no allowed one matches doesn't mark the launch: the guard judges that
+	// process's dial to it as an agent's, which must reach a guarded socket (env_dial.h).
+	Dial bool
 }
 
 // ShortOpts (catalog only): getopt letters refused anywhere in an option cluster before one of
@@ -54,7 +58,7 @@ const (
 func (r *LaunchRule) Same(o *LaunchRule) bool {
 	return r.Path == o.Path && r.Env == o.Env && r.Warn == o.Warn && r.Profile == o.Profile &&
 		r.Argv0 == o.Argv0 && r.Keyword == o.Keyword && r.FoldCase == o.FoldCase && r.EitherDash == o.EitherDash &&
-		slices.Equal(r.Words, o.Words)
+		r.Dial == o.Dial && slices.Equal(r.Words, o.Words)
 }
 
 // applyLaunchRule records `deny_args|warn_args <path> <word>...`, `deny_env|warn_env <path> <NAME>`

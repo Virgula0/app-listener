@@ -49,6 +49,28 @@ func TestEncodeLaunchSet(t *testing.T) {
 	}
 }
 
+func TestEncodeEnvRuleDialPrecedence(t *testing.T) {
+	dial := daemonconfig.LaunchRule{Env: "SSH_AUTH_SOCK", Dial: true}
+	for _, tc := range []struct {
+		rules []daemonconfig.LaunchRule
+		want  uint64
+	}{
+		{[]daemonconfig.LaunchRule{dial}, argvDial},
+		{[]daemonconfig.LaunchRule{dial, {Env: "SSH_AUTH_SOCK", Warn: true}}, argvDial},
+		// A [launch_rules] deny_env on the same variable keeps marking.
+		{[]daemonconfig.LaunchRule{dial, {Env: "SSH_AUTH_SOCK"}}, argvDeny},
+	} {
+		rules, allowed, _ := canonLaunchRules(tc.rules, nil)
+		words, _, err := encodeLaunchSet(rules, allowed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := words[argvEntry{argvEnv, "SSH_AUTH_SOCK"}]; got != tc.want {
+			t.Errorf("%+v: %d, want %d", tc.rules, got, tc.want)
+		}
+	}
+}
+
 func TestEncodeLaunchSet_RefusesTooMany(t *testing.T) {
 	var rules []daemonconfig.LaunchRule
 	for i := range argvRules + 1 {

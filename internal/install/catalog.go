@@ -319,11 +319,11 @@ var Catalog = []CandidateDir{
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
 			// UserKnownHostsFile: with UpdateHostKeys, ssh copies every line of that file (a link to a
-			// key) to a temp file beside the name, then renames it over the link. SSH_AUTH_SOCK (but
-			// a guarded agent socket, the daemon's allowedEnv) and IdentityAgent: with AddKeysToAgent,
-			// ssh hands each key it loads to that agent.
+			// key) to a temp file beside the name, then renames it over the link. IdentityAgent: with
+			// AddKeysToAgent, ssh hands each key it loads to that agent. So with SSH_AUTH_SOCK naming
+			// no guarded agent socket (the daemon's allowedEnv) its dial there must reach one (Dial).
 			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
-				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK"}},
+				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
 			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped

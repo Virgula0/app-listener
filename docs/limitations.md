@@ -21,8 +21,8 @@ by root, the routes to a config of the caller's choosing. With `UpdateHostKeys`,
 known_hosts file it was told to use by copying every line to a temp file beside the name: the
 catalog refuses `ssh -o UserKnownHostsFile` in every spelling. With `AddKeysToAgent` (which
 `install` writes to `~/.ssh/config`), `ssh` hands each key it loads to the agent `SSH_AUTH_SOCK` or
-`-o IdentityAgent` names: the catalog refuses `ssh` an `SSH_AUTH_SOCK` other than a guarded agent
-socket, and `-o IdentityAgent`. `ssh-keygen -R` and `-H` copy the
+`-o IdentityAgent` names: the catalog refuses `ssh -o IdentityAgent`, and `ssh` reaches the agent
+`SSH_AUTH_SOCK` names only when it is a socket inside a guarded tree. `ssh-keygen -R` and `-H` copy the
 known_hosts file they rewrite to a temp file beside the name they were given, so a link in `/tmp`
 to a key puts a copy of the key in `/tmp`: the catalog refuses them with `-f`. `ssh-keygen -c` and
 `-p` save the key they loaded back to its name after a prompt, so a link swapped during the prompt
@@ -171,12 +171,12 @@ over a channel the guard doesn't see answers whoever asks:
   socket unit systemd binds, an `ssh -L` forward) accepts the connection, but its reads are refused
   (`resource=agent-only-connection`). Its own user lookup is refused the same way as `/tmp`, so for
   a user known only to `sssd` or LDAP `ssh-add` fails (`nscd` is skipped, local users work). `ssh`
-  with `AddKeysToAgent` sends the same key to its agent: it may name only an agent socket the
-  catalog guards (`SSH_AUTH_SOCK`), and a listener another program made in those sections gets
-  nothing from it either. The path alone proves nothing (a FUSE mount or a mount in a user
-  namespace over `/run/user/<uid>` puts any listener there): dialing one of those paths, `ssh` must
-  reach a socket inside a guarded tree, or the connect is refused (`DAEMON DENIED op=CONNECT
-  comm=ssh resource=unguarded-socket`). Its other sockets (ControlMaster, X11, forwards) are not
+  with `AddKeysToAgent` sends the same key to its agent: dialing the socket `SSH_AUTH_SOCK` names,
+  or one the catalog guards, it must reach a socket inside a guarded tree, or the connect is
+  refused (`DAEMON DENIED op=CONNECT comm=ssh resource=unguarded-socket`) and `ssh` goes on with
+  its key files alone. A path proves nothing (a FUSE mount or a mount in a user namespace over
+  `/run/user/<uid>` puts any listener there), and a listener another program made in a guarded
+  tree gets nothing from it either. Its other sockets (ControlMaster, X11, forwards) are not
   judged. Any
   `gpg-agent` counts as an agent, including one a program starts on a home directory of its own,
   and `gpg-agent` hands its keys to any client that asks (see [Whitelisted programs that disclose on request](#whitelisted-programs-that-disclose-on-request)).
@@ -297,11 +297,12 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 |---|---|---|---|
 | `ssh` | `-F <any file>`, in any option cluster (`-4F/tmp/c`), also in a remote command (`ssh host ls -F`) and through `GIT_SSH_COMMAND="ssh -F ..."` | `ssh` prints each line of a config it can't parse, a private key included | Put the settings in `~/.ssh/config`, or pass them as `-o Option=value` |
 | `ssh` | `-o UserKnownHostsFile=<any file>`, in any spelling (`-oUserKnownHostsFile`, `-o 'userknownhostsfile /dev/null'`), also `/dev/null`, which `vagrant ssh` passes | With `UpdateHostKeys`, `ssh` copies every line of that file, a key included when it is a link to one, to a temp file beside the name | Set `UserKnownHostsFile` in a `Host` block of `~/.ssh/config` (through `edit-protected`) |
-| `ssh` | `SSH_AUTH_SOCK` set to anything but an agent socket the catalog guards (`$XDG_RUNTIME_DIR/ssh-agent/socket`, `gcr/ssh`, `gnupg/S.gpg-agent.ssh`, `~/.1password/agent.sock`): `eval $(ssh-agent)` in `/tmp`, an agent forwarded into this host; `-o IdentityAgent` | With `AddKeysToAgent`, `ssh` hands each key it loads, private half included, to that agent | Use the catalog's agent; set `IdentityAgent` in `~/.ssh/config` (through `edit-protected`) |
+| `ssh` | `-o IdentityAgent`; `SSH_AUTH_SOCK` longer than 63 bytes, or set twice | With `AddKeysToAgent`, `ssh` hands each key it loads, private half included, to that agent | Set `IdentityAgent` in `~/.ssh/config` (through `edit-protected`); use the catalog's agent (`$XDG_RUNTIME_DIR/ssh-agent/socket`) |
 | `sshd` | Any run by a user other than root (`sshd -t -f <file>`) | `sshd -t -f` prints the file it names line by line | Run it as root |
 | `ssh-keygen` | `-R` or `-H` with `-f <any file>`, in any option cluster (`-Hf`), also the `ssh-keygen -f ~/.ssh/known_hosts -R host` that `ssh` suggests | They copy every line of the file named, a key included, to a temp file beside that name | `ssh-keygen -R host` (no `-f`) |
 | `ssh-keygen` | `-c` and `-p` (change a key's comment or passphrase) | They save the key back to the name given after a prompt: a link swapped meanwhile gets the plaintext key | Stop the daemon, change it, start it again |
 | `ssh-add` | Talking to an agent outside a guarded tree (`eval $(ssh-agent)` in `/tmp`) | It would hand the key it read to that socket | Use the catalog's `ssh-agent` |
+| `ssh` | Using an agent outside a guarded tree (`SSH_AUTH_SOCK` in `/tmp`, at the top of `/run/user/<uid>` where earlier releases bound `ssh-agent`, or forwarded into this host). `ssh` still logs in with its key files, but neither loads a key into that agent nor signs with one | With `AddKeysToAgent` it would hand that socket each key it loads | Rerun `app-listener install` for its `ssh-agent` unit and point `SSH_AUTH_SOCK` at `$XDG_RUNTIME_DIR/ssh-agent/socket` |
 | Chrome, Chromium, Brave | `--headless`, `--dump-dom`, `--screenshot`, `--print-to-pdf` | A headless browser prints or renders any file it reads | Run automation on a separate profile (`--user-data-dir=/tmp/p`) |
 | Firefox | `--headless`, `--screenshot`, `MOZ_HEADLESS=1` | Same | Run automation on a separate profile (`firefox --profile /tmp/p`) |
 | Browsers | `--remote-debugging-port`/`-pipe`, and for Firefox `--marionette`, `--start-debugger-server`, `--jsdebugger` | Whoever connects drives the browser and reads its cookies | Run Selenium, Playwright or Puppeteer on a separate profile |

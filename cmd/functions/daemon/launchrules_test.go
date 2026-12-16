@@ -114,3 +114,21 @@ func TestHomeEnvAllowsEachUsersOwnDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSocketEnvLeavesOutWhatDoesNotFit(t *testing.T) {
+	short := "/run/user/1000/ssh-agent"
+	mid := "/home/" + strings.Repeat("u", 26) + "/.gnupg" // its S.gpg-agent.ssh: 55 bytes
+	long := "/home/" + strings.Repeat("u", 40) + "/.gnupg"
+	cfg := &daemonconfig.Config{RuntimePaths: []string{short},
+		Resources: []daemonconfig.Resource{{Path: mid}, {Path: long}}}
+	paths := agentSocketPaths(cfg)
+	if !slices.Equal(paths, []string{short + "/socket", mid + "/S.gpg-agent.ssh"}) {
+		t.Fatalf("paths = %v: each one the guard's key holds, nothing longer", paths)
+	}
+	// An unlisted value is judged as a dial (the catalog's Dial rule), so a socket too long for an
+	// allowed value only drops out of the list.
+	env := agentSocketEnv(cfg)
+	if !slices.Equal(env, []string{"SSH_AUTH_SOCK=", "SSH_AUTH_SOCK=" + short + "/socket"}) {
+		t.Fatalf("env = %v", env)
+	}
+}

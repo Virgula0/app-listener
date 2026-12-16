@@ -21,6 +21,7 @@ const (
 	argvKeyword  uint32 = 7
 	argvDeny     uint64 = 1
 	argvWarn     uint64 = 2
+	argvDial     uint64 = 3
 	argvRules           = daemonconfig.MaxLaunchRules
 	argvWords           = daemonconfig.MaxLaunchRuleWords
 	argvSetsMax         = 1024
@@ -165,11 +166,14 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// encodeEnvRule maps an env rule's name to argvDeny, or argvWarn while every rule naming it warns.
+// encodeEnvRule maps an env rule's name to argvDeny if any rule naming it denies, else argvDial if
+// one dials, else argvWarn.
 func encodeEnvRule(words map[argvEntry]uint64, r *daemonconfig.LaunchRule) {
 	switch e := (argvEntry{argvEnv, r.Env}); {
-	case !r.Warn:
+	case !r.Warn && !r.Dial:
 		words[e] = argvDeny
+	case r.Dial && words[e] != argvDeny:
+		words[e] = argvDial
 	case words[e] == 0:
 		words[e] = argvWarn
 	}
@@ -267,8 +271,8 @@ func canonLaunchRules(rules []daemonconfig.LaunchRule, allowEnv []string) (canon
 		if r.Short != nil {
 			short = r.Short.Deny + "/" + r.Short.Args + "/" + r.Short.With + "/" + r.Short.Line
 		}
-		return fmt.Sprintf("%s\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.RootOnly, short,
-			r.Profile, r.Argv0, r.Keyword, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
+		return fmt.Sprintf("%s\x00%t\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.Dial,
+			r.RootOnly, short, r.Profile, r.Argv0, r.Keyword, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
 	}
 	canon = slices.Clone(rules)
 	slices.SortFunc(canon, func(a, b daemonconfig.LaunchRule) int { return strings.Compare(enc(a), enc(b)) })

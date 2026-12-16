@@ -124,12 +124,14 @@ func homeEnv(users []install.User) []string {
 // agentSocketEnv returns SSH_AUTH_SOCK= (no agent) and SSH_AUTH_SOCK=<socket> for each agent
 // socket in a guarded section (install.AgentSocketsIn): ssh hands a key it loads to that agent
 // (AddKeysToAgent), and only an agent may serve those sections' sockets (guard.WithAgentSockets).
+// A socket too long for an allowed value is left out: ssh's dial to an unlisted value is judged the
+// same way (the catalog's Dial rule).
 func agentSocketEnv(cfg *daemonconfig.Config) []string {
-	socks := agentSocketPaths(cfg)
-	out := make([]string, 0, len(socks)+1)
-	out = append(out, sshAuthSock+"=")
-	for _, sock := range socks {
-		out = append(out, sshAuthSock+"="+sock)
+	out := []string{sshAuthSock + "="}
+	for _, sock := range agentSocketPaths(cfg) {
+		if a := sshAuthSock + "=" + sock; len(a) <= daemonconfig.MaxAllowEnvLen {
+			out = append(out, a)
+		}
 	}
 	return out
 }
@@ -140,9 +142,10 @@ func agentSocketPaths(cfg *daemonconfig.Config) []string {
 	var out []string
 	for _, root := range sectionRoots(cfg) {
 		for _, sock := range install.AgentSocketsIn(root) {
-			if len(sshAuthSock)+1+len(sock) > daemonconfig.MaxAllowEnvLen {
-				log.Warnf("daemon: agent socket %s: too long for a launch rule; ssh naming it in "+
-					"SSH_AUTH_SOCK is refused its keys", logging.SanitizeText(sock))
+			if len(sock) > daemonconfig.MaxAllowEnvLen {
+				log.Warnf("daemon: agent socket %s: longer than %d bytes, ssh naming it in SSH_AUTH_SOCK "+
+					"is refused its keys: name it in ~/.ssh/config's IdentityAgent", logging.SanitizeText(sock),
+					daemonconfig.MaxAllowEnvLen)
 				continue
 			}
 			out = append(out, sock)

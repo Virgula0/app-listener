@@ -251,13 +251,18 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
   `ssh` copies every line of that file, a key included when it is a link to one, to a temp file
   beside the name, then renames the copy over the link. Logged as `word=userknownhostsfile`. And
-  `SSH_AUTH_SOCK` set to anything but empty or an agent socket in a guarded section (the catalog's
-  "SSH agent socket", "GCR SSH agent socket", GnuPG and 1Password entries: the daemon allows each
-  one's exact path, up to 63 bytes with the name), and `-o IdentityAgent`: with `AddKeysToAgent`,
-  `ssh` hands each key it loads to that agent. In those sections only an agent program
-  (`ssh-agent`, `gpg-agent`, `gcr-ssh-agent`, `1password`) may read what `ssh` sends: a socket unit
-  binding the agent's path for another program gets nothing. `ssh` dialing one of those paths must
-  reach a socket inside a guarded tree, so a mount over the runtime dir can't put a listener there.
+  `-o IdentityAgent`: with `AddKeysToAgent`, `ssh` hands each key it loads to that agent.
+  `SSH_AUTH_SOCK` names that agent too, but it is no tripwire: set to empty or an agent socket in a
+  guarded section (the catalog's "SSH agent socket", "GCR SSH agent socket", GnuPG and 1Password
+  entries; the daemon allows each one's exact path, up to 63 bytes with the name) `ssh` runs as
+  usual, and set to any other path of up to 63 bytes `ssh` still reads its keys, but its dial to
+  that path must reach a socket inside a guarded tree, so an agent in `/tmp` or at the top of
+  `/run/user/<uid>` gets nothing (`DAEMON DENIED op=CONNECT comm=ssh resource=unguarded-socket`).
+  A longer value, or the variable set twice, marks the launch (`word=SSH_AUTH_SOCK`). In those
+  sections only an agent program (`ssh-agent`, `gpg-agent`, `gcr-ssh-agent`, `1password`) may read
+  what `ssh` sends: a socket unit binding the agent's path for another program gets nothing. `ssh`
+  dialing one of those paths must reach a socket inside a guarded tree, so a mount over the runtime
+  dir can't put a listener there.
 - `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
   Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
   file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`

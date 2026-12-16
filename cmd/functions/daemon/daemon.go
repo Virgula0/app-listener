@@ -1408,6 +1408,7 @@ func runHeadless(events <-chan usecase.DaemonEvent, reload func(), termSig, hup 
 	// Folds repeated metadata-only process-gate denials into one summary per window (gatelog.go);
 	// enforcement unaffected.
 	limiter := newGateLogLimiter()
+	agentHinted := false
 	flush := time.NewTicker(gateLogWindow / 4)
 	defer flush.Stop()
 	defer limiter.Flush(os.Stderr, true)
@@ -1426,6 +1427,7 @@ func runHeadless(events <-chan usecase.DaemonEvent, reload func(), termSig, hup 
 			if !writeEvent(os.Stderr, blockedOnly, uidr, &ev) {
 				continue
 			}
+			agentHinted = hintUnguardedAgent(agentHinted, &ev)
 		case <-hup:
 			log.Info("daemon: SIGHUP received, reloading configuration")
 			reload()
@@ -1434,6 +1436,17 @@ func runHeadless(events <-chan usecase.DaemonEvent, reload func(), termSig, hup 
 			return
 		}
 	}
+}
+
+// hintUnguardedAgent logs, once, how to move an agent ssh is refused onto the guarded socket.
+func hintUnguardedAgent(hinted bool, ev *usecase.DaemonEvent) bool {
+	if hinted || !ev.Event.Blocked || ev.Event.FsGate != guard.ConfinedConnectResourceLabel {
+		return hinted
+	}
+	log.Warnf("daemon: an ssh client was refused an agent socket outside every guarded tree: it keeps "+
+		"its key files, but no key reaches that agent. Point SSH_AUTH_SOCK at "+
+		"/run/user/<uid>/%s/socket (`app-listener install` sets up its ssh-agent unit)", install.SSHAgentRuntimeDir)
+	return true
 }
 
 func runTUI(events <-chan usecase.DaemonEvent, cfg *daemonconfig.Config, reload func(), termSig, hup <-chan os.Signal) error {

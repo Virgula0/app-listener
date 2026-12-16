@@ -83,6 +83,7 @@ struct inode_key {
 };
 
 #include "exe_supersede.h"
+#include "env_dial.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -377,7 +378,8 @@ struct {
 // lowercased, in sets flagged ARGV_FOLDED only. An ARGV_ARGV0 entry is a basename argv[0] must not
 // have, in sets flagged ARGV_HAS_ARGV0 only. An ARGV_ENV entry matches
 // when the variable is set (value ARGV_DENY or ARGV_WARN), unless the whole NAME=value string is an
-// ARGV_ENV_OK entry (a root-owned CA bundle). Filled by userspace (guard/trust_argv.go).
+// ARGV_ENV_OK entry (a root-owned CA bundle). An ARGV_DIAL one records the value instead of marking
+// (env_dial.h). Filled by userspace (guard/trust_argv.go).
 #define ARGV_RULES 16
 #define ARGV_WORDS 4
 #define ARGV_WORD 1
@@ -390,6 +392,7 @@ struct {
 #define ARGV0_NAME 16 // longest ARGV_ARGV0 name with its NUL: MaxArgv0Len in userspace
 #define ARGV_DENY 1
 #define ARGV_WARN 2
+#define ARGV_DIAL 3
 #define ARGV_KEY 64
 
 struct argv_key {
@@ -479,6 +482,7 @@ struct launch_scan {
 	__u8 prog[ARGV_RULES]; // each rule's words seen so far
 	struct launch_key key;
 	struct argv_key akey;
+	struct agent_path dial; // env_dial's value
 	char buf[LAUNCH_BUF];
 };
 
@@ -1616,8 +1620,9 @@ int trust_path_truncate(unsigned long long *ctx)
 	return 0;
 }
 
-// Code-suspect lifecycle (trust_code_suspect). Fork: the child shares the mapped code. At
-// sched_process_fork, not task_alloc: the child's tgid is assigned after security_task_alloc.
+// Code-suspect lifecycle (trust_code_suspect), and trust_env_dials'. Fork: the child shares the
+// mapped code and the env. At sched_process_fork, not task_alloc: the child's tgid is assigned after
+// security_task_alloc. A child whose dial can't be copied is marked instead.
 SEC("tp_btf/sched_process_fork")
 int trust_sched_process_fork(unsigned long long *ctx)
 {
@@ -1627,12 +1632,16 @@ int trust_sched_process_fork(unsigned long long *ctx)
 		return 0;
 	__u32 ptgid = 0, ctgid = 0;
 	bpf_probe_read_kernel(&ptgid, sizeof(ptgid), &parent->tgid);
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &ptgid);
-	if (!why)
-		return 0;
-	__u8 v = *why;
 	bpf_probe_read_kernel(&ctgid, sizeof(ctgid), &child->tgid);
-	bpf_map_update_elem(&trust_code_suspect, &ctgid, &v, BPF_ANY);
+	__u8 v = 0;
+	struct agent_path *dial = bpf_map_lookup_elem(&trust_env_dials, &ptgid);
+	if (dial && ctgid != ptgid && bpf_map_update_elem(&trust_env_dials, &ctgid, dial, BPF_ANY))
+		v = SUSPECT_ARGV;
+	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &ptgid);
+	if (why)
+		v = *why;
+	if (v)
+		bpf_map_update_elem(&trust_code_suspect, &ctgid, &v, BPF_ANY);
 	return 0;
 }
 
@@ -1966,6 +1975,27 @@ static __noinline long keyword_step(struct launch_scan *s)
 	return 1;
 }
 
+// env_dial records buf's value, an ARGV_DIAL variable's (akey.name: its name), in trust_env_dials.
+// 0, and the launch is marked, when it doesn't fit, the variable repeats or the map is full.
+// No byte loops: this runs in launch_step, which the verifier re-walks per bpf_loop iteration.
+static __noinline int env_dial(struct launch_scan *s)
+{
+	if (s->cont)
+		return 0;
+	// The name's length with its NUL: the value's offset in buf, past the '='.
+	long off = bpf_probe_read_kernel_str(s->dial.p, AGENT_PATH_MAX, s->akey.name);
+	if (off <= 1 || off >= AGENT_PATH_MAX || s->buf[(off - 1) & (AGENT_PATH_MAX - 1)] != '=')
+		return 0;
+	off &= AGENT_PATH_MAX - 1;
+	__builtin_memset(s->dial.p, 0, AGENT_PATH_MAX);
+	long n = bpf_probe_read_kernel_str(s->dial.p, AGENT_PATH_MAX, &s->buf[off]);
+	// n == AGENT_PATH_MAX: 63 bytes fit only if the 64th is the string's NUL.
+	if (n <= 0 || (n == AGENT_PATH_MAX && s->buf[(off + AGENT_PATH_MAX - 1) & (LAUNCH_BUF - 1)]))
+		return 0;
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	return bpf_map_update_elem(&trust_env_dials, &tgid, &s->dial, BPF_NOEXIST) == 0;
+}
+
 // argv_env judges an env string. ENV_OK is looked up first so the key a match reports is the NAME
 // alone: a value may be a secret.
 static __noinline void argv_env(struct launch_scan *s)
@@ -1973,8 +2003,12 @@ static __noinline void argv_env(struct launch_scan *s)
 	if (argv_rule_at(s, ARGV_ENV_OK))
 		return;
 	__u64 *m = argv_rule_at(s, ARGV_ENV);
-	if (m)
-		argv_matched(s, *m == ARGV_WARN);
+	if (!m)
+		return;
+	__u64 rule = *m;
+	if (rule == ARGV_DIAL && env_dial(s))
+		return;
+	argv_matched(s, rule == ARGV_WARN);
 }
 
 // launch_step reads the next argv/env string (or judges a token of the last one). Strings longer
@@ -2206,6 +2240,7 @@ SEC("lsm/bprm_committed_creds")
 int trust_bprm_committed(unsigned long long *ctx)
 {
 	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	bpf_map_delete_elem(&trust_env_dials, &tgid);
 	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
 	if (why && *why == SUSPECT_PROFILE)
 		return 0;
@@ -2223,8 +2258,10 @@ int trust_task_free(unsigned long long *ctx)
 	__u32 pid = 0, tgid = 0;
 	bpf_probe_read_kernel(&pid, sizeof(pid), &task->pid);
 	bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-	if (pid == tgid)
+	if (pid == tgid) {
 		bpf_map_delete_elem(&trust_code_suspect, &tgid);
+		bpf_map_delete_elem(&trust_env_dials, &tgid);
+	}
 	return 0;
 }
 

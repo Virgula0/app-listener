@@ -112,6 +112,7 @@ struct inode_key {
 };
 
 #include "exe_supersede.h"
+#include "env_dial.h"
 
 // One attached program set serves every guarded resource: each resource owns a slot in
 // guard_res_config and is identified by its res_id, resolved from the accessed inode. Attaching
@@ -1530,15 +1531,11 @@ static __always_inline __u8 current_unix_role(void)
 	return r ? *r : 0;
 }
 
-// guard_agent_paths: the agent socket paths SSH_AUTH_SOCK may name (userspace's agentSocketEnv),
-// NUL-padded. A path proves nothing: a mount over an ancestor (FUSE, a user namespace) or a chroot
-// puts any listener there. So a UNIX_AGENT_CLIENT's connect dialing one (guard_agent_dials, set at
-// socket_connect, before the unix hooks resolve the peer) must reach a guarded socket, whose
-// server end is then agents-only whatever its resource.
-#define AGENT_PATH_MAX 64
-struct agent_path {
-	char p[AGENT_PATH_MAX];
-};
+// guard_agent_paths: the agent socket paths SSH_AUTH_SOCK may name (userspace's agentSocketEnv).
+// A path proves nothing: a mount over an ancestor (FUSE, a user namespace) or a chroot puts any
+// listener there. So a UNIX_AGENT_CLIENT's connect dialing one, or the unlisted one its exec named
+// (trust_env_dials), is flagged in guard_agent_dials at socket_connect, before the unix hooks
+// resolve the peer: it must reach a guarded socket, whose server end is then agents-only.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 64);
@@ -1559,6 +1556,19 @@ static __always_inline bool agent_dialed(struct sock *sk)
 	return d && *d;
 }
 
+// env_dialed: k is the path an ARGV_DIAL variable named at the current process's exec.
+static __always_inline bool env_dialed(struct agent_path *k)
+{
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	struct agent_path *v = bpf_map_lookup_elem(&trust_env_dials, &tgid);
+	if (!v)
+		return false;
+	for (int i = 0; i < AGENT_PATH_MAX / 8; i++)
+		if (((__u64 *)k->p)[i] != ((__u64 *)v->p)[i])
+			return false;
+	return true;
+}
+
 // note_agent_dial records whether a UNIX_AGENT_CLIENT's connect names an agent path. sun_path is
 // read up to addrlen, as the kernel resolves it; no storage for a hit: refused.
 static __noinline int note_agent_dial(struct sock *sk, struct sockaddr *addr, int addrlen)
@@ -1574,7 +1584,7 @@ static __noinline int note_agent_dial(struct sock *sk, struct sockaddr *addr, in
 	if (n > AGENT_PATH_MAX - 1)
 		n = AGENT_PATH_MAX - 1;
 	bpf_probe_read_kernel_str(k.p, (n & (AGENT_PATH_MAX - 1)) + 1, ((struct sockaddr_un *)addr)->sun_path);
-	if (!bpf_map_lookup_elem(&guard_agent_paths, &k)) {
+	if (!bpf_map_lookup_elem(&guard_agent_paths, &k) && !env_dialed(&k)) {
 		__u8 *d = bpf_sk_storage_get(&guard_agent_dials, sk, 0, 0);
 		if (d)
 			*d = 0;
