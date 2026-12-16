@@ -71,12 +71,14 @@ A TUI wizard that runs in a safe order:
    encrypted directory must unlock with the master key.
 6. Asks for the edit-protected password (mandatory; see [edit-protected](edit-protected.md)). When
    resuming an interrupted install, an existing password is kept unless you choose to replace it.
-7. Deploys the systemd units, the binary and the config.
-8. Runs `daemon check` on the deployed binary before enabling the service: if this kernel's
+7. Cleans the orphaned fscrypt metadata of directories that no longer exist (only the
+   installer's own `app-listener-key-*` protectors). This runs before the daemon starts: once it
+   guards, only the installed binary may open a protected directory.
+8. Deploys the systemd units, the binary and the config.
+9. Runs `daemon check` on the deployed binary before enabling the service: if this kernel's
    verifier rejects the guard eBPF, the service is not enabled. Files already installed are
    compared with the bundled ones: a differing one shows its diff and asks before overwriting.
-9. Cleans the orphaned fscrypt metadata of directories that no longer exist (only the
-   installer's own `app-listener-key-*` protectors), then offers to delete the migration backups.
+10. Offers to delete the migration backups.
 
 Aborting (`Esc`) any step stops the installer; steps that already completed stay done.
 
@@ -101,16 +103,29 @@ and the unit path, asked before encryption):
 - a per-user `ssh-agent` systemd unit. It binds `$XDG_RUNTIME_DIR/ssh-agent/socket`, which the
   catalog's "SSH agent socket" entry guards (a [runtime section](config-reference.md#runtime)),
   so only the programs whitelisted there (`ssh`, `ssh-add`, `ssh-keygen`) may use a loaded key.
-  The wizard says so when that entry is not selected. A unit from an earlier release binds
+  The wizard says so when that entry is not selected. Stopping or killing the agent is not a crash
+  to restart (`SuccessExitStatus=2`). If the user's session also starts another agent (OpenSSH's
+  `ssh-agent.socket` or gcr's `gcr-ssh-agent.socket`, enabled and not masked), it asks to disable
+  them: they are masked for that user only, and the masks it made
+  are listed in `~/.config/systemd/user/.app-listener-masked-agents`. Declining keeps them.
+  Masked agents are stopped at once, so ssh in the user's open sessions has no agent until they
+  log in again. The unit itself starts at the next login: the daemon makes and guards
+  `$XDG_RUNTIME_DIR/ssh-agent` only then, so a user logged in during the install must log out of
+  every session (or reboot). Started by hand before that, the agent binds an unguarded socket, which
+  the daemon refuses `ssh`.
+  gnupg's `gpg-agent-ssh.socket` is never touched: it serves only an `SSH_AUTH_SOCK` pointed at it. A unit from an earlier release binds
   `$XDG_RUNTIME_DIR/ssh-agent.socket`, unguarded: `install facultatives` offers the new one and
   rewrites the shell block, and `install catalog diff` adds the runtime section,
 - `AddKeysToAgent yes` at the top of `~/.ssh/config` (created if missing; an existing
   `AddKeysToAgent` is kept), written before `~/.ssh` is encrypted, so `ssh` loads a key into the
   agent on first use. The catalog's rules keep `ssh` from handing it to any agent but a guarded one
   ([launch rules](binary-trust.md#launch-rules)),
-- a marked `SSH_AUTH_SOCK` block in the user's shell startup file (`~/.zshrc`, `~/.bashrc` or fish
-  `conf.d`). The login shell's file is created if missing. An existing `SSH_AUTH_SOCK` line or an
-  already-set variable is never overridden. `uninstall` removes the block.
+- a marked `SSH_AUTH_SOCK` block in the user's shell startup files: `~/.zshrc`, `~/.bashrc` or fish
+  `conf.d` (the login shell's file is created if missing), plus whichever of `~/.zprofile`,
+  `~/.zlogin`, `~/.bash_profile`, `~/.bash_login` and `~/.profile` exist (read by login shells and
+  display managers). The block is kept as the file's last lines and overrides any earlier or
+  inherited value, since the daemon refuses `ssh` every agent outside a guarded tree. A file's own
+  `SSH_AUTH_SOCK` line stays, and takes effect again when `uninstall` removes the block.
 
 None of this is offered when `~/.ssh` is not guarded. The daemon never loads keys itself.
 
@@ -216,8 +231,12 @@ matching the bundled one or an `SSH_AUTH_SOCK` block, the Bun wrappers, the Clau
 browser `file://` blocks) and removes the picked ones. A drop-in edited since the installer wrote it
 stays, here and in `uninstall`. Firefox's block leaves `policies.json`, which is deleted once nothing
 but what it started from is left; one that no longer parses stays.
-A guarded `~/.ssh/config` keeps its `AddKeysToAgent` block, the Bun dir stays (as with `uninstall`),
-and an ssh-agent already running keeps running until logout. It also works with the daemon running.
+A guarded `~/.ssh/config` keeps its `AddKeysToAgent` block, and the Bun dir stays (as with
+`uninstall`). Removing an ssh-agent unit, here or in `uninstall`, also stops the agent it runs and
+reloads that user's systemd manager (`systemctl --user --machine=<user>@`), so the deleted unit
+can't respawn it. The agents the installer masked are unmasked and started again; a mask you made
+yourself stays. A unit you keep, and its running agent, are left alone. It also works with the
+daemon running.
 
 ### fscrypt prerequisites
 
@@ -293,9 +312,13 @@ sudo app-listener uninstall --keep-gui
 - Removes the completed-install record first, so an interrupted uninstall can be followed by a
   fresh `install`.
 - Re-scans the catalog and asks, per encrypted directory, whether to decrypt it in place for good
-  (default: keep it encrypted).
+  (default: keep it encrypted). The plaintext copy is swapped in before the encrypted original is
+  deleted, and immutable or append-only flags in the original are cleared first. An original that
+  still can't be deleted is left at `<dir>.app_listener.ciphertext` with a warning. It holds no data
+  you need. Sockets and FIFOs are not copied: restart an agent whose socket was there.
 - Removes the binary, the desktop build (`app-listener-gui`, kept with `--keep-gui`), their PATH
-  symlinks, the units and the config.
+  symlinks, the units, the config and the daemon's state files (`binaries.db`, `pin-state.json`,
+  `temp-grants.json`).
 - Keeps the master key unless `--delete-key` is given. Without the key, any directory still
   encrypted can never be unlocked again, so with directories left encrypted `--delete-key` asks
   once more (default: keep the key).
@@ -305,7 +328,8 @@ The desktop window runs the same uninstall from its Install workspace (see
 - `uninstall facultatives` removes only the optional setup you pick, and works with the
   daemon running (see [Facultatives](#facultatives)).
 - At the end, lists any `.app_listener.backup` migration copies and offers to delete them (all
-  preselected, one confirmation). They are plain unencrypted copies and harmless to keep.
+  preselected, one confirmation). They are plain unencrypted copies and harmless to keep. Then it
+  offers to delete any `.app_listener.ciphertext` leftovers (default: delete).
 
 ## Docker
 
