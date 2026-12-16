@@ -699,6 +699,11 @@ var Catalog = []CandidateDir{
 			deny("auth", "token"), deny("auth", "status"),
 			// git-credential prints the token to whoever runs it: gh is never git's credential helper.
 			deny("alias", "set"), deny("alias", "import"), deny("auth", "git-credential"),
+			// http_unix_socket sends every request, Authorization header included, in plain HTTP to
+			// the socket it names; config get prints a file-stored oauth_token. A config dir of the
+			// caller's (env) can name the socket and link the real hosts.yml or rely on the keyring.
+			deny("config", "set"), deny("config", "get", "oauth_token"), {Env: "GH_CONFIG_DIR"},
+			{Env: "HOME"}, {Env: "XDG_CONFIG_HOME"},
 		}}},
 	// A Python app: its lines never match (see Google Cloud SDK).
 	{Name: "Azure CLI", RelPaths: []string{".azure", ".config/azure"},

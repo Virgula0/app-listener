@@ -1377,13 +1377,24 @@ func TestCatalogHomeRelocationRules(t *testing.T) {
 		"code-insiders": {"HOME", "VSCODE_EXTENSIONS"}, "codium": {"HOME", "VSCODE_EXTENSIONS"},
 		"cursor": {"HOME", "VSCODE_EXTENSIONS"}, "antigravity": {"HOME"}, "antigravity-ide": {"HOME"},
 		"idea": {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}, "goland": {"XDG_DATA_HOME"},
-		"Discord": {"HOME", "XDG_CONFIG_HOME"}, "gnome-keyring-daemon": {"HOME", "XDG_DATA_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
+		"gh": {"GH_CONFIG_DIR", "HOME", "XDG_CONFIG_HOME"}, "Discord": {"HOME", "XDG_CONFIG_HOME"}, "gnome-keyring-daemon": {"HOME", "XDG_DATA_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
 	} {
 		rules := CatalogLaunchRules(name)
 		for _, env := range envs {
 			if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Env == env && !r.Warn }) {
 				t.Errorf("%s has no env rule on %s: %+v", name, env, rules)
 			}
+		}
+	}
+}
+
+func TestCatalogGhConfigRules(t *testing.T) {
+	rules := CatalogLaunchRules("gh")
+	for _, words := range [][]string{{"config", "set"}, {"config", "get", "oauth_token"}} {
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
+			return slices.Equal(r.Words, words) && !r.Warn
+		}) {
+			t.Errorf("gh has no deny rule on %v: %+v", words, rules)
 		}
 	}
 }

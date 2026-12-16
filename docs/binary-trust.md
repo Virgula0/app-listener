@@ -214,7 +214,10 @@ file's name, in every section that whitelists a file of that name, and on a new 
 admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
 
 - `gh`: `auth token`, `auth status` (its `-t` hides in any flag cluster), `auth git-credential`,
-  `alias set`, `alias import`.
+  `alias set`, `alias import`, `config get ... oauth_token` (prints a file-stored token) and
+  `config set`, and `GH_CONFIG_DIR`, or `HOME` or `XDG_CONFIG_HOME` at anything but a login user's
+  own, set: `http_unix_socket` in a config of the caller's makes `gh` send every request, its
+  token included, in plain HTTP to the socket it names, whichever storage holds the token.
 - `aws`: `configure export-credentials`, `configure get`.
 - `pi`: `-e` and `--extension` (it runs the extension in its own process), and
   `PI_CODING_AGENT_DIR` set (an agent directory whose `extensions/` its caller wrote).
