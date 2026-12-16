@@ -2,8 +2,11 @@ package integrationtests
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/testcontainers/testcontainers-go"
 )
 
 // A whitelisted ssh client must not hand a guarded key to its caller: ssh-add sends the keys it reads
@@ -218,5 +221,52 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 		"/id_ed25519 2>/dev/null && exit 0; sleep 0.1; done; cat /tmp/agent.log; exit 1")
 	s.Require().Equalf(0, code, "ssh-add to an agent inside the guarded tree: %s\n%s", out, s.readDaemonLog(c))
 
+	s.sshAgentPathMounts(c, asUser, agentDir+"/socket", sshTo)
+
 	s.exec(c, []string{"sh", "-c", "pkill -f 'unix_connect serve'; pkill fake_agent; pkill -f /opt/relay/; pkill ssh-agent; pkill -f 'app-listener daemon' || true"})
+}
+
+// sshAgentPathMounts: a mount over the runtime dir (FUSE through the setuid fusermount3, or tmpfs in
+// a user namespace) puts a listener of the caller's at the agent path SSH_AUTH_SOCK may name. ssh
+// dialing that path must reach only a guarded agent: the path string proves nothing.
+func (s *IntegrationSuite) sshAgentPathMounts(c testcontainers.Container, asUser func(string) (int, string),
+	agentSock, sshTo string) {
+	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
+		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
+		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	login := " \"$(id -nu)\"@127.0.0.1 true 2>&1"
+	await := "for i in $(seq 50); do grep -q listening /tmp/fm.log && break; sleep 0.1; done; "
+	ran := 0
+	if code, out := asUser("mkdir -p /tmp/fuserun/ssh-agent && bindfs --no-allow-other /tmp/fuserun /run/user/1000 2>&1"); code == 0 {
+		ran++
+		s.capturePID(c, "setpriv --reuid=1000 --regid=1000 --clear-groups nohup /exploits/fake_agent "+agentSock+
+			" >/tmp/fm.log 2>&1 &")
+		asUser(await + "SSH_AUTH_SOCK=" + agentSock + " " + sshTo + login)
+		_, out = s.exec(c, []string{"sh", "-c", "cat /tmp/fm.log; pkill fake_agent; " +
+			"setpriv --reuid=1000 --regid=1000 --clear-groups fusermount3 -u /run/user/1000"})
+		s.Require().Containsf(out, "listening", "fake agent on the FUSE mount: %s", out)
+		s.Assert().NotContainsf(out, "ADD_IDENTITY", "ssh handed its key to a listener a FUSE mount put at the "+
+			"agent path\n%s", s.readDaemonLog(c))
+	} else {
+		s.T().Logf("FUSE mount over the runtime dir unavailable: %s", out)
+	}
+	// mount(8) wants uid 0: mount as the namespace's root, then run ssh as 1000 in a nested one.
+	inner := "/exploits/fake_agent " + agentSock + " >/tmp/fm-ns.log 2>&1 &\n" +
+		strings.ReplaceAll(await, "fm.log", "fm-ns.log") + "SSH_AUTH_SOCK=" + agentSock + " " + sshTo + login +
+		"\nkill $!\ncat /tmp/fm-ns.log\n"
+	s.exec(c, []string{"sh", "-c", "cat > /tmp/ns-inner.sh <<'EOF'\n" + inner + "EOF"})
+	// Root's files show as nobody's there, which ssh refuses in its included configs: hide them too.
+	code, out := asUser("unshare -U -r -m sh -c 'mount -t tmpfs -o mode=0700 tmpfs /run/user/1000 && " +
+		"{ ! test -d /etc/ssh/ssh_config.d || mount -t tmpfs tmpfs /etc/ssh/ssh_config.d; } && mkdir " +
+		filepath.Dir(agentSock) + " && exec unshare -U --map-user=1000 --map-group=1000 sh /tmp/ns-inner.sh' 2>&1")
+	if strings.Contains(out, "listening") {
+		ran++
+		s.Assert().NotContainsf(out, "ADD_IDENTITY", "ssh handed its key to a listener a user-namespace mount put "+
+			"at the agent path\n%s", s.readDaemonLog(c))
+	} else {
+		s.T().Logf("mount in a user namespace unavailable (exit %d): %s", code, out)
+	}
+	if ran > 0 {
+		s.requireDaemonDenial(c, "CONNECT", "ssh")
+	}
 }
