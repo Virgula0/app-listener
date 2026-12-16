@@ -8,7 +8,7 @@ import (
 
 // cleanOrphanedFscrypt removes fscrypt policy/protector metadata left by directories that no longer
 // exist. The live set mirrors the installer's scope: every discoverable catalog dir, system entries
-// and the final config resources. Runs after deployment, second-to-last.
+// and the final config resources. Runs before the daemon starts (see runInstall).
 func cleanOrphanedFscrypt(cfg *daemonconfig.Config) error {
 	users, err := inst.ListUsers()
 	if err != nil {

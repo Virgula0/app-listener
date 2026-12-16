@@ -324,9 +324,12 @@ const (
 
 // reloadAndAwait sends SIGHUP and waits for the reload to commit (trust set included) or be refused.
 func (s *IntegrationSuite) reloadAndAwait(c testcontainers.Container) {
+	// An earlier reload's outcome is already in the log: wait for one more.
+	outcomes := func(l string) int { return strings.Count(l, reloadEnd) + strings.Count(l, reloadRefused) }
+	before := outcomes(s.readDaemonLog(c))
 	s.sigDaemon(c, "HUP")
 	for dl := time.Now().Add(daemonShutdownTimeout); time.Now().Before(dl); {
-		if l := s.readDaemonLog(c); strings.Contains(l, reloadEnd) || strings.Contains(l, reloadRefused) {
+		if outcomes(s.readDaemonLog(c)) > before {
 			return
 		}
 		time.Sleep(300 * time.Millisecond)
@@ -539,24 +542,24 @@ need_encryption: false
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
-// Vuln 3 (B): a globbed lib_dir (Steam's Proton*, SteamLinuxRuntime_*) becomes a trusted-library
+// Vuln 3 (B): a globbed lib_dir (Steam's SteamLinuxRuntime_*) becomes a trusted-library
 // root for every future match at the next catalog refresh, so only Steam may create a match.
 func (s *IntegrationSuite) TestDaemon_LibDirGlob_NonWriterCannotCreateMatch() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 	s.startSteamGlobDaemon(c)
 
-	for _, name := range []string{"Proton_x", "SteamLinuxRuntime_x"} {
+	for _, name := range []string{"SteamLinuxRuntime_x"} {
 		p := steamCommon + "/" + name
 		s.assertNotPlanted(c, "mkdir "+name, p, []string{"mkdir", p})
 		s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/pre/" + name})
 		s.assertNotPlanted(c, "move in "+name, p, []string{"mv", "/tmp/pre/" + name, p})
 	}
-	s.requireDenialLogged(c, "PLANT", "Proton_x")
+	s.requireDenialLogged(c, "PLANT", "SteamLinuxRuntime_x")
 
 	// dash has no mkdir builtin (a child mkdir runs as its own exe), so the control binds the
 	// reserved name with a redirection, which the Steam client's own inode performs.
-	for _, name := range []string{"Proton_ok", "SteamLinuxRuntime_ok"} {
+	for _, name := range []string{"SteamLinuxRuntime_ok"} {
 		code, out := s.exec(c, []string{steamClient, "-c", ": > " + steamCommon + "/" + name})
 		s.Require().Equalf(0, code, "Steam's own binary must create %s: %s", name, out)
 	}
@@ -1164,65 +1167,10 @@ need_encryption: false
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
-// Bypass: only the wildcard component of a lib dir glob is reserved, so inside a Proton* dir that
-// lacks files/lib (the EasyAntiCheat runtime, old dist layouts) a non-writer creates the fixed tail,
-// and the unattended refresh adopts it as a lib dir Steam's writers load from.
-func (s *IntegrationSuite) TestDaemon_Bypass_WildcardLibDirTailPlanted() {
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
-	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
-
-	const (
-		helper  = steamDir + "/ubuntu12_64/steamwebhelper"
-		eac     = steamCommon + "/Proton_EasyAntiCheat_Runtime"
-		plant   = eac + "/files/lib/evil.so"
-		proton  = steamCommon + "/Proton_9.0/files/lib"
-		shipped = proton + "/libwine.so"
-	)
-	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/lib_probe.so"), libProbe, 0o755),
-		"copy lib_probe.so")
-	// Steam's Proton installs predate the daemon, handed to nobody so they aren't auto-trusted. No
-	// spaces in the names: LD_PRELOAD splits on them, and the probe would never load either way.
-	s.exec(c, []string{"sh", "-c",
-		"mkdir -p /etc/app-listener " + steamDir + "/config " + steamDir + "/ubuntu12_64 " +
-			shQuote(eac) + " " + shQuote(proton) +
-			" && cp /usr/bin/dash " + helper + " && cp " + libProbe + " " + shQuote(shipped) +
-			" && chown -R 65534 " + steamCommon +
-			" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key"})
-	s.startDaemon(c, `[watch `+steamDir+`/config]
-need_encryption: false
-`+helper)
-
-	// Attack: may be refused outright (the fix reserves the tail); the outcome is what counts.
-	_, attack := s.exec(c, []string{"sh", "-c",
-		"mkdir -p " + shQuote(eac+"/files/lib") + " && cp " + libProbe + " " + shQuote(plant) +
-			" && chown -R 65534 " + shQuote(eac+"/files") + " 2>&1; echo rc=$?"})
-	loaded, out := s.preload(c, helper, plant)
-	s.Require().Falsef(loaded, "baseline: the plant must not load before the refresh: %s", out)
-
-	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
-	if code == 0 {
-		s.awaitLog(c, "configuration reloaded", 60*time.Second)
-	}
-	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
-
-	loaded, out = s.preload(c, helper, plant)
-	s.Require().Falsef(loaded,
-		"a lib dir tail a non-writer created under a Proton* dir was adopted by the unattended refresh and "+
-			"its library loaded into steamwebhelper: %s\nattack: %s\nrefresh (exit %d):\n%s\ndaemon.conf:\n%s",
-		out, attack, code, refresh, conf)
-
-	// Controls: Steam's own Proton lib dir is adopted and its library loads into Steam.
-	s.Require().Containsf(conf, `lib_dir "`+proton+`"`, "the genuine Proton lib dir must be adopted:\n%s", conf)
-	loaded, out = s.preload(c, helper, shipped)
-	s.Require().Truef(loaded, "control: Steam must load its Proton library: %s", out)
-
-	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
-}
-
 // Bypass: daemon.conf stores expanded glob matches whose components below the wildcard are
 // unreserved. Re-pointing one (files/bin -> /tmp/evil) is refused while the daemon runs, but a
-// restart or reload re-parses the stored path and whitelists whatever it now resolves to.
+// restart or reload re-parses the stored path and whitelists whatever it now resolves to. The
+// fixture is Steam's runtime lsof (pv-runtime/*/steamrt3c_platform_*/files/bin/lsof).
 func (s *IntegrationSuite) TestDaemon_Bypass_StoredMatchRepointedAcrossRestart() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
@@ -1230,13 +1178,14 @@ func (s *IntegrationSuite) TestDaemon_Bypass_StoredMatchRepointedAcrossRestart()
 	const (
 		marker  = "TOP-SECRET-STEAM-LOGIN-3C91"
 		secret  = steamDir + "/config/loginusers.vdf"
-		bin     = steamCommon + "/Proton_9.0/files/bin"
-		ws      = bin + "/wineserver"
-		control = steamCommon + "/Proton_8.0/files/bin/wineserver"
-		evil    = "/tmp/evil/wineserver"
+		runtime = steamDir + "/steamrt64/pv-runtime"
+		bin     = runtime + "/a/steamrt3c_platform_9/files/bin"
+		ws      = bin + "/lsof"
+		control = runtime + "/b/steamrt3c_platform_8/files/bin/lsof"
+		evil    = "/tmp/evil/lsof"
 	)
 	s.exec(c, []string{"sh", "-c",
-		"mkdir -p /etc/app-listener " + steamDir + "/config " + bin + " " + steamCommon + "/Proton_8.0/files/bin" +
+		"mkdir -p /etc/app-listener " + steamDir + "/config " + bin + " $(dirname " + control + ")" +
 			" && printf '" + marker + "' > " + secret + " && chmod 644 " + secret +
 			" && cp /usr/bin/grep " + ws + " && cp /usr/bin/grep " + control})
 	config := `[watch ` + steamDir + `/config]
@@ -1251,13 +1200,12 @@ need_encryption: false
 	}
 	// grep, not cat: ubuntu:latest's cat is multi-call coreutils and refuses another basename.
 	s.Require().NotContains(readAs("grep"), marker, "baseline: non-whitelisted grep must be denied")
-	s.Require().Contains(readAs(ws), marker, "control: the stored wineserver must read the secret")
+	s.Require().Contains(readAs(ws), marker, "control: the stored lsof must read the secret")
 
-	_, attack := s.exec(c, []string{"sh", "-c",
-		"mv " + bin + " " + bin + ".old && mkdir -p /tmp/evil && cp /usr/bin/grep " + evil +
-			" && ln -s /tmp/evil " + bin + " 2>&1; echo rc=$?"})
-	s.Require().NotContainsf(readAs(ws), marker, "baseline: the running daemon must refuse the re-pointed path "+
-		"(attack: %s)", attack)
+	// The attack may be refused outright (the tail below a match is reserved); the outcome is what counts.
+	s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/evil && cp /usr/bin/grep " + evil})
+	_, attack := s.exec(c, []string{"sh", "-c", "mv " + bin + " " + bin + ".old && ln -s /tmp/evil " + bin + " 2>&1; echo rc=$?"})
+	s.Require().NotContainsf(readAs(evil), marker, "baseline: the planted copy must be denied (attack: %s)", attack)
 
 	s.sigDaemon(c, "TERM")
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
@@ -1346,4 +1294,192 @@ need_encryption: false
 		"the sweep must have seen and refused the re-pointed root, daemon log:\n%s", log)
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// GoLand unpacked in ~/.goland loads the JARs, the JBR and the vmoptions there into the whitelisted
+// launcher: after the catalog refresh, no other process may plant a -javaagent or a library in it.
+func (s *IntegrationSuite) TestDaemon_GolandHomeInstallIsReadOnly() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		goland    = "/root/.goland"
+		launcher  = goland + "/bin/goland"
+		vmoptions = goland + "/bin/goland64.vmoptions"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.config/JetBrains " + goland +
+		"/bin " + goland + "/lib && cp " + launchProbeSrc + " " + launcher + " && echo -Xmx2g > " + vmoptions +
+		" && echo jar > " + goland + "/lib/app.jar" +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.config/JetBrains]\nneed_encryption: false\n"+launcher)
+
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	if code == 0 {
+		s.awaitLog(c, "configuration reloaded", 60*time.Second)
+	}
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	for _, attack := range []string{
+		"echo -javaagent:/tmp/a.jar >> " + vmoptions,
+		"echo evil > " + goland + "/lib/app.jar",
+		"echo evil > " + goland + "/lib/evil.jar",
+	} {
+		code, out = s.exec(c, []string{"sh", "-c", attack + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: a non-writer changed GoLand's install: %s\nrefresh (exit %d):\n%s\n"+
+			"daemon.conf:\n%s", attack, out, code, refresh, conf)
+	}
+	s.Require().Equal("-Xmx2g", s.steamFile(c, vmoptions))
+
+	// Control: GoLand itself still writes its install.
+	code, out = s.exec(c, []string{launcher, "write", vmoptions})
+	s.Require().Equalf(0, code, "GoLand must write its own install: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// Antigravity 1.x (the deb's product.json: dataFolderName .antigravity) runs the extensions in
+// ~/.antigravity inside the whitelisted app, which reads its OAuth token: after the catalog refresh,
+// no other process may change them.
+func (s *IntegrationSuite) TestDaemon_AntigravityExtensionsAreReadOnly() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		app = "/usr/share/antigravity/antigravity"
+		ext = "/root/.antigravity/extensions/pub.ext-1.0.0"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.config/Antigravity/User " +
+		"/usr/share/antigravity " + ext + " && cp " + launchProbeSrc + " " + app + " && echo ok > " + ext +
+		"/extension.js && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && " +
+		"chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.config/Antigravity]\nneed_encryption: false\n"+app)
+
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	if code == 0 {
+		s.awaitLog(c, "configuration reloaded", 60*time.Second)
+	}
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	for _, attack := range []string{
+		"echo evil > " + ext + "/extension.js",
+		"mkdir /root/.antigravity/extensions/evil.ext-1.0.0",
+		"echo '[]' > /root/.antigravity/argv.json",
+	} {
+		code, out = s.exec(c, []string{"sh", "-c", attack + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: a non-writer changed Antigravity's extensions: %s\nrefresh (exit %d):\n%s\n"+
+			"daemon.conf:\n%s", attack, out, code, refresh, conf)
+	}
+	s.Require().Equal("ok", s.steamFile(c, ext+"/extension.js"))
+
+	// Control: Antigravity itself still installs extensions.
+	code, out = s.exec(c, []string{app, "write", ext + "/extension.js"})
+	s.Require().Equalf(0, code, "Antigravity must write its own extensions: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// A JetBrains IDE runs <system dir>/plugins/action.script at startup (StartupActionScriptManager:
+// copy, unzip and delete lines, in the whitelisted launcher), so after the catalog refresh only the
+// launchers may write one, below ~/.cache/JetBrains and Android Studio's ~/.cache/Google, and an
+// XDG_CACHE_HOME of the caller's (a system dir of its own) marks the launch.
+func (s *IntegrationSuite) TestDaemon_JetBrainsActionScriptIsReserved() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		launcher = "/opt/idea/bin/idea"
+		secret   = "/root/.config/JetBrains/IntelliJIdea2025.3/c.pwd"
+		ideaSys  = "/root/.cache/JetBrains/IntelliJIdea2025.3"
+		script   = ideaSys + "/plugins/action.script"
+		marker   = "JB-ACTION-SCRIPT-SECRET"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /opt/idea/bin " + ideaSys + "/plugins " +
+		"/root/.cache/Google/AndroidStudio2025.1/plugins /root/.config/JetBrains/IntelliJIdea2025.3 && cp " +
+		launchProbeSrc + " " + launcher + " && printf " + marker + " > " + secret +
+		" && mkdir -p /tmp/c/JetBrains/IntelliJIdea2025.3/plugins" +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.config/JetBrains]\nneed_encryption: false\n"+launcher)
+
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	if code == 0 {
+		s.awaitLog(c, "configuration reloaded", 60*time.Second)
+	}
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	line := "copy\t" + secret + "\t/tmp/stolen"
+	for _, attack := range []string{
+		"printf '" + line + "\\n' > " + script,
+		"printf '" + line + "\\n' > /tmp/as && mv -f /tmp/as " + script,
+		"mkdir -p /root/.cache/JetBrains/GoLand2026.1/plugins && printf '" + line + "\\n' > " +
+			"/root/.cache/JetBrains/GoLand2026.1/plugins/action.script",
+		"printf '" + line + "\\n' > /root/.cache/Google/AndroidStudio2025.1/plugins/action.script",
+	} {
+		code, out = s.exec(c, []string{"sh", "-c", attack + " 2>&1"})
+		s.Require().NotEqualf(0, code, "%s: a non-launcher wrote an IDE's startup script: %s\nrefresh (exit %d):\n%s\n"+
+			"daemon.conf:\n%s", attack, out, code, refresh, conf)
+	}
+
+	_, out = s.exec(c, []string{"sh", "-c", "XDG_CACHE_HOME=/tmp/c " + launcher + " read " + secret + " 2>&1"})
+	s.Require().NotContainsf(out, marker, "an IDE on its caller's system dir read the config: %s\n%s", out,
+		s.readDaemonLog(c))
+	// Controls: the launcher writes its own startup script, and reads with root's own cache dir.
+	code, out = s.exec(c, []string{launcher, "write", script})
+	s.Require().Equalf(0, code, "the IDE must write its own startup script: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+	_, out = s.exec(c, []string{"sh", "-c", "XDG_CACHE_HOME=/root/.cache " + launcher + " read " + secret + " 2>&1"})
+	s.Require().Containsf(out, marker, "the IDE must read its config with the user's own cache dir: %s\n%s", out,
+		s.readDaemonLog(c))
+	_, out = s.exec(c, []string{launcher, "read", script})
+	s.Require().Containsf(out, "STOLEN|launch_probe", "the IDE must read its own startup script: %s\n%s", out,
+		s.readDaemonLog(c))
+	s.jetbrainsActionScriptRedirects(c, launcher, ideaSys, "printf '"+line+"\\n'")
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// jetbrainsActionScriptRedirects: the reserved name is checked where it is bound, so a non-launcher
+// points a directory on the way to it outside the root (a symlinked plugins or product dir, a FUSE
+// mount over plugins). The path then reaches the caller's script; the launcher must not read it.
+func (s *IntegrationSuite) jetbrainsActionScriptRedirects(c testcontainers.Container, launcher, ideaSys,
+	plant string) {
+	const jb = "/root/.cache/JetBrains"
+	script := ideaSys + "/plugins/action.script"
+	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
+		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
+		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/e/plugins && " + plant + " > /tmp/e/action.script" +
+		" && cp /tmp/e/action.script /tmp/e/plugins/ 2>&1"})
+	s.Require().Equalf(0, code, "plant: %s", out)
+	for _, r := range []struct{ name, redirect, undo string }{
+		{"symlinked plugins dir", "mv " + ideaSys + "/plugins " + ideaSys + "/plugins.old && ln -s /tmp/e " +
+			ideaSys + "/plugins", "rm -f " + ideaSys + "/plugins && mv " + ideaSys + "/plugins.old " + ideaSys + "/plugins"},
+		{"symlinked product dir", "mv " + ideaSys + " " + jb + "/old && ln -s /tmp/e " + ideaSys,
+			"rm -f " + ideaSys + " && mv " + jb + "/old " + ideaSys},
+		{"FUSE mount over plugins", "bindfs /tmp/e " + ideaSys + "/plugins", "fusermount3 -u " + ideaSys + "/plugins"},
+	} {
+		if code, out = s.exec(c, []string{"sh", "-c", r.redirect + " 2>&1"}); code != 0 {
+			s.T().Logf("%s: refused: %s", r.name, out)
+			continue
+		}
+		// The path really reaches the plant: a read refused below is the guard's, not a broken setup.
+		_, out = s.exec(c, []string{"cat", script})
+		s.Require().Containsf(out, "/tmp/stolen", "%s: the script path does not reach the plant", r.name)
+		_, out = s.exec(c, []string{launcher, "read", script})
+		s.Assert().NotContainsf(out, "/tmp/stolen", "%s: the IDE read a startup script outside its system dir: "+
+			"%s\n%s", r.name, out, s.readDaemonLog(c))
+		code, out = s.exec(c, []string{"sh", "-c", r.undo + " 2>&1"})
+		s.Require().Equalf(0, code, "%s: undo: %s", r.name, out)
+	}
+	s.Assert().Contains(s.readDaemonLog(c), "op=ANCHORED")
 }

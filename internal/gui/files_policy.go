@@ -98,9 +98,9 @@ func (p *policyTab) promote(exe workbench.Exe, comm string, mode workbench.Guard
 
 func verbFor(mode workbench.GuardMode) string {
 	if mode == workbench.GuardBlacklist {
-		return "Blacklist"
+		return labelBlacklist
 	}
-	return "Whitelist"
+	return labelWhitelist
 }
 
 func (p *policyTab) promoteNote(next workbench.Policy) string {

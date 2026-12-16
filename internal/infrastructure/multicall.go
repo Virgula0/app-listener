@@ -100,7 +100,7 @@ var (
 func ClassifyMulticall(f *os.File) (Multicall, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
-		return Multicall{}, &os.PathError{Op: "fstat", Path: f.Name(), Err: err}
+		return Multicall{}, &os.PathError{Op: opFstat, Path: f.Name(), Err: err}
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size > multicallScanMax {
 		return Multicall{Kind: SingleBinary}, nil

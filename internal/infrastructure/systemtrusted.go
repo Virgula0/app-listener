@@ -112,7 +112,7 @@ func (w *placedWalk) restart() error {
 	dir, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		w.dir = -1
-		return &os.PathError{Op: "open", Path: "/", Err: err}
+		return &os.PathError{Op: opOpen, Path: "/", Err: err}
 	}
 	w.dir = dir
 	return unix.Fstat(dir, &w.st)
@@ -133,11 +133,11 @@ func (w *placedWalk) step(c string) (fd int, done bool, err error) {
 				w.missing = filepath.Join(dir, c)
 			}
 		}
-		return -1, false, &os.PathError{Op: "open", Path: w.path, Err: err}
+		return -1, false, &os.PathError{Op: opOpen, Path: w.path, Err: err}
 	}
 	if err = unix.Fstat(next, &w.st); err != nil {
 		unix.Close(next)
-		return -1, false, &os.PathError{Op: "fstat", Path: w.path, Err: err}
+		return -1, false, &os.PathError{Op: opFstat, Path: w.path, Err: err}
 	}
 	switch w.st.Mode & unix.S_IFMT {
 	case unix.S_IFLNK:
@@ -151,7 +151,7 @@ func (w *placedWalk) step(c string) (fd int, done bool, err error) {
 	}
 	if len(w.comps) > 0 {
 		unix.Close(next)
-		return -1, false, &os.PathError{Op: "open", Path: w.path, Err: unix.ENOTDIR}
+		return -1, false, &os.PathError{Op: opOpen, Path: w.path, Err: unix.ENOTDIR}
 	}
 	unix.Close(w.dir)
 	w.dir = -1
@@ -163,7 +163,7 @@ func (w *placedWalk) step(c string) (fd int, done bool, err error) {
 func (w *placedWalk) follow(link int) error {
 	w.hops++
 	if w.hops > maxPlacedHops {
-		return &os.PathError{Op: "open", Path: w.path, Err: unix.ELOOP}
+		return &os.PathError{Op: opOpen, Path: w.path, Err: unix.ELOOP}
 	}
 	target, err := readlinkFd(link)
 	if err != nil {
@@ -332,7 +332,7 @@ func placedEntry(dir int, dirName, c string, j *treeJudge) error {
 		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV}
 	fd, err := unix.Openat2(dir, c, &how)
 	if err != nil {
-		return &os.PathError{Op: "open", Path: filepath.Join(dirName, c), Err: err}
+		return &os.PathError{Op: opOpen, Path: filepath.Join(dirName, c), Err: err}
 	}
 	defer unix.Close(fd)
 	var st unix.Stat_t
@@ -466,7 +466,7 @@ func ComputeBinaryEntryFile(f *os.File, path string) (BinaryEntry, error) {
 func StatFile(f *os.File) (dev, ino uint64, err error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
-		return 0, 0, &os.PathError{Op: "fstat", Path: f.Name(), Err: err}
+		return 0, 0, &os.PathError{Op: opFstat, Path: f.Name(), Err: err}
 	}
 	return KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)), st.Ino, nil
 }

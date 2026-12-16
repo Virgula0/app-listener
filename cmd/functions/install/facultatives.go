@@ -21,10 +21,12 @@ type facultativeKind int
 const (
 	facultativeSSHAgent facultativeKind = iota
 	facultativeBunTmpdir
+	facultativeClaudePolicy
+	facultativeBrowserPolicy
 )
 
-// facultative is one optional per-user setup the wizard asks about. `install facultatives` offers
-// it whether or not daemon.conf guards the directory it serves.
+// facultative is one optional setup the wizard asks about, per user but for the system-wide Claude
+// Code policy. `install facultatives` offers it whether or not daemon.conf guards what it serves.
 type facultative struct {
 	kind facultativeKind
 	user inst.User
@@ -33,14 +35,18 @@ type facultative struct {
 	// sshGuarded: daemon.conf covers ~/.ssh, so its config is left alone: the daemon denies the
 	// edit while it runs, and a stopped daemon leaves the vault locked (ENOKEY).
 	sshGuarded bool
-	installed  bool
+	// socketGuarded: daemon.conf guards the user's ssh-agent socket directory.
+	socketGuarded bool
+	claudeLabel   string
+	browser       *inst.BrowserPolicy
+	installed     bool
 }
 
 func (f *facultative) label() string {
 	var s string
 	switch f.kind {
 	case facultativeSSHAgent:
-		s = fmt.Sprintf("ssh-agent for %s: user unit %s, SSH_AUTH_SOCK in the shell startup file",
+		s = fmt.Sprintf("ssh-agent for %s: user unit %s, SSH_AUTH_SOCK in the shell startup files",
 			f.user.Name, inst.SSHAgentUnitPath(f.user.Home))
 		if f.sshGuarded {
 			s += " (~/.ssh is guarded: its config is left as is)"
@@ -50,6 +56,10 @@ func (f *facultative) label() string {
 	case facultativeBunTmpdir:
 		s = fmt.Sprintf("Bun $TMPDIR redirect for %s: %s -> %s",
 			f.user.Name, strings.Join(f.launchers, ", "), inst.BunTmpDir(f.user.Home))
+	case facultativeClaudePolicy:
+		s = f.claudeLabel
+	case facultativeBrowserPolicy:
+		s = browserPolicyLabel(f.browser)
 	}
 	if f.installed {
 		s += "  [installed]"
@@ -59,11 +69,12 @@ func (f *facultative) label() string {
 
 var facultativesCmd = &cobra.Command{
 	Use:   "facultatives",
-	Short: "Install the optional per-user setup you pick (ssh-agent, Bun redirect)",
-	Long: `List the optional per-user setup the wizard offers (the ssh-agent unit, the Bun
-$TMPDIR redirect) for every user, whether or not daemon.conf guards what it
-serves, and install only the ones you pick. Nothing else changes and the daemon
-keeps running: a new Bun redirect is applied with a reload.`,
+	Short: "Install the optional setup you pick (ssh-agent, Bun redirect, Claude Code and browser policies)",
+	Long: `List the optional setup the wizard offers (the ssh-agent unit and the Bun
+$TMPDIR redirect for every user, Claude Code's managed settings and the
+browsers' file:// block for the whole system), whether or not daemon.conf
+guards what it serves, and install only the ones you pick. Nothing else changes and the daemon keeps running: a new Bun
+redirect is applied with a reload.`,
 	Args: cobra.NoArgs,
 	RunE: func(*cobra.Command, []string) error { return asRoot(runFacultatives) },
 }
@@ -91,7 +102,7 @@ func runFacultatives() error {
 		choices[i] = wizard.Choice{Label: items[i].label()}
 	}
 	idx, err := wizard.MultiSelect("Facultatives: select the ones to install",
-		"Optional per-user setup, offered whether or not daemon.conf guards the directory it serves. "+
+		"Optional setup, offered whether or not daemon.conf guards the directory it serves. "+
 			"Only the selected ones are installed; the daemon keeps running.", choices, 12)
 	if err != nil {
 		return err
@@ -107,8 +118,10 @@ func runFacultatives() error {
 	return installFacultatives(cfg, picked)
 }
 
-// listFacultatives returns the ssh-agent setup for every non-root user and the Bun redirect for
-// every user with a Bun catalog app configured or present.
+// listFacultatives returns the ssh-agent setup for every non-root user, the Bun redirect for every
+// user with a Bun catalog app configured or present, the Claude Code policy when Claude Code is
+// configured or present and no other managed policy pins what it pins, and each browser's file://
+// policy when the browser is configured or present and no other policy lets file:// through.
 func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultative, error) {
 	sample, err := inst.SampleContent("ssh-agent.service")
 	if err != nil {
@@ -121,13 +134,36 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 		if u.UID != 0 {
 			unit, _ := os.ReadFile(inst.SSHAgentUnitPath(u.Home))
 			out = append(out, facultative{kind: facultativeSSHAgent, user: u,
-				sshGuarded: inst.PathCovered(filepath.Join(u.Home, ".ssh"), covered),
-				installed:  bytes.Equal(unit, sample) && inst.HasSSHAgentEnv(u)})
+				sshGuarded:    inst.PathCovered(filepath.Join(u.Home, ".ssh"), covered),
+				socketGuarded: inst.SSHAgentSocketGuarded(cfg, u),
+				installed:     bytes.Equal(unit, sample) && inst.SSHAgentEnvCurrent(u)})
 		}
 		if launchers := bunLaunchersOffered(cfg, u); len(launchers) > 0 {
 			_, dirErr := os.Stat(inst.BunTmpDir(u.Home))
 			out = append(out, facultative{kind: facultativeBunTmpdir, user: u, launchers: launchers,
 				installed: dirErr == nil && inst.HasBunLauncherEnv(u)})
+		}
+	}
+	if entryPresent(cfg, users, claudeEntry) {
+		conflicts, cerr := inst.ClaudePolicyConflicts(claudeManagedDir)
+		switch {
+		case cerr != nil:
+			log.Warnf("Claude Code policy not offered: reading its managed settings: %v", cerr)
+		case len(conflicts) > 0:
+			log.Infof("Claude Code policy not offered: %s already pins its endpoint or TLS variables",
+				strings.Join(conflicts, ", "))
+		default:
+			out = append(out, facultative{kind: facultativeClaudePolicy, claudeLabel: claudePolicyLabel(cfg),
+				installed: inst.ClaudePolicyInstalled(claudeManagedDir)})
+		}
+	}
+	for i := range inst.BrowserPolicies {
+		b := &inst.BrowserPolicies[i]
+		if !entryPresent(cfg, users, b.Entry) {
+			continue
+		}
+		if installed := b.Installed(browserPolicyRoot); installed || browserPolicyOffer(b) {
+			out = append(out, facultative{kind: facultativeBrowserPolicy, browser: b, installed: installed})
 		}
 	}
 	return out, nil
@@ -159,6 +195,14 @@ func installFacultatives(cfg *daemonconfig.Config, picked []facultative) error {
 		case facultativeBunTmpdir:
 			bun = append(bun, bunUser{User: f.user, Launchers: f.launchers})
 			reload = reload || len(bunLaunchersFor(cfg, f.user)) > 0
+		case facultativeClaudePolicy:
+			if err := installClaudePolicy(cfg); err != nil {
+				return err
+			}
+		case facultativeBrowserPolicy:
+			if err := installBrowserPolicy(f.browser); err != nil {
+				return err
+			}
 		}
 	}
 	if err := setupBunTmpdir(bun); err != nil {
@@ -182,6 +226,10 @@ func installSSHAgentFacultative(f *facultative) error {
 			filepath.Join(f.user.Home, ".ssh"))
 	} else if err := addKeysToAgent([]inst.User{f.user}); err != nil {
 		return err
+	}
+	if !f.socketGuarded {
+		log.Warnf("the agent socket of %s is not guarded: any of that user's processes can use a loaded key "+
+			"— add the \"SSH agent socket\" entry with `sudo app-listener install catalog diff`", f.user.Name)
 	}
 	return installSSHAgent(f.user)
 }

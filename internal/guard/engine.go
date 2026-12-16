@@ -61,6 +61,9 @@ type engine struct {
 	started    bool
 	// ioctlCompat: this kernel has file_ioctl_compat (6.8+), so guard_file_ioctl_compat attaches.
 	ioctlCompat bool
+	// busPidNS: guard_bus_pidns holds the daemon's pid namespace, so bus rows are keyed by the
+	// pids its pidfds report (setBusPidNSLocked). False refuses every bus client.
+	busPidNS bool
 
 	// allows tracks each resource's whitelisted exe inodes and their action (GUARD_ALLOW or
 	// GUARD_ALLOW_ROOT), the source for the union and intersection views (noteAllow).
@@ -78,6 +81,8 @@ type engine struct {
 	inspectors map[GuardInodeKey]string
 	// mcNames: the applets written to guard_multicall_names per multicall inode (ensureMulticall).
 	mcNames map[GuardInodeKey][]string
+	// ports: per guarded TCP port, its live guards (port.go).
+	ports map[uint32][]portOwner
 	// rawOwner receives the reserved slot's events (the raw block-device gate): it is the guard
 	// that registered the backing devices, whose consumer labels them as such. Delivering them to
 	// every guard duplicated each denial and let the self-guards label it with their own path.
@@ -87,6 +92,8 @@ type engine struct {
 	pinPrefix   string
 	pinDegraded bool
 	mapsPinned  bool
+	// retained: a slot was kept enforced past its Guard's Stop (handover.go).
+	retained bool
 
 	// inodeCap is guard_inodes' max_entries for the next load (ConfigureInodeCapacity); 0 = the
 	// object's default, inodeCapDefault. inodeWarned: occupancy is past inodeWarnPercent.
@@ -298,6 +305,16 @@ func (e *engine) startLocked() error {
 		e.stopLocked()
 		return err
 	}
+	if err := e.syncUnixRolesLocked(); err != nil {
+		e.stopLocked()
+		return err
+	}
+	if err := e.syncAgentPathsLocked(); err != nil {
+		e.stopLocked()
+		return err
+	}
+	e.setPortNetNSLocked()
+	e.setBusPidNSLocked()
 
 	rd, err := ringbuf.NewReader(e.objs.Rb)
 	if err != nil {
@@ -403,7 +420,7 @@ func FreeResourceSlots() int {
 	defer sharedEngine.mu.Unlock()
 	free := 0
 	for id := 1; id < GuardMaxRes; id++ {
-		if sharedEngine.slots[id] == nil && sharedEngine.setAt[uint32(id)] == "" { //nolint:gosec // id < GuardMaxRes
+		if sharedEngine.slots[id] == nil && sharedEngine.setAt[uint32(id)] == "" {
 			free++
 		}
 	}
@@ -414,9 +431,9 @@ func FreeResourceSlots() int {
 // taint-set slot.
 func (e *engine) allocSlotLocked(g *Guard) (uint32, error) {
 	for id := 1; id < GuardMaxRes; id++ {
-		if e.slots[id] == nil && e.setAt[uint32(id)] == "" { //nolint:gosec // id < GuardMaxRes
+		if e.slots[id] == nil && e.setAt[uint32(id)] == "" {
 			e.slots[id] = g
-			return uint32(id), nil //nolint:gosec // id < GuardMaxRes
+			return uint32(id), nil
 		}
 	}
 	return 0, fmt.Errorf("no free guard resource slot (max %d)", GuardMaxRes-1)
@@ -555,8 +572,8 @@ func (e *engine) rootsLocked() map[uint32]GuardInodeKey {
 			continue
 		}
 		var cfg GuardResConfig
-		if e.objs.GuardResConfig.Lookup(uint32(id), &cfg) == nil { //nolint:gosec // id < GuardMaxRes
-			roots[uint32(id)] = GuardInodeKey{Dev: cfg.RootDev, Ino: cfg.RootIno} //nolint:gosec // id < GuardMaxRes
+		if e.objs.GuardResConfig.Lookup(uint32(id), &cfg) == nil {
+			roots[uint32(id)] = GuardInodeKey{Dev: cfg.RootDev, Ino: cfg.RootIno}
 		}
 	}
 	return roots
@@ -756,7 +773,10 @@ func (e *engine) release(id uint32) {
 
 // stopLocked detaches everything and resets the engine so a later Guard starts clean.
 func (e *engine) stopLocked() {
-	e.unpinSharedMaps()
+	handOver := e.handOverLocked()
+	if !handOver {
+		e.unpinSharedMaps()
+	}
 	if e.done != nil {
 		select {
 		case <-e.done:
@@ -769,11 +789,13 @@ func (e *engine) stopLocked() {
 		e.rd = nil
 	}
 	for _, l := range e.links {
-		if e.pinPrefix != "" {
+		if e.pinPrefix != "" && !handOver {
 			_ = l.Unpin()
 		}
 		_ = l.Close()
 	}
+	e.mapsPinned = false
+	e.retained = false
 	e.links = nil
 	e.linkNames = nil
 	_ = e.objs.Close()
@@ -785,6 +807,7 @@ func (e *engine) stopLocked() {
 	e.prevOwner = nil
 	e.successor = nil
 	e.mcNames = nil
+	e.ports = nil
 }
 
 // readLoop drains the shared ringbuf and routes each event to the Guard that owns its resource.

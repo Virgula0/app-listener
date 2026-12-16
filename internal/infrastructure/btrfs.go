@@ -223,7 +223,7 @@ const btrfsIocFsInfo = 2<<30 | 1024<<16 | 0x94<<8 | 31
 func BtrfsDevices(path string) ([]uint32, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var args btrfsIoctlFsInfoArgs

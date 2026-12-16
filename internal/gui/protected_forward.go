@@ -295,8 +295,8 @@ func newForwardView(p *protectedPage, link backendLink, resources, bins []string
 			"(a granted binary touching the directories, or your input here).", strings.Join(resources, ", "),
 			evs, p.timeout.Selected)),
 	))
-	v.table = newDataTable([]column{{"Time", 110}, {"PID", 70}, {"UID", 60}, {"Process", 140}, {"Op", 90},
-		{"Path", 420}, {"Verdict", 90}}, func() int { return len(v.rows) }, v.cell, func(int) { v.ping() })
+	v.table = newDataTable([]column{{labelTime, 110}, {labelPID, 70}, {"UID", 60}, {labelProcess, 140}, {"Op", 90},
+		{"Path", 420}, {labelVerdict, 90}}, func() int { return len(v.rows) }, v.cell, func(int) { v.ping() })
 	v.root = container.NewBorder(container.NewVBox(head, v.banner), v.count, nil, nil, v.table)
 	return v
 }

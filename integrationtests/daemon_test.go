@@ -73,17 +73,35 @@ func (s *IntegrationSuite) startDaemon(c testcontainers.Container, config string
 	s.awaitDaemonUp(c, config)
 }
 
-// watchPathsInConfig extracts every "[watch <path>]" section header's path
-// from a daemon.conf, in order, for awaitDaemonUp to wait on each one's own
+// watchPathsInConfig extracts every "[watch <path>]" section header's path (a port or secret
+// section's anchor, [secret_service]'s relay dir) from a daemon.conf, in order, for awaitDaemonUp to wait on each one's own
 // "guard started" line individually rather than stopping at the first.
 func watchPathsInConfig(config string) []string {
 	var paths []string
 	for line := range strings.SplitSeq(config, "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "[watch ") || !strings.HasSuffix(line, "]") {
+		if port, ok := strings.CutPrefix(line, "[port tcp/"); ok {
+			paths = append(paths, "/run/app-listener/ports/tcp-"+strings.TrimSuffix(port, "]"))
 			continue
 		}
-		path := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "[watch "), "]"))
+		if name, ok := strings.CutPrefix(line, "[secret "); ok {
+			paths = append(paths, "/run/app-listener/secret-scopes/"+strings.TrimSuffix(name, "]"))
+			continue
+		}
+		if line == "[secret_service]" {
+			paths = append(paths, "/run/app-listener/secret-relay")
+			continue
+		}
+		head, ok := strings.CutPrefix(line, "[watch ")
+		for _, nested := range []string{"[narrow ", "[readable "} {
+			if !ok {
+				head, ok = strings.CutPrefix(line, nested)
+			}
+		}
+		if !ok || !strings.HasSuffix(line, "]") {
+			continue
+		}
+		path := strings.TrimSpace(strings.TrimSuffix(head, "]"))
 		if path = strings.Trim(path, `"`); path != "" { // generated configs quote the path
 			paths = append(paths, path)
 		}
@@ -121,11 +139,14 @@ func (s *IntegrationSuite) confirmConfigBinaries(c testcontainers.Container) {
 	s.Require().Equalf(0, code, "confirming daemon.conf's binaries: %s", out)
 }
 
-// configBinaryLines are the binary paths of a daemon.conf: whitelist and lib_binary lines.
+// configBinaryLines are the binary paths of a daemon.conf: whitelist, lib_binary and [secret_service] lines.
 func configBinaryLines(conf string) []string {
 	var out []string
 	for line := range strings.SplitSeq(conf, "\n") {
-		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "lib_binary"))
+		line = strings.TrimSpace(line)
+		for _, kw := range []string{"lib_binary", "provider ", "prompter ", "manager "} {
+			line = strings.TrimSpace(strings.TrimPrefix(line, kw))
+		}
 		line = strings.TrimSpace(strings.TrimPrefix(line, ":"))
 		switch {
 		case strings.HasPrefix(line, `"`):
@@ -2193,7 +2214,7 @@ func (s *IntegrationSuite) TestDaemon_StaleRootInode_File_RecreatedRootReguarded
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 }
 
-// The guard_path_unlink eviction fix is tested at guard level
+// Deleted-inode eviction (guard_inode_free) is tested at guard level
 // (TestGuard_PathUnlinkEvictsInodeImmediately, TestGuard_PathUnlinkDeniedDeleteKeepsGuardedInode in
 // integrationtests/guard_test.go, with the TestGuard_InodeReuse_* family).
 
@@ -2627,8 +2648,8 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 	defer c.Terminate(s.ctx)
 	s.startSteamGlobDaemon(c)
 
-	bin := steamCommon + "/exploit/files/bin"
-	ws := bin + "/wineserver"
+	bin := steamDir + "/exploit"
+	ws := bin + "/steamwebhelper"
 	code, out := s.exec(c, []string{"mkdir", "-p", bin})
 	s.Require().Equalf(0, code, "the wildcard dirs must stay writable: %s", out)
 
@@ -2640,8 +2661,8 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 	s.assertNotPlanted(c, "O_TMPFILE+linkat", ws, []string{"/exploits/glob_plant", "tmpfile", bin, ws})
 
 	// A directory assembled outside and moved in carries its content past the per-name check.
-	s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/evil/files/bin && cp /usr/bin/true /tmp/evil/files/bin/wineserver"})
-	s.assertNotPlanted(c, "directory move", steamCommon+"/evil", []string{"mv", "/tmp/evil", steamCommon + "/evil"})
+	s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/evil && cp /usr/bin/true /tmp/evil/steamwebhelper"})
+	s.assertNotPlanted(c, "directory move", steamDir+"/evil", []string{"mv", "/tmp/evil", steamDir + "/evil"})
 
 	// Wildcard names: prefix (pv-*) and suffix (*-capsule-capture-libs).
 	s.assertNotPlanted(c, "prefix name", steamTools+"/pv-adverb", []string{"sh", "-c", "echo x > " + steamTools + "/pv-adverb"})
@@ -2649,7 +2670,7 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_NonWriterDenied() {
 		[]string{"sh", "-c", "echo x > " + steamTools + "/x86_64-linux-gnu-capsule-capture-libs"})
 
 	// Negative controls: games keep writing their dirs, and only the fixed name is reserved.
-	for _, p := range []string{steamCommon + "/exploit/save.dat", bin + "/wineserver2", "/tmp/wineserver"} {
+	for _, p := range []string{bin + "/save.dat", bin + "/steamwebhelper2", "/tmp/steamwebhelper"} {
 		code, out = s.exec(c, []string{"sh", "-c", "echo x > " + p})
 		s.Require().Equalf(0, code, "%s is not a glob match and must stay writable: %s", p, out)
 	}
@@ -2724,8 +2745,8 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_OwnWriterAllowed() {
 	defer c.Terminate(s.ctx)
 	s.startSteamGlobDaemon(c)
 
-	bin := steamCommon + "/newVersion/files/bin"
-	ws := bin + "/wineserver"
+	bin := steamDir + "/newVersion"
+	ws := bin + "/steamwebhelper"
 	s.exec(c, []string{"mkdir", "-p", bin})
 	code, out := s.exec(c, []string{steamClient, "-c", "printf STEAM > " + ws})
 	s.Require().Equalf(0, code, "Steam's own binary must create %s: %s", ws, out)
@@ -2748,9 +2769,9 @@ func (s *IntegrationSuite) TestDaemon_GlobPlant_OwnWriterAllowed() {
 	}
 
 	// Confused deputy: whitelisted, but for another resource.
-	deputy := steamCommon + "/deputy/files/bin"
+	deputy := steamDir + "/deputy"
 	s.exec(c, []string{"mkdir", "-p", deputy})
-	code, out = s.exec(c, []string{"/usr/bin/bash", "-c", "echo x > " + deputy + "/wineserver"})
+	code, out = s.exec(c, []string{"/usr/bin/bash", "-c", "echo x > " + deputy + "/steamwebhelper"})
 	s.Require().NotEqualf(0, code, "a binary whitelisted for another resource must not plant: %s", out)
 
 	code, out = s.exec(c, []string{steamClient, "-c", "printf UPDATED >> " + ws})

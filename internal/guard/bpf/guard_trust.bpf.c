@@ -60,6 +60,7 @@
 #define TRUSTED_CHROMIUM 16 // a whitelisted Chromium-based binary (launch argv judged, trust_launch)
 #define TRUSTED_ELECTRON 32 // a generic Electron: runs the app its first positional argv names
 #define TRUSTED_BUN 64      // a Bun runtime or `bun build --compile` exe (launch env judged)
+#define TRUSTED_BUNFIG 128  // a Bun image that runs ./bunfig.toml's preload (not a runtime class)
 #define TRUSTED_RUNTIMES (TRUSTED_NODE | TRUSTED_JVM | TRUSTED_CHROMIUM | TRUSTED_ELECTRON | TRUSTED_BUN)
 
 // trust_event.kind
@@ -68,6 +69,13 @@
 #define TRUST_PLANT 2      // a non-writer tried to bind a reserved glob name
 #define TRUST_SUSPECT 3    // a code-suspect process of a whitelisted exe opened a guarded file
 #define TRUST_LAUNCH 4     // the same, marked for its launch env/argv (trust_launch)
+#define TRUST_ARGV 5       // the same, marked by one of its exe's argv/env rules (trust_argv)
+#define TRUST_ARGV_MATCH 6 // a launch matched a deny rule: marked (path: the completing word)
+#define TRUST_ARGV_WARN 7  // a launch matched a warn rule: logged only
+#define TRUST_BUNFIG 8     // a code-suspect TRUSTED_BUNFIG process opened a guarded file (marked at exec)
+#define TRUST_PROFILE 9    // the same, marked for running on a profile its caller made
+#define TRUST_PROFILE_MARK 10 // a browser locked or opened a profile anchor outside every secret root
+#define TRUST_ANCHORED 11  // an app opened its anchored input outside every root reserving it
 
 struct inode_key {
 	__u64 dev;
@@ -75,6 +83,7 @@ struct inode_key {
 };
 
 #include "exe_supersede.h"
+#include "env_dial.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -223,6 +232,15 @@ struct {
 	__type(value, __u64);
 } guard_glob_root_writers SEC(".maps");
 
+// guard_glob_anchored[0]: the bits of anchored input names. A writer of one opens a matching name
+// only below a root reserving it for that bit (trust_input_misplaced).
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} guard_glob_anchored SEC(".maps");
+
 // #1 updater scoping. A bit is one set of resources (userspace assigns them): a protected file
 // carries the bits of the resources whitelisting it, an exe the bits of the resources it may update.
 // An exe may modify a protected file only when they share a bit, so a binary whitelisted for one
@@ -351,6 +369,84 @@ struct {
 	__type(value, struct launch_rule);
 } trust_launch SEC(".maps");
 
+// trust_argv: per-binary argv/env rules (issue #113), a tripwire: a whitelisted CLI started with words
+// that print or spend its secret (`gh auth token`) is marked code-suspect (SUSPECT_ARGV). An ARGV_WORD
+// entry's value has bit rule*ARGV_WORDS+pos set for each rule word it is; a rule matches once its
+// words appear in argv in order, others between (unanchored: a global flag taking a separate value
+// would shift any anchor). A word starting with '-' is compared up to '='. An ARGV_WORD_FOLD entry is a
+// rule word of a parser that ignores ASCII case, stored lowercase and looked up with the argv word
+// lowercased, in sets flagged ARGV_FOLDED only. An ARGV_ARGV0 entry is a basename argv[0] must not
+// have, in sets flagged ARGV_HAS_ARGV0 only. An ARGV_ENV entry matches
+// when the variable is set (value ARGV_DENY or ARGV_WARN), unless the whole NAME=value string is an
+// ARGV_ENV_OK entry (a root-owned CA bundle). An ARGV_DIAL one records the value instead of marking
+// (env_dial.h). Filled by userspace (guard/trust_argv.go).
+#define ARGV_RULES 16
+#define ARGV_WORDS 4
+#define ARGV_WORD 1
+#define ARGV_ENV 2
+#define ARGV_ENV_OK 3
+#define ARGV_PROFILE 4 // a profile anchor: a file name the browser creates or opens in its profile
+#define ARGV_WORD_FOLD 5
+#define ARGV_ARGV0 6 // a multicall binary runs another program under this argv[0] basename
+#define ARGV_KEYWORD 7 // a config keyword in a short_line letter's value (ssh -oKeyword=value)
+#define ARGV0_NAME 16 // longest ARGV_ARGV0 name with its NUL: MaxArgv0Len in userspace
+#define ARGV_DENY 1
+#define ARGV_WARN 2
+#define ARGV_DIAL 3
+#define ARGV_KEY 64
+
+struct argv_key {
+	__u32 set;
+	__u32 kind;
+	char name[ARGV_KEY];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct argv_key);
+	__type(value, __u64);
+} trust_argv SEC(".maps");
+
+// trust_argv_sets[set]: each rule's word count, 4 bits per rule (0: none), and the rules that only
+// log. short_deny/short_arg: getopt letters (A-Z, a-z, 0-9 = bits 0-61) refused anywhere in an
+// option cluster, and those taking the rest of it as their value (`ssh -4F/x`). short_with: if set,
+// a short_deny letter matches only once a short_with letter is in the argv too, in either order
+// (`ssh-keygen -R h -f /tmp/link`: the name -f gives is where its copy lands). short_line: short_arg
+// letters whose value is a config line, its keyword judged by ARGV_KEYWORD. ARGV_ROOT_ONLY: any
+// launch by a non-root uid matches (sshd reads a config of the caller's choosing and prints its
+// lines). Written before any guard_bin_rules row names the set, never changed after.
+#define ARGV_ROOT_ONLY 1
+#define ARGV_ANCHORED 2 // the set has ARGV_PROFILE entries (trust_profile_anchor)
+#define ARGV_FOLDED 4   // the set has ARGV_WORD_FOLD entries
+#define ARGV_HAS_ARGV0 8 // the set has ARGV_ARGV0 entries
+
+struct argv_set {
+	__u64 lens;
+	__u64 warn;
+	__u64 short_deny;
+	__u64 short_arg;
+	__u64 short_with;
+	__u64 short_line;
+	__u64 flags;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1024);
+	__type(key, __u32);
+	__type(value, struct argv_set);
+} trust_argv_sets SEC(".maps");
+
+// guard_bin_rules[exe]: the trust_argv set of a whitelisted binary that has rules. A row like
+// guard_bin_owner's (trustBitMaps): a replacement admitted for the binary inherits it.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 8192);
+	__type(key, struct inode_key);
+	__type(value, __u64);
+} guard_bin_rules SEC(".maps");
+
 // launch_scan is trust_exec_launch's walk over the new image's argv and env strings, one bpf_loop
 // step at a time (kept in a per-CPU map: the callback re-reads it, see symlink_scan_step).
 struct launch_scan {
@@ -366,7 +462,27 @@ struct launch_scan {
 	__u32 app;     // a generic Electron's app argument judged
 	__u32 risky;
 	__u32 done;
+	__u32 rules;    // the exe has a trust_argv set
+	__u32 set;
+	__u32 argv_hit; // a deny rule matched
+	__u32 fold;     // the set is ARGV_FOLDED
+	__u32 argv0;    // the set is ARGV_HAS_ARGV0
+	__u32 kwoff;     // argv_short: buf's line value starts here
+	__u32 line_next; // argv_short: the next argv word is a line value
+	__u32 kw;        // >0: judging a line's keyword at buf[kw - 1], one byte per step
+	__u32 kwlen;     // keyword bytes in akey.name so far
+	__u32 kwquote;   // inside a quote opened before the keyword
+	__u64 lens;     // trust_argv_sets[set]
+	__u64 warn;
+	__u64 short_deny;
+	__u64 short_arg;
+	__u64 short_with;
+	__u64 short_line;
+	__u64 short_seen; // short_deny and short_with letters seen in any cluster so far
+	__u8 prog[ARGV_RULES]; // each rule's words seen so far
 	struct launch_key key;
+	struct argv_key akey;
+	struct agent_path dial; // env_dial's value
 	char buf[LAUNCH_BUF];
 };
 
@@ -780,17 +896,28 @@ static __always_inline void fill_path(struct dentry *dentry, char *out)
 	}
 }
 
-static __always_inline void emit(struct dentry *dentry, __u32 kind)
+// trust_emit: one global body for every report: the path walk inlined at each site cost ~200k
+// verifier steps apiece (1M-insn budget).
+__noinline int trust_emit(__u64 d, __u32 kind)
 {
 	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
 	if (!e)
-		return;
+		return 0;
 	e->pid = bpf_get_current_pid_tgid() >> 32;
 	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
 	e->kind = kind;
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
-	fill_path(dentry, e->path);
+	fill_path((struct dentry *)d, e->path);
 	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+// A hook's ctx dentry is a typed pointer, which a global function refuses: pass it as a scalar.
+static __always_inline void emit(struct dentry *dentry, __u32 kind)
+{
+	__u64 d = 0;
+	bpf_probe_read_kernel(&d, sizeof(d), &dentry);
+	trust_emit(d, kind);
 }
 
 // --- #3: reserved glob names ---
@@ -988,6 +1115,41 @@ static __noinline int glob_lib_trusted(struct dentry *dentry)
 	return (glob_root_bits(dir) & bits) != 0;
 }
 
+// trust_input_misplaced: d's name is an anchored input of the current exe's app, and no ancestor
+// root reserves it for that app: it emits and returns 1. The name is checked only where it is bound,
+// so a directory on the way symlinked or mounted elsewhere (a FUSE mount root has no parent) reaches
+// a caller's file. Global, so the verifier checks it once (1M-insn budget).
+__noinline int trust_input_misplaced(__u64 d)
+{
+	struct dentry *dentry = (struct dentry *)d;
+	if (!dentry)
+		return 0;
+	__u32 zero = 0;
+	__u64 *anchored = bpf_map_lookup_elem(&guard_glob_anchored, &zero);
+	if (!anchored)
+		return 0;
+	__u64 bits = *anchored;
+	if (!bits)
+		return 0;
+	bits &= current_writer_bits(); // before the name probes: most opens are by no writer
+	if (!bits)
+		return 0;
+	const unsigned char *name = NULL;
+	__u32 n = 0;
+	bpf_probe_read_kernel(&name, sizeof(name), &dentry->d_name.name);
+	bpf_probe_read_kernel(&n, sizeof(n), &dentry->d_name.len);
+	if (!name || !n)
+		return 0;
+	bits &= glob_name_bits(name, n);
+	if (!bits)
+		return 0;
+	struct dentry *dir = dentry_parent(dentry);
+	if (dir && dir != dentry && (glob_root_bits(dir) & bits))
+		return 0;
+	emit(dentry, TRUST_ANCHORED);
+	return 1;
+}
+
 static __always_inline int deny_plant(struct dentry *dentry)
 {
 	emit(dentry, TRUST_PLANT);
@@ -1054,7 +1216,8 @@ __noinline int trust_suspect_denied(__u64 dir, int change)
 	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
 	if (!why)
 		return 0;
-	__u32 kind = *why == SUSPECT_LAUNCH ? TRUST_LAUNCH : TRUST_SUSPECT;
+	__u32 kind = *why == SUSPECT_LAUNCH ? TRUST_LAUNCH : *why == SUSPECT_ARGV ? TRUST_ARGV :
+		     *why == SUSPECT_BUNFIG ? TRUST_BUNFIG : *why == SUSPECT_PROFILE ? TRUST_PROFILE : TRUST_SUSPECT;
 	int root = guarded_root_kind(dentry);
 	if (root != ROOT_SECRET && !(root == ROOT_CODE && change))
 		return 0;
@@ -1066,6 +1229,63 @@ __noinline int trust_suspect_denied(__u64 dir, int change)
 static __always_inline int suspect_denied(struct dentry *dentry, int change)
 {
 	return trust_suspect_denied((__u64)dentry, change) ? -EPERM : 0;
+}
+
+// creds_overridden: the kernel acts with other creds on the task's behalf. overlayfs opens a file's
+// backing file so, after file_open judged the overlay file at the path the caller sees; the
+// backing file's dentry is in the upper or lower layer, outside every guarded root.
+static __always_inline int creds_overridden(void)
+{
+	struct task_struct *t = (struct task_struct *)bpf_get_current_task();
+	const struct cred *c = NULL, *rc = NULL;
+	bpf_probe_read_kernel(&c, sizeof(c), &t->cred);
+	bpf_probe_read_kernel(&rc, sizeof(rc), &t->real_cred);
+	return c != rc;
+}
+
+// trust_profile_anchor: the current exe's rule set names dentry (in dir) a profile anchor and no
+// secret root holds dir: the browser runs on a profile its caller made (a user.js turning file://
+// isolation off, an extension), whose pages read whatever the exe may. It and every process it
+// starts, across exec, are code-suspect for life (SUSPECT_PROFILE). A planted profile in another
+// guarded tree is refused to the browser by that tree's guard. 1: the mark can't be recorded, the
+// caller refuses the operation. Static: path_symlink passes its BTF ctx pointer, which a global
+// function's scalar argument refuses; each hook calls it once.
+static __noinline int trust_profile_anchor(struct dentry *dir, struct dentry *dentry)
+{
+	if (!dir || !dentry)
+		return 0;
+	struct inode_key ek = {};
+	if (!current_exe_key(&ek))
+		return 0;
+	__u64 *set = bpf_map_lookup_elem(&guard_bin_rules, &ek);
+	if (!set)
+		return 0;
+	__u32 id = *set;
+	struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
+	if (!as || !(as->flags & ARGV_ANCHORED))
+		return 0;
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	__u8 *cur = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	if (cur && *cur == SUSPECT_PROFILE)
+		return 0;
+	const unsigned char *name = NULL;
+	__u32 n = 0;
+	bpf_probe_read_kernel(&name, sizeof(name), &dentry->d_name.name);
+	bpf_probe_read_kernel(&n, sizeof(n), &dentry->d_name.len);
+	if (!name || !n || n >= ARGV_KEY)
+		return 0;
+	struct argv_key k = {.set = id, .kind = ARGV_PROFILE};
+	if (bpf_probe_read_kernel_str(k.name, sizeof(k.name), name) < 0)
+		return 0;
+	if (!bpf_map_lookup_elem(&trust_argv, &k))
+		return 0;
+	if (guarded_root_kind(dir) == ROOT_SECRET)
+		return 0;
+	__u8 v = SUSPECT_PROFILE;
+	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+		return 1;
+	emit(dentry, TRUST_PROFILE_MARK);
+	return 0;
 }
 
 // #2 library load allowlist: a whitelisted binary may map executable code only from a trusted
@@ -1280,6 +1500,12 @@ int trust_file_open(unsigned long long *ctx)
 		int r = suspect_denied(dentry, (f_mode & FMODE_WRITE) != 0);
 		if (r)
 			return r;
+		if (!creds_overridden()) {
+			if (trust_profile_anchor(dentry_parent(dentry), dentry))
+				return -EPERM;
+			if (trust_input_misplaced((__u64)dentry))
+				return -EPERM;
+		}
 	}
 
 	if (!(f_mode & FMODE_WRITE))
@@ -1320,6 +1546,8 @@ int trust_path_mkdir(unsigned long long *ctx)
 	return 0;
 }
 
+// Chromium's profile lock (SingletonLock) is a symlink: this hook runs before the filesystem can
+// refuse it, so a profile on one that has no symlinks is marked too.
 SEC("lsm/path_symlink")
 int trust_path_symlink(unsigned long long *ctx)
 {
@@ -1328,6 +1556,8 @@ int trust_path_symlink(unsigned long long *ctx)
 	int r = suspect_denied(dir, 1);
 	if (r)
 		return r;
+	if (trust_profile_anchor(dir, dentry))
+		return -EPERM;
 	if (glob_denied(dir, dentry))
 		return deny_plant(dentry);
 	return 0;
@@ -1390,8 +1620,9 @@ int trust_path_truncate(unsigned long long *ctx)
 	return 0;
 }
 
-// Code-suspect lifecycle (trust_code_suspect). Fork: the child shares the mapped code. At
-// sched_process_fork, not task_alloc: the child's tgid is assigned after security_task_alloc.
+// Code-suspect lifecycle (trust_code_suspect), and trust_env_dials'. Fork: the child shares the
+// mapped code and the env. At sched_process_fork, not task_alloc: the child's tgid is assigned after
+// security_task_alloc. A child whose dial can't be copied is marked instead.
 SEC("tp_btf/sched_process_fork")
 int trust_sched_process_fork(unsigned long long *ctx)
 {
@@ -1401,12 +1632,16 @@ int trust_sched_process_fork(unsigned long long *ctx)
 		return 0;
 	__u32 ptgid = 0, ctgid = 0;
 	bpf_probe_read_kernel(&ptgid, sizeof(ptgid), &parent->tgid);
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &ptgid);
-	if (!why)
-		return 0;
-	__u8 v = *why;
 	bpf_probe_read_kernel(&ctgid, sizeof(ctgid), &child->tgid);
-	bpf_map_update_elem(&trust_code_suspect, &ctgid, &v, BPF_ANY);
+	__u8 v = 0;
+	struct agent_path *dial = bpf_map_lookup_elem(&trust_env_dials, &ptgid);
+	if (dial && ctgid != ptgid && bpf_map_update_elem(&trust_env_dials, &ctgid, dial, BPF_ANY))
+		v = SUSPECT_ARGV;
+	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &ptgid);
+	if (why)
+		v = *why;
+	if (v)
+		bpf_map_update_elem(&trust_code_suspect, &ctgid, &v, BPF_ANY);
 	return 0;
 }
 
@@ -1463,7 +1698,9 @@ static __noinline struct launch_rule *launch_rule_at(struct launch_scan *s, __u3
 				c = '-';
 			if (c == '-' && j >= 2 && words)
 				dashes++;
+			// Chromium trims ASCII whitespace off an argument: '--headless ' is --headless.
 			if (c == 0 || (c == '=' && kind != LAUNCH_APP) || (words && dashes == words) ||
+			    (kind == LAUNCH_ARG && (c == ' ' || (c >= '\t' && c <= '\r'))) ||
 			    (kind == LAUNCH_OPT && (c == ' ' || (j == 4 && c >= '0' && c <= '9')))) {
 				done = 1;
 				c = 0;
@@ -1504,6 +1741,276 @@ static __always_inline long launch_token(struct launch_scan *s)
 	return 0;
 }
 
+// argv_rule_at reads buf's word (a flag or an ENV name up to '=', an ENV_OK whole) into s->akey and
+// looks it up. A word too long for the key matches nothing.
+static __noinline __u64 *argv_rule_at(struct launch_scan *s, __u32 kind)
+{
+	int done = 0;
+	int fold = kind == ARGV_WORD_FOLD;
+	int cut = kind == ARGV_ENV || ((kind == ARGV_WORD || fold) && s->buf[0] == '-');
+	s->akey.set = s->set;
+	s->akey.kind = kind;
+	for (int j = 0; j < ARGV_KEY; j++) {
+		char c = 0;
+		if (!done) {
+			c = s->buf[j];
+			if (c == 0 || (c == '=' && cut)) {
+				done = 1;
+				c = 0;
+			}
+			if (fold && c >= 'A' && c <= 'Z')
+				c += 'a' - 'A';
+		}
+		s->akey.name[j] = c;
+	}
+	if (!done)
+		return NULL;
+	return bpf_map_lookup_elem(&trust_argv, &s->akey);
+}
+
+// argv_matched reports a matched rule: a deny marks the launch (argv_hit), a warn is only logged.
+// The event's path is the word that completed it.
+static __always_inline void argv_matched(struct launch_scan *s, int warn)
+{
+	if (!warn)
+		s->argv_hit = 1;
+	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
+	if (!e)
+		return;
+	e->pid = bpf_get_current_pid_tgid() >> 32;
+	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
+	e->kind = warn ? TRUST_ARGV_WARN : TRUST_ARGV_MATCH;
+	bpf_get_current_comm(e->comm, sizeof(e->comm));
+	bpf_probe_read_kernel_str(e->path, ARGV_KEY, s->akey.name);
+	bpf_ringbuf_submit(e, 0);
+}
+
+// argv0_basename copies argv[0]'s basename (buf, n the read's return), the text after its last '/',
+// into akey.name. 0 when it is empty or longer than any ARGV_ARGV0 name.
+static __always_inline int argv0_basename(struct launch_scan *s, long n)
+{
+	long len = n - 1;
+	long start = -1;
+	for (int k = 1; k <= ARGV0_NAME; k++) {
+		long idx = len - k;
+		if (idx < 0) {
+			start = 0;
+			break;
+		}
+		if (s->buf[idx & (LAUNCH_BUF - 1)] == '/') {
+			start = idx + 1;
+			break;
+		}
+	}
+	long blen = len - start;
+	if (start < 0 || blen <= 0 || blen >= ARGV0_NAME)
+		return 0;
+	for (int k = 0; k < ARGV0_NAME; k++)
+		s->akey.name[k] = k < blen ? s->buf[(start + k) & (LAUNCH_BUF - 1)] : 0;
+	return 1;
+}
+
+// argv_argv0 judges argv[0] by its basename (claude runs its embedded ripgrep as `exec -a rg claude`,
+// a symlink named rg, or /tmp/rg). An argv[0] the buffer cut off matches, reported as "argv0": its
+// basename is in a piece never read here (fail closed).
+static __noinline int argv_argv0(struct launch_scan *s, long n)
+{
+	s->akey.set = s->set;
+	s->akey.kind = ARGV_ARGV0;
+	__builtin_memset(s->akey.name, 0, ARGV_KEY);
+	if (s->cont) {
+		s->akey.name[0] = 'a';
+		s->akey.name[1] = 'r';
+		s->akey.name[2] = 'g';
+		s->akey.name[3] = 'v';
+		s->akey.name[4] = '0';
+	} else if (!argv0_basename(s, n) || !bpf_map_lookup_elem(&trust_argv, &s->akey)) {
+		return 0;
+	}
+	argv_matched(s, 0);
+	return 1;
+}
+
+// argv_word advances every rule whose next word buf is. The exact lookup goes last: akey then holds
+// the word as written, which a match reports.
+static __noinline void argv_word(struct launch_scan *s)
+{
+	__u64 mask = 0;
+	__u64 *m;
+	if (s->fold) {
+		m = argv_rule_at(s, ARGV_WORD_FOLD);
+		if (m)
+			mask = *m;
+	}
+	m = argv_rule_at(s, ARGV_WORD);
+	if (m)
+		mask |= *m;
+	if (!mask)
+		return;
+	for (int i = 0; i < ARGV_RULES; i++) {
+		__u32 len = (s->lens >> (i * 4)) & 0xf;
+		__u32 p = s->prog[i];
+		if (!len || p >= len || p >= ARGV_WORDS || !(mask & (1ULL << (i * ARGV_WORDS + p))))
+			continue;
+		s->prog[i] = p + 1;
+		if (p + 1 == len)
+			argv_matched(s, (s->warn >> i) & 1);
+	}
+}
+
+static __always_inline int short_bit(char c)
+{
+	if (c >= 'A' && c <= 'Z')
+		return c - 'A';
+	if (c >= 'a' && c <= 'z')
+		return 26 + c - 'a';
+	if (c >= '0' && c <= '9')
+		return 52 + c - '0';
+	return -1;
+}
+
+// argv_short judges buf as a getopt cluster: a short_deny letter before any short_arg one (whose
+// value the rest is) matches, once a short_with letter was seen too when the set has any. A
+// short_line letter's value, the rest or the next word, is left to keyword_step (kwoff, line_next).
+// Unanchored like the word rules: `ssh host ls -F` matches too. getopt reads a cluster to its end,
+// so one longer than the scan's bound matches (fail closed).
+static __noinline void argv_short(struct launch_scan *s)
+{
+	if (!(s->short_deny | s->short_line) || s->buf[0] != '-' || s->buf[1] == '-')
+		return;
+	for (int j = 1; j < 32; j++) {
+		int b = short_bit(s->buf[j]);
+		if (b < 0)
+			break;
+		__u64 bit = 1ULL << b;
+		s->short_seen |= bit & (s->short_deny | s->short_with);
+		if ((s->short_seen & s->short_deny) && (!s->short_with || (s->short_seen & s->short_with))) {
+			argv_matched(s, 0);
+			return;
+		}
+		if (s->short_arg & bit) {
+			if (s->short_line & bit) {
+				if (s->buf[j + 1])
+					s->kwoff = j + 1;
+				else
+					s->line_next = 1;
+			}
+			return;
+		}
+		if (j == 31)
+			argv_matched(s, 0);
+	}
+}
+
+#define KW_END 0   // NUL
+#define KW_SEP 1   // whitespace, '='
+#define KW_QUOTE 2 // '"'
+// kw_class[c]: KW_* for a byte that ends or skips a keyword, else the byte ASCII-lowercased. A
+// table, not comparisons: each compared class is one more path per callback pass (~90k insns).
+static const __u8 kw_class[256] = {
+	0, 1, 1, 3, 4, 5, 6, 7, 8, 1, 1, 1, 1, 1, 14, 15,
+	16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+	1, 33, 2, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+	48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 1, 62, 63,
+	64, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+	112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 91, 92, 93, 94, 95,
+	96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+	112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
+	128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+	144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+	160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+	176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+	192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+	208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223,
+	224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
+	240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+};
+
+// keyword_step judges a config line (`ssh -o 'UserKnownHostsFile x'`) one byte per launch_step, as
+// readconf's strdelim reads its keyword: whitespace, '=' and quotes before it skipped, ended by
+// whitespace, '=' or the quote closing one opened before it (`"UserKnownHostsFile"/tmp/x`); ASCII
+// case folded. A quote inside an unquoted keyword (`User"KnownHostsFile"`, which ssh joins), and a
+// line the buffer cut before its keyword ended, match (fail closed). One byte a step: a loop over
+// the line is over the verifier's budget. 1 stops the walk.
+static __noinline long keyword_step(struct launch_scan *s)
+{
+	__u32 at = s->kw - 1;
+	__u8 c = kw_class[(__u8)s->buf[at & (LAUNCH_BUF - 1)]];
+	__u32 n = s->kwlen;
+	int lookup = 0;
+	s->kw = at + 2;
+	if (c == KW_END && s->cont) {
+		// the line goes on past the buffer, and its keyword may: match
+	} else if (!n && c <= KW_QUOTE) {
+		if (c == KW_QUOTE)
+			s->kwquote = !s->kwquote;
+		else if (c == KW_END)
+			s->kw = 0;
+		return 0;
+	} else if (c > KW_QUOTE) {
+		if (n >= ARGV_KEY - 1) {
+			s->kw = 0; // longer than any keyword
+			return 0;
+		}
+		s->akey.name[n & (ARGV_KEY - 1)] = c;
+		s->kwlen = n + 1;
+		return 0;
+	} else {
+		// KW_END or KW_SEP, or the quote closing one opened before the keyword: look it up. A quote
+		// opened inside an unquoted keyword (`User"KnownHostsFile"`, which ssh joins) matches.
+		lookup = c != KW_QUOTE || s->kwquote;
+	}
+	s->kw = 0;
+	int warn = 0;
+	if (lookup) {
+		__u64 *m = bpf_map_lookup_elem(&trust_argv, &s->akey);
+		if (!m)
+			return 0;
+		warn = *m == ARGV_WARN;
+	}
+	argv_matched(s, warn);
+	if (!s->argv_hit)
+		return 0;
+	s->done = 1;
+	return 1;
+}
+
+// env_dial records buf's value, an ARGV_DIAL variable's (akey.name: its name), in trust_env_dials.
+// 0, and the launch is marked, when it doesn't fit, the variable repeats or the map is full.
+// No byte loops: this runs in launch_step, which the verifier re-walks per bpf_loop iteration.
+static __noinline int env_dial(struct launch_scan *s)
+{
+	if (s->cont)
+		return 0;
+	// The name's length with its NUL: the value's offset in buf, past the '='.
+	long off = bpf_probe_read_kernel_str(s->dial.p, AGENT_PATH_MAX, s->akey.name);
+	if (off <= 1 || off >= AGENT_PATH_MAX || s->buf[(off - 1) & (AGENT_PATH_MAX - 1)] != '=')
+		return 0;
+	off &= AGENT_PATH_MAX - 1;
+	__builtin_memset(s->dial.p, 0, AGENT_PATH_MAX);
+	long n = bpf_probe_read_kernel_str(s->dial.p, AGENT_PATH_MAX, &s->buf[off]);
+	// n == AGENT_PATH_MAX: 63 bytes fit only if the 64th is the string's NUL.
+	if (n <= 0 || (n == AGENT_PATH_MAX && s->buf[(off + AGENT_PATH_MAX - 1) & (LAUNCH_BUF - 1)]))
+		return 0;
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	return bpf_map_update_elem(&trust_env_dials, &tgid, &s->dial, BPF_NOEXIST) == 0;
+}
+
+// argv_env judges an env string. ENV_OK is looked up first so the key a match reports is the NAME
+// alone: a value may be a secret.
+static __noinline void argv_env(struct launch_scan *s)
+{
+	if (argv_rule_at(s, ARGV_ENV_OK))
+		return;
+	__u64 *m = argv_rule_at(s, ARGV_ENV);
+	if (!m)
+		return;
+	__u64 rule = *m;
+	if (rule == ARGV_DIAL && env_dial(s))
+		return;
+	argv_matched(s, rule == ARGV_WARN);
+}
+
 // launch_step reads the next argv/env string (or judges a token of the last one). Strings longer
 // than the buffer are read in pieces; only a piece starting a string is judged, and a value to
 // tokenize must fit whole. Any read failure is risky (fail closed).
@@ -1515,6 +2022,8 @@ static long launch_step(__u64 i, void *ctx)
 		return 1;
 	if (s->tok)
 		return launch_token(s);
+	if (s->kw)
+		return keyword_step(s);
 	if (s->pos >= s->env_end) {
 		s->done = 1;
 		return 1;
@@ -1532,7 +2041,43 @@ static long launch_step(__u64 i, void *ctx)
 		return 0;
 	if (argv && s->first) {
 		s->first = 0;
+		if (s->argv0 && argv_argv0(s, n)) {
+			s->done = 1;
+			return 1;
+		}
 		return 0;
+	}
+	if (s->rules) {
+		__u32 next = s->line_next;
+		s->line_next = 0;
+		s->kwoff = 0;
+		if (argv) {
+			argv_word(s); // fills akey with the word: argv_short's match reports it
+			argv_short(s);
+		} else {
+			argv_env(s);
+		}
+		if (s->argv_hit) {
+			s->done = 1;
+			return 1;
+		}
+		if (argv && (next || s->kwoff)) {
+			s->kw = (next ? 0 : s->kwoff) + 1;
+			s->kwlen = 0;
+			s->kwquote = 0;
+			s->akey.set = s->set;
+			s->akey.kind = ARGV_KEYWORD;
+			__builtin_memset(s->akey.name, 0, ARGV_KEY);
+		}
+	}
+	if (!s->classes)
+		return 0;
+	// Chromium trims ASCII whitespace off every argument before parsing it (base/command_line.cc):
+	// " --load-extension=x" is a live switch no rule's name matches.
+	char c0 = s->buf[0];
+	if (argv && (s->classes & (TRUSTED_NODE | TRUSTED_CHROMIUM)) && (c0 == ' ' || (c0 >= '\t' && c0 <= '\r'))) {
+		s->risky = 1;
+		return 1;
 	}
 	struct launch_rule *r;
 	if (argv && (s->classes & TRUSTED_ELECTRON) && !s->app && s->buf[0] != '-') {
@@ -1568,6 +2113,27 @@ static long launch_step(__u64 i, void *ctx)
 	return 0;
 }
 
+// argv_not_root marks an ARGV_ROOT_ONLY binary run by another uid, logged as the word "uid".
+static __noinline int argv_not_root(__u32 tgid)
+{
+	__u8 v = SUSPECT_ARGV;
+	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+		bpf_send_signal(9); // SIGKILL
+	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
+	if (!e)
+		return 0;
+	e->pid = tgid;
+	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
+	e->kind = TRUST_ARGV_MATCH;
+	bpf_get_current_comm(e->comm, sizeof(e->comm));
+	e->path[0] = 'u';
+	e->path[1] = 'i';
+	e->path[2] = 'd';
+	e->path[3] = 0;
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
 // trust_exec_launch judges a whitelisted Node/Electron, Chromium, JVM or Bun runtime's launch: an env var or argv
 // flag that makes it run code its caller chose (trust_launch) marks the process code-suspect
 // (SUSPECT_LAUNCH), so it never reads a secret nor changes an app's code tree. sched_process_exec
@@ -1576,22 +2142,71 @@ static long launch_step(__u64 i, void *ctx)
 // image's mark just before. An unmarkable process is killed: the hook cannot refuse the exec.
 // The launch is never judged again: an updater-made exe not admitted yet (updater_origin) is
 // judged by every runtime's rules, as its classes are unknown, bar the generic-Electron app check
-// (any other exe's positional argv, `steam steam://...`, would mark it).
+// (any other exe's positional argv, `steam steam://...`, would mark it). A whitelisted binary with
+// argv/env rules (guard_bin_rules) is scanned too, and a matched deny rule marks it SUSPECT_ARGV.
+// A TRUSTED_BUNFIG image is marked SUSPECT_BUNFIG unscanned.
 SEC("tp_btf/sched_process_exec")
 int trust_exec_launch(unsigned long long *ctx)
 {
 	struct task_struct *p = (struct task_struct *)ctx[0];
-	__u8 flags = current_exe_flags();
+	struct inode_key k = {};
+	__u8 flags = 0;
+	__u64 *set = NULL;
+	if (current_exe_key(&k)) {
+		__u8 *f = bpf_map_lookup_elem(&guard_trusted_files, &k);
+		flags = f ? *f : 0;
+		if (flags & TRUSTED_BINARY)
+			set = bpf_map_lookup_elem(&guard_bin_rules, &k);
+	}
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	__u8 *prof = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	if (prof && *prof == SUSPECT_PROFILE)
+		return 0; // already marked for life
+	if (flags & TRUSTED_BUNFIG) {
+		// Its preload is any ./bunfig.toml the open reaches (a symlink, a bind mount): no name check
+		// can tell, so the image never reads a secret. Its launch is moot.
+		__u8 v = SUSPECT_BUNFIG;
+		if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+			bpf_send_signal(9); // SIGKILL
+		return 0;
+	}
 	__u32 classes = flags & TRUSTED_RUNTIMES;
 	int unadmitted = !classes && !(flags & TRUSTED_BINARY) && updater_origin();
 	if (unadmitted)
 		classes = TRUSTED_RUNTIMES;
-	if (!p || !classes)
+	if (!p || (!classes && !set))
 		return 0;
 	__u32 z = 0;
 	struct launch_scan *s = bpf_map_lookup_elem(&trust_launch_scan, &z);
 	if (!s)
 		return 0;
+	s->rules = 0;
+	s->fold = 0;
+	s->argv0 = 0;
+	s->argv_hit = 0;
+	s->short_seen = 0;
+	s->kw = 0;
+	s->kwoff = 0;
+	s->line_next = 0;
+	__builtin_memset(s->prog, 0, sizeof(s->prog));
+	if (set) {
+		__u32 id = *set;
+		struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
+		if (as) {
+			if ((as->flags & ARGV_ROOT_ONLY) && (bpf_get_current_uid_gid() & 0xFFFFFFFF))
+				return argv_not_root(tgid);
+			s->rules = 1;
+			s->fold = !!(as->flags & ARGV_FOLDED);
+			s->argv0 = !!(as->flags & ARGV_HAS_ARGV0);
+			s->set = id;
+			s->lens = as->lens;
+			s->warn = as->warn;
+			s->short_deny = as->short_deny;
+			s->short_arg = as->short_arg;
+			s->short_with = as->short_with;
+			s->short_line = as->short_line;
+		}
+	}
 	struct mm_struct *mm = BPF_CORE_READ(p, mm);
 	if (!mm)
 		return 0;
@@ -1609,21 +2224,26 @@ int trust_exec_launch(unsigned long long *ctx)
 	s->done = 0;
 	long ret = bpf_loop(LAUNCH_STEPS, launch_step, NULL, 0);
 	s = bpf_map_lookup_elem(&trust_launch_scan, &z);
-	if (s && ret >= 0 && s->done && !s->risky)
+	int clean = s && ret >= 0 && s->done && !s->risky;
+	if (clean && !s->argv_hit)
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 v = SUSPECT_LAUNCH;
+	__u8 v = clean ? SUSPECT_ARGV : SUSPECT_LAUNCH;
 	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
 		bpf_send_signal(9); // SIGKILL
 	return 0;
 }
 
 // Exec replaces every mapping; runs before the new image's segments and libraries are mapped, so
-// those are judged afresh by trust_mmap.
+// those are judged afresh by trust_mmap. A SUSPECT_PROFILE mark stays: Firefox execs its fork
+// server, which forks every content process, after it reads the profile's prefs.
 SEC("lsm/bprm_committed_creds")
 int trust_bprm_committed(unsigned long long *ctx)
 {
 	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	bpf_map_delete_elem(&trust_env_dials, &tgid);
+	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	if (why && *why == SUSPECT_PROFILE)
+		return 0;
 	bpf_map_delete_elem(&trust_code_suspect, &tgid);
 	return 0;
 }
@@ -1638,8 +2258,10 @@ int trust_task_free(unsigned long long *ctx)
 	__u32 pid = 0, tgid = 0;
 	bpf_probe_read_kernel(&pid, sizeof(pid), &task->pid);
 	bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-	if (pid == tgid)
+	if (pid == tgid) {
 		bpf_map_delete_elem(&trust_code_suspect, &tgid);
+		bpf_map_delete_elem(&trust_env_dials, &tgid);
+	}
 	return 0;
 }
 

@@ -66,7 +66,7 @@ func askBunTmpdirUsers(cfg *daemonconfig.Config) ([]bunUser, error) {
 					"a Bun app launched from a desktop menu still uses /tmp.",
 				strings.Join(launchers, ", "), inst.BunTmpDir(u.Home), strings.Join(launchers, ", ")),
 			Affirmative: "Set it up",
-			Negative:    "Skip",
+			Negative:    skipLabel,
 			Default:     true,
 		})
 		if ferr != nil {

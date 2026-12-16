@@ -3,7 +3,6 @@
 
 # iota zero values / BPF ABI mirrors: their position gives the next constants their values.
 unused	internal/guard/tempgrant.go:maskKeep
-unused	internal/guard/trust.go:trustLibload
 
 # fyne hover one-liners on three distinct widget types; a shared embed buys nothing.
 samebody	internal/gui/nav.go:navItem.MouseIn

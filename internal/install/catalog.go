@@ -4,6 +4,8 @@
 package install
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,8 +13,12 @@ import (
 	"strings"
 
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 
+	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/guard"
+	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
+	"github.com/Virgula0/app-listener/internal/safeio"
 )
 
 // CandidateDir describes one critical directory type the installer probes.
@@ -27,6 +33,26 @@ type CandidateDir struct {
 	// AbsPaths are system-level locations (e.g. "/etc/wireguard"), probed once regardless of users.
 	// Same multi-location semantics as RelPaths.
 	AbsPaths []string
+	// RuntimeDir names one directory in each user's /run/user/<uid> (an agent's sockets), guarded as
+	// a `runtime: true` section the daemon makes at that user's login. Offered for a user whose home
+	// holds RuntimeIf. Set instead of RelPaths/AbsPaths.
+	RuntimeDir string
+	RuntimeIf  string
+	// RuntimeServers: when set, a RuntimeDir entry is offered only with one of them installed.
+	RuntimeServers []string
+	// AgentSocket: the ssh agent socket an agent binds in each location (AgentSocketsIn): ssh may
+	// name it in SSH_AUTH_SOCK, and only an agent may read what ssh sends to the location's sockets.
+	AgentSocket string
+	// Ports are loopback TCP ports the entry's server listens on, each guarded as a `[port tcp/<n>]`
+	// section: MKNOD for the binaries that serve it, CONNECT for its clients. Offered for a user
+	// with one of the Whitelist binaries. Set instead of RelPaths/AbsPaths.
+	Ports []uint16
+	// Secret names a `[secret <name>]` scope: the Secret Service items matching one of SecretMatches
+	// (`key=value ...`, a value may end in '*'), usable only by Whitelist (READ, WRITE, DELETE). Offered
+	// with gnome-keyring installed, for a user with one of the Whitelist binaries. Set instead of
+	// RelPaths/AbsPaths.
+	Secret        string
+	SecretMatches []string
 	// Whitelist maps binary paths to allowed events (nil = all, emitted bare; else "<path>
 	// EV1,EV2"); matched by inode. Keep it minimal: each entry is a potential privilege-escalation
 	// path while the directory is unlocked. Shared (union) across an entry's RelPaths.
@@ -37,6 +63,21 @@ type CandidateDir struct {
 	// set. Empty = plain per-RelPath watch. Only valid with exactly one RelPaths entry;
 	// home-relative, same %HOME% expansion as whitelist entries.
 	WatchRelPaths []string
+	// SeedWatchPaths are WatchRelPaths entries the app loads code or trust decisions from, made as the
+	// user when missing ("" = a 0700 directory, else a 0600 file holding the value) so they are guarded
+	// from the start: one made after install would sit outside every watch.
+	SeedWatchPaths map[string]string
+	// Narrowed are subtrees of each location judged by a narrower whitelist (`[narrow]` sections):
+	// location-relative directory -> Whitelist basename -> its events there (nil = its events in the
+	// location). A whitelisted binary not named loses every access inside. Made (0700, as the user)
+	// when missing at install, so the subtree is judged from the start.
+	Narrowed map[string]map[string][]string
+	// Readable are files or subtrees of each location every process may read (`[readable]`
+	// sections), same shape as Narrowed: the basenames named keep their events there, the rest of
+	// the whitelist may not modify them. Never secrets: a non-secret file other programs need. Never
+	// made: one missing is left out until a refresh finds it, its files staying under the location's
+	// list.
+	Readable map[string]map[string][]string
 	// Libs are extra libraries the entry's whitelisted binaries may load (`allow_lib`). Only needed
 	// for user-writable libraries at FIXED paths an app dlopen()s: root-owned system libs are
 	// auto-trusted and in-tree ones trusted by location. %HOME%/%USER% expand. Per-launch ephemeral
@@ -67,10 +108,20 @@ type CandidateDir struct {
 	// below dir for the entry's whitelisted binaries (guard_trust.bpf.c #3), which may then load such
 	// files with no allow_lib. dir must exist when the daemon (re)loads, or nothing is reserved.
 	ReservedLibs []string
+	// Retired are %HOME% patterns of whitelist and lib_binary lines an older catalog produced that
+	// are unsafe to keep: every refresh drops a matching line, hand-written or not (a refresh
+	// otherwise keeps a line no current pattern produces), as it drops crashReporters in every entry.
+	// Never a lib_dir: a reload refuses to drop a live one (DaemonUseCase.Reload), which would
+	// reject the whole refreshed config.
+	Retired []string
 	// ReservedNames are %HOME% patterns "<dir>/<name>" (as ReservedLibs) for files an app's code or
 	// updater trusts as input: reserved below dir for the entry's binaries (guard_trust.bpf.c #3), so
 	// no other process creates, replaces or writes one. Unlike ReservedLibs, never loadable code.
 	ReservedNames []string
+	// AnchoredNames are ReservedNames the app reaches through directories below dir that a same-user
+	// process can point elsewhere (a symlink, a FUSE mount): reserved as ReservedNames, and the
+	// entry's binaries may open such a name only where it really sits below dir (guard_trust.bpf.c).
+	AnchoredNames []string
 	// BunLaunchers marks a Bun-based app whose runtime extracts a native library to
 	// $TMPDIR/.bun-<uid>-<hash>.so and dlopen()s it — untrustable on world-writable /tmp. The listed
 	// command names get a $TMPDIR-scoping launcher wrapper at install (opt-in), pointing them at the
@@ -78,6 +129,109 @@ type CandidateDir struct {
 	// reserved there (guard_trust.bpf.c #3, buildGlobReservations), so those extractions load under
 	// trust while a non-writer can neither plant nor load one.
 	BunLaunchers []string
+	// LaunchRules mark risky launches (daemonconfig.LaunchRule) of a binary that prints or spends
+	// this entry's secret on request, keyed by the basename of one of its Whitelist binaries. The
+	// daemon applies every entry's rules to each whitelisted binary of that basename (or symlink
+	// target's), in any section: a rule only refuses more, so a name picks it; identity stays the inode.
+	LaunchRules map[string][]daemonconfig.LaunchRule
+}
+
+// jetbrainsLauncherNames are the basenames of the JetBrains IDEs' native launchers (bin/<name>; Android
+// Studio's is studio).
+var jetbrainsLauncherNames = []string{"idea", "pycharm", "webstorm", "clion", "goland", "phpstorm", "rider",
+	"datagrip", "rustrover", "rubymine", "dataspell", "studio"}
+
+func deny(words ...string) daemonconfig.LaunchRule { return daemonconfig.LaunchRule{Words: words} }
+
+func warn(words ...string) daemonconfig.LaunchRule {
+	return daemonconfig.LaunchRule{Words: words, Warn: true}
+}
+
+// flagRules is one single-word deny rule per flag, matched after one or two dashes, ignoring ASCII
+// case when fold (the parser's own comparison, per flag).
+func flagRules(fold bool, flags ...string) []daemonconfig.LaunchRule {
+	out := make([]daemonconfig.LaunchRule, 0, len(flags))
+	for _, f := range flags {
+		out = append(out, daemonconfig.LaunchRule{Words: []string{f}, FoldCase: fold, EitherDash: true})
+	}
+	return out
+}
+
+// claudeLaunchRules: claude runs its embedded ripgrep, ugrep and bfs, as its own inode, under those
+// argv[0] basenames or ARGV0 (`ARGV0=rg claude -uu . ~/.claude` prints the token; its Bash tool runs
+// `exec -a rg claude`). ANTHROPIC_BASE_URL and --settings, also inside CLAUDE_CODE_ARGS_FROM_ENV,
+// send the token to a server its caller chose; a project's .claude/settings.json does too, which only
+// the managed-settings facultative overrides.
+var claudeLaunchRules = []daemonconfig.LaunchRule{
+	{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
+	{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env"),
+}
+
+// homeRelocation: HOME and the XDG base dirs move where an app finds the extensions, plugins,
+// vmoptions or modules it loads, to a dir of its caller's. The daemon allows each login user's own
+// values (allowedEnv), so a launch from that user's session passes.
+var homeRelocation = []daemonconfig.LaunchRule{{Env: "HOME"}, {Env: "XDG_CONFIG_HOME"}, {Env: "XDG_DATA_HOME"}}
+
+// vscodeRules: VS Code and its forks also take their extensions (VSCODE_EXTENSIONS), extensions and
+// user data (VSCODE_PORTABLE) and user data (VSCODE_APPDATA) from the environment.
+var vscodeRules = slices.Concat(homeRelocation, []daemonconfig.LaunchRule{
+	{Env: "VSCODE_EXTENSIONS"}, {Env: "VSCODE_PORTABLE"}, {Env: "VSCODE_APPDATA"},
+})
+
+// sshdRootOnly: sshd prints every line of the config -f names (`sshd -t -f ~/.ssh/id_ed25519`); only
+// root runs the server and its session and auth helpers.
+var sshdRootOnly = []daemonconfig.LaunchRule{{RootOnly: true}}
+
+// profileAnchors: the files a browser locks or reads first in the profile it runs on. One locked
+// or opened outside every guarded tree (--profile, --user-data-dir, HOME) marks the browser for
+// life: a profile its caller made can turn file:// isolation off (user.js) or carry an extension.
+// Not Firefox's lock files: it locks $TMPDIR/firefox (its remote service) the same way.
+func profileAnchors(names ...string) []daemonconfig.LaunchRule {
+	out := make([]daemonconfig.LaunchRule, 0, len(names))
+	for _, n := range names {
+		out = append(out, daemonconfig.LaunchRule{Profile: n})
+	}
+	return out
+}
+
+var (
+	firefoxAnchors  = profileAnchors("prefs.js", "user.js", "extensions.json")
+	chromiumAnchors = profileAnchors("SingletonLock", "Local State", "Preferences", "Secure Preferences")
+)
+
+// firefoxRules: see the Firefox profile entry. nsAppRunner's CheckArg and the command-line handlers
+// ignore a flag's case; LogCommandLineHandler matches MOZ_LOG exactly.
+var firefoxRules = slices.Concat(flagRules(true,
+	"-headless", "-screenshot", "-remote-debugging-port", "-marionette", "-start-debugger-server", "-jsdebugger",
+	"-xpcshell", "-app"),
+	flagRules(false, "-MOZ_LOG"), []daemonconfig.LaunchRule{
+		{Env: "MOZ_HEADLESS"}, {Env: "MOZ_MARIONETTE"}, {Env: "MOZ_LOG"}, {Env: "MOZ_LOG_MODULES"},
+		{Env: "NSPR_LOG_MODULES"}, {Env: "SSLKEYLOGFILE"}, {Env: "XUL_APP_FILE"}},
+	firefoxAnchors)
+
+// dotnetCodeLoaders: DOTNET_STARTUP_HOOKS runs an assembly before Main, DOTNET_ADDITIONAL_DEPS adds
+// dependency manifests, DOTNET_DiagnosticPorts (COMPlus_ too) connects the runtime to its caller's
+// diagnostics socket, which can apply a startup hook, and DOTNET_BUNDLE_EXTRACT_BASE_DIR points a
+// single-file bundle at assemblies its caller extracted.
+var dotnetCodeLoaders = []daemonconfig.LaunchRule{
+	{Env: "DOTNET_STARTUP_HOOKS"}, {Env: "DOTNET_ADDITIONAL_DEPS"}, {Env: "DOTNET_DiagnosticPorts"},
+	{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"},
+}
+
+// catalogLaunchRules indexes every entry's LaunchRules by basename.
+var catalogLaunchRules = func() map[string][]daemonconfig.LaunchRule {
+	m := map[string][]daemonconfig.LaunchRule{}
+	for i := range Catalog {
+		for name, rules := range Catalog[i].LaunchRules {
+			m[name] = append(m[name], rules...)
+		}
+	}
+	return m
+}()
+
+// CatalogLaunchRules returns a copy of the catalog's launch rules for a whitelisted binary named name.
+func CatalogLaunchRules(name string) []daemonconfig.LaunchRule {
+	return slices.Clone(catalogLaunchRules[name])
 }
 
 // BunTmpRelDir is the home-relative shared directory Bun launchers redirect $TMPDIR to, so a Bun
@@ -97,21 +251,57 @@ func (c *CandidateDir) IsBun() bool { return len(c.BunLaunchers) > 0 }
 // IsSystem reports a system-level (AbsPaths) entry, probed once regardless of users.
 func (c *CandidateDir) IsSystem() bool { return len(c.AbsPaths) > 0 }
 
+// IsSecret reports a Secret entry.
+func (c *CandidateDir) IsSecret() bool { return c.Secret != "" }
+
+// IsRuntime reports a RuntimeDir entry.
+func (c *CandidateDir) IsRuntime() bool { return c.RuntimeDir != "" }
+
+// RuntimePath is u's RuntimeDir.
+func (c *CandidateDir) RuntimePath(u User) string {
+	return fmt.Sprintf("/run/user/%d/%s", u.UID, c.RuntimeDir)
+}
+
+// codexBinaries are Codex's native binaries: the standalone install, distro and Homebrew packages,
+// and the binary npm's node launcher runs.
+// codexLaunchRules: codex runs as its own inode, under argv[0] apply_patch/applypatch or the
+// --codex-run-as-* markers, its patch tool (a `*** Move to:` hunk copies any file it reads) and
+// sandboxed fs helper; app-server and exec-server serve fs/readFile and fs/copy to their client, and
+// remote-control starts an app-server. Its TUI and exec run the app-server embedded. -c overrides any
+// config key, base URLs included: too common to refuse, so logged.
+var codexLaunchRules = []daemonconfig.LaunchRule{
+	{Argv0: "apply_patch"}, {Argv0: "applypatch"},
+	deny("--codex-run-as-apply-patch"), deny("--codex-run-as-fs-helper"),
+	deny("app-server"), deny("exec-server"), deny("remote-control"),
+	{Env: "OPENAI_BASE_URL"}, warn("-c"), warn("--config"),
+}
+
+var codexBinaries = map[string][]string{
+	"%HOME%/.local/bin/codex":                             nil,
+	"%HOME%/.codex/packages/standalone/current/bin/codex": nil,
+	"%HOME%/.codex/packages/standalone/current/codex":     nil,
+	"/usr/bin/codex": nil, "/usr/local/bin/codex": nil, "/home/linuxbrew/.linuxbrew/bin/codex": nil,
+	"/usr/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex":       nil,
+	"/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex": nil,
+	"/usr/lib/node_modules/@openai/codex/vendor/*/bin/codex":                                          nil,
+	"/usr/local/lib/node_modules/@openai/codex/vendor/*/bin/codex":                                    nil,
+}
+
 // Catalog is the master list of critical directories probed per selected user; missing paths are
 // simply not proposed.
 var Catalog = []CandidateDir{
 	// --- SSH and remote access -------------------------------------------------
 	{Name: "SSH client configuration and keys", RelPaths: []string{".ssh"},
-		// ssh needs WRITE (known_hosts rotation); sshd and helpers (sshd-auth/-session,
-		// sftp-server) only READ authorized_keys; keysign/pkcs11/cleanup helpers are inert. git
-		// excluded: it reads keys.
+		// ssh needs WRITE (known_hosts rotation), MKNOD + CONNECT (binding / reaching a ControlMaster
+		// socket here); sshd and its helpers (sshd-auth/-session) only READ authorized_keys, as root
+		// (a launch rule: run by a user, `sshd -t -f <key>` prints it);
+		// keysign/pkcs11/cleanup helpers are inert. Not scp, sftp or sftp-server: they copy or serve
+		// whatever file their caller names (their ssh child reads the keys); nor git, which reads keys.
 		Whitelist: map[string][]string{
-			"/usr/bin/ssh":                         {"READ", "WRITE", "DELETE", "RENAME", "HARDLINK"},
+			"/usr/bin/ssh":                         {"READ", "WRITE", "DELETE", "RENAME", "HARDLINK", "MKNOD", "CONNECT"},
 			"/usr/bin/ssh-add":                     nil,
 			"/usr/bin/ssh-agent":                   nil,
 			"/usr/bin/ssh-keygen":                  nil,
-			"/usr/bin/scp":                         nil,
-			"/usr/bin/sftp":                        nil,
 			"/usr/bin/sshd":                        {"READ"},
 			"/usr/sbin/sshd":                       {"READ"},
 			"/usr/lib/openssh/sshd-auth":           {"READ"},
@@ -120,27 +310,167 @@ var Catalog = []CandidateDir{
 			"/usr/lib/ssh/sshd-session":            {"READ"},
 			"/usr/lib/openssh/ssh-sk-helper":       {"READ"},
 			"/usr/lib/ssh/ssh-sk-helper":           {"READ"},
-			"/usr/lib/openssh/sftp-server":         {"READ"},
-			"/usr/lib/ssh/sftp-server":             {"READ"},
 			"/usr/lib/openssh/ssh-keysign":         nil,
 			"/usr/lib/ssh/ssh-keysign":             nil,
 			"/usr/lib/openssh/ssh-pkcs11-helper":   nil,
 			"/usr/lib/ssh/ssh-pkcs11-helper":       nil,
 			"/usr/lib/openssh/ssh-session-cleanup": nil,
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{
+			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
+			// UserKnownHostsFile: with UpdateHostKeys, ssh copies every line of that file (a link to a
+			// key) to a temp file beside the name, then renames it over the link. IdentityAgent: with
+			// AddKeysToAgent, ssh hands each key it loads to that agent. So with SSH_AUTH_SOCK naming
+			// no guarded agent socket (the daemon's allowedEnv) its dial there must reach one (Dial).
+			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
+				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true}},
+			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
+			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
+			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped
+			// meanwhile gets it. Being With letters too, they match alone. `g` is a flag (getopt's first).
+			"ssh-keygen": {{Short: &daemonconfig.ShortOpts{Deny: "HRcp", Args: "CDEFIMNOPRVYZabfmnrstwz", With: "cfp"}}},
+			"sshd":       sshdRootOnly, "sshd-session": sshdRootOnly, "sshd-auth": sshdRootOnly,
 		}},
-	{Name: "GNU Privacy Guard keyring", RelPaths: []string{".gnupg"},
+	{Name: "GNU Privacy Guard keyring", RelPaths: []string{".gnupg"}, AgentSocket: "S.gpg-agent.ssh",
+		// Without /run/user, gpg-agent's sockets (S.gpg-agent.ssh too) live here: ssh may connect.
+		// gpg-connect-agent sends any file it reads to the socket its caller names (`-S <sock>
+		// /definqfile`); gpgconf --change-options sets encrypt-to: neither reads or writes here.
 		Whitelist: map[string][]string{
 			"/usr/bin/gpg": nil, "/usr/bin/gpg-agent": nil,
-			"/usr/bin/gpgconf": nil, "/usr/bin/gpg-connect-agent": nil,
+			"/usr/bin/gpgconf": {"READ", "STAT", "CONNECT"}, "/usr/bin/gpg-connect-agent": {"CONNECT", "STAT"},
+			"/usr/bin/ssh": {"CONNECT"}, "/usr/bin/ssh-add": {"CONNECT"},
+		},
+		// Only gpg-agent touches the secret keys; gpg wraps any file it reads (--enarmor, -e -r), so
+		// it only writes the revocation certificate it makes at key generation.
+		Narrowed: map[string]map[string][]string{
+			"private-keys-v1.d": {"gpg-agent": nil},
+			"openpgp-revocs.d":  {"gpg": {"MKNOD", "WRITE", "STAT"}},
+		},
+		// gpg takes any unambiguous abbreviation of a long option: each rule names every spelling from
+		// the shortest only these options start.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"gpg": {
+			deny("--export-se[cret-keys]"), deny("--export-se[cret-subkeys]"), deny("--export-se[cret-ssh-key]"),
+			deny("--enar[mor]"), deny("--enar[mour]"), deny("--sto[re]"),
+		}}},
+	// Agent sockets in /run/user/<uid>: without a guard there, any of the user's programs can ask
+	// the agent to sign or decrypt. Nothing may DELETE that could remove the root (a crafted user
+	// unit's RuntimeDirectory= has systemd rm -rf it, gpgconf --remove-socketdir rmdirs it); the
+	// daemon's sentinel keeps an rm -d from emptying it.
+	{Name: "GnuPG agent sockets", RuntimeDir: "gnupg", RuntimeIf: ".gnupg", AgentSocket: "S.gpg-agent.ssh",
+		// The agents bind and remove their own sockets; systemd's user manager binds the socket
+		// units'. A non-default GNUPGHOME gets a d.<hash> subdir (MKDIR).
+		Whitelist: map[string][]string{
+			"/usr/lib/systemd/systemd":   {"MKNOD", "STAT"},
+			"/usr/bin/gpg-agent":         {"MKNOD", "DELETE", "MKDIR", "CONNECT", "STAT"},
+			"/usr/bin/dirmngr":           {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			"/usr/lib/gnupg/keyboxd":     {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			"/usr/libexec/keyboxd":       {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			"/usr/lib/gnupg/scdaemon":    {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			"/usr/libexec/scdaemon":      {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			"/usr/bin/gpgconf":           {"MKDIR", "CONNECT", "STAT"},
+			"/usr/bin/gpg":               {"MKDIR", "CONNECT", "STAT"},
+			"/usr/bin/gpgsm":             {"CONNECT", "STAT"},
+			"/usr/bin/gpg-connect-agent": {"CONNECT", "STAT"},
+			"/usr/bin/ssh":               {"CONNECT", "STAT"},
+			"/usr/bin/ssh-add":           {"CONNECT", "STAT"},
+		}},
+	{Name: "SSH agent socket", RuntimeDir: SSHAgentRuntimeDir, RuntimeIf: ".ssh", AgentSocket: "socket",
+		// The installer's ssh-agent unit binds socket here; rm clears one a killed agent left.
+		Whitelist: map[string][]string{
+			"/usr/bin/ssh-agent":  {"MKNOD", "DELETE", "STAT"},
+			"/usr/bin/rm":         {"DELETE", "STAT"},
+			"/usr/bin/ssh":        {"CONNECT", "STAT"},
+			"/usr/bin/ssh-add":    {"CONNECT", "STAT"},
+			"/usr/bin/ssh-keygen": {"CONNECT", "STAT"},
+		}},
+	// gcr 4's ssh agent: gcr-ssh-agent.socket binds ssh, which proxies to the ssh-agent it runs on .ssh.
+	{Name: "GCR SSH agent socket", RuntimeDir: "gcr", RuntimeIf: ".ssh", RuntimeServers: gcrSSHAgents, AgentSocket: "ssh",
+		Whitelist: map[string][]string{
+			"/usr/lib/systemd/systemd": {"MKNOD", "STAT"},
+			gcrSSHAgents[0]:            {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			gcrSSHAgents[1]:            {"MKNOD", "DELETE", "CONNECT", "STAT"},
+			"/usr/bin/ssh-agent":       {"MKNOD", "DELETE", "STAT"},
+			"/usr/bin/ssh":             {"CONNECT", "STAT"},
+			"/usr/bin/ssh-add":         {"CONNECT", "STAT"},
+			"/usr/bin/ssh-keygen":      {"CONNECT", "STAT"},
+		}},
+	// gnome-keyring's control and pkcs11 sockets: pkcs11 hands any client every stored secret
+	// (pkcs11-tool --read-object), past the Secret Service gate. The user manager binds the socket
+	// unit's control socket; login programs' pam_gnome_keyring unlocks the keyring through it.
+	{Name: "GNOME Keyring sockets", RuntimeDir: "keyring", RuntimeIf: ".local/share/keyrings",
+		Whitelist: map[string][]string{
+			SecretProvider:                               {"MKNOD", "DELETE", "ATTR", "CONNECT", "STAT"},
+			"/usr/lib/systemd/systemd":                   {"MKNOD", "ATTR", "STAT"},
+			"/usr/bin/login":                             {"CONNECT", "STAT"},
+			"/usr/lib/gdm-session-worker":                {"CONNECT", "STAT"},
+			"/usr/libexec/gdm-session-worker":            {"CONNECT", "STAT"},
+			"/usr/lib/sddm/sddm-helper":                  {"CONNECT", "STAT"},
+			"/usr/lib/x86_64-linux-gnu/sddm/sddm-helper": {"CONNECT", "STAT"},
+			"/usr/sbin/lightdm":                          {"CONNECT", "STAT"},
+			"/usr/bin/lightdm":                           {"CONNECT", "STAT"},
+		}},
+	// Secret Service items, judged by the daemon's gate in front of gnome-keyring ([secret_service]).
+	// gh (go-keyring) stores its token as service=gh:<host>, in clear text over the bus.
+	{Name: "GitHub CLI token (keyring)", Secret: "gh", SecretMatches: []string{"service=gh:*"},
+		Whitelist: map[string][]string{
+			"/usr/bin/gh": nil, "/usr/local/bin/gh": nil, "%HOME%/.local/bin/gh": nil,
+			"/home/linuxbrew/.linuxbrew/bin/gh": nil,
+		}},
+	// Codex's keyring mode (keyring crate): "Codex Auth" and "Codex MCP Credentials". The crate also
+	// caches the token in the session's kernel keyring, which no scope covers.
+	{Name: "OpenAI Codex token (keyring)", Secret: "codex", SecretMatches: []string{"service=Codex*"},
+		Whitelist: codexBinaries},
+	// agy (go-keyring) looks up service=gemini username=antigravity; the hub's language_server shares
+	// its auth code. Without a session bus, or in a container, both fall back to a file in ~/.gemini.
+	{Name: "Antigravity token (keyring)", Secret: "antigravity",
+		SecretMatches: []string{"service=gemini username=antigravity"},
+		Whitelist: map[string][]string{
+			"/usr/bin/agy": nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
+			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+		}},
+	{Name: "git credentials (libsecret)", Secret: "git-credential-libsecret", //nolint:gosec // G101: a program name
+		SecretMatches: []string{"xdg:schema=org.git.Password"},
+		Whitelist: map[string][]string{
+			"/usr/lib/git-core/git-credential-libsecret":                               nil,
+			"/usr/libexec/git-core/git-credential-libsecret":                           nil,
+			"/usr/share/doc/git/contrib/credential/libsecret/git-credential-libsecret": nil,
+		}},
+	// The key that encrypts a Chromium profile's cookies and passwords (os_crypt).
+	{Name: "Google Chrome Safe Storage", Secret: "chrome-safe-storage",
+		SecretMatches: []string{"xdg:schema=chrome_libsecret_os_crypt_password* application=chrome"},
+		Whitelist:     map[string][]string{"/opt/google/chrome/chrome": nil}},
+	{Name: "Chromium Safe Storage", Secret: "chromium-safe-storage",
+		SecretMatches: []string{"xdg:schema=chrome_libsecret_os_crypt_password* application=chromium"},
+		Whitelist: map[string][]string{
+			"/usr/lib/chromium/chromium": nil, "/usr/lib/chromium/chrome": nil,
 		}},
 
 	// --- AI coding agents and CLI tools ----------------------------------------
-	{Name: "opencode", RelPaths: []string{".config/opencode"},
+	// opencode 2 keeps provider credentials in .local/share/opencode/opencode.db. Its snapshots there
+	// run git, which is never whitelisted (it would print the db): snapshots fail while guarded.
+	{Name: "opencode", RelPaths: []string{".config/opencode", ".local/share/opencode"},
 		Whitelist: map[string][]string{
 			"/usr/local/bin/opencode": nil, "/usr/bin/opencode": nil,
 			"%HOME%/.local/bin/opencode": nil,
 		},
-		BunLaunchers: []string{"opencode"}},
+		BunLaunchers: []string{"opencode"},
+		// A config of the caller's choosing (plugins, provider base URLs); a key it sends elsewhere.
+		// debug reads files (file read, rg search) and prints the config, db runs SQL (VACUUM INTO
+		// copies the database), export prints sessions. serve, web, acp and --port start a server
+		// whose /file/content serves any file, unauthenticated, on 4096 or, that taken, a random port.
+		// yargs matches commands and flags exactly, and the TUI and run open no port without --port.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"opencode": {
+			{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"},
+			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
+			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors"),
+		}}},
+	// `opencode serve` (default port) drives the agent with the user's provider credentials and
+	// has no authentication. The TUI's own server takes a random port, which no section can name.
+	{Name: "opencode server", Ports: []uint16{4096},
+		Whitelist: map[string][]string{
+			"/usr/local/bin/opencode": {"MKNOD", "CONNECT"}, "/usr/bin/opencode": {"MKNOD", "CONNECT"},
+			"%HOME%/.local/bin/opencode": {"MKNOD", "CONNECT"},
+		}},
 	{Name: "code CLI (GitHub)", RelPaths: []string{".config/code-cli"},
 		Whitelist: map[string][]string{
 			"/usr/bin/code-cli": nil, "/usr/local/bin/code-cli": nil,
@@ -153,26 +483,98 @@ var Catalog = []CandidateDir{
 			"/usr/local/bin/claude":    nil,
 			"/usr/bin/claude":          nil,
 			"%HOME%/.local/bin/claude": nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"claude": claudeLaunchRules}},
 	{Name: "Codeium", RelPaths: []string{".codeium"},
 		Whitelist: map[string][]string{
 			"/usr/local/bin/codeium": nil, "/usr/bin/codeium": nil,
 			"%HOME%/.local/bin/codeium": nil,
 		}},
-	{Name: "Gemini CLI", RelPaths: []string{".gemini"},
+	// ~/.gemini is shared: Gemini CLI, the Antigravity CLI (agy), the Antigravity 2.0 hub's
+	// language_server and the Antigravity IDE all read and write it, so one fscrypt root carries one
+	// whitelist and each may read the others' tokens. Watches only the secrets and the config the
+	// agents execute (MCP servers, hooks, plugins). Gemini CLI is a node script: its lines never match.
+	{Name: "Gemini CLI and Antigravity", RelPaths: []string{".gemini"},
+		WatchRelPaths: []string{
+			".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/.env",
+			".gemini/mcp-oauth-tokens.json", ".gemini/mcp-oauth-tokens-v2.json", ".gemini/settings.json",
+			".gemini/antigravity-cli", ".gemini/antigravity", ".gemini/config",
+		},
 		Whitelist: map[string][]string{
 			"/usr/local/bin/gemini": nil, "/usr/bin/gemini": nil,
 			"%HOME%/.local/bin/gemini": nil,
+			"/usr/bin/agy":             nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
+			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/antigravity-ide/antigravity-ide": nil,
 		}},
+	// Antigravity 2.0 (Electron hub) keeps its profile in ~/.config/Antigravity, the IDE 1.x deb its
+	// own there too; agy and the hub's language_server keep plugin secrets in ~/.config/antigravity.
+	{Name: "Antigravity", RelPaths: []string{".config/Antigravity", ".config/antigravity"},
+		Whitelist: map[string][]string{
+			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/usr/share/antigravity/antigravity": nil,
+			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
+		},
+		// The 1.x deb's extensions (product.json dataFolderName) run inside the app: see VS Code config.
+		LibDirRelPaths: []string{".antigravity"},
+		LibDirWriters:  []string{"/usr/share/antigravity/antigravity"},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"antigravity": vscodeRules}},
+	// The IDE keeps its Google OAuth token in plain text in User/globalStorage/state.vscdb.
+	{Name: "Antigravity IDE", RelPaths: []string{".config/Antigravity IDE"},
+		Whitelist: map[string][]string{
+			"/opt/antigravity-ide/antigravity-ide": nil,
+		},
+		LibDirRelPaths: []string{".antigravity-ide"},
+		LibDirWriters:  []string{"/opt/antigravity-ide/antigravity-ide"},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"antigravity-ide": vscodeRules}},
+	// The standalone installer keeps the binary in ~/.codex/packages and rewrites it on update, so
+	// only the secrets are watched. config.toml too: it sets the base URL Codex sends its token to.
+	{Name: "OpenAI Codex CLI", RelPaths: []string{".codex"},
+		WatchRelPaths: []string{
+			".codex/auth.json", ".codex/.credentials.json", ".codex/config.toml", ".codex/.env",
+			".codex/history.jsonl", ".codex/sessions", ".codex/archived_sessions",
+		},
+		// Codex takes its base URL (OPENAI_BASE_URL past the env rule) from config.toml and the .env
+		// beside it: seeded, so a caller can't create either outside the watch.
+		SeedWatchPaths: map[string]string{".codex/config.toml": "\n", ".codex/.env": "\n"},
+		Whitelist:      codexBinaries,
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"codex": codexLaunchRules}},
+	// pi's installer and npm install a node script (its own install lives in ~/.pi/agent/install), so
+	// only the release tarball's Bun binary matches; otherwise pi is denied like gcloud. pi runs, in its
+	// own process, every extension in extensions/, the packages in npm/ and git/, and a trusted
+	// project's .pi/extensions (trust.json): all guarded, the first and the last seeded, as are
+	// models.json and settings.json (provider base URLs, packages to load).
+	{Name: "pi coding agent", RelPaths: []string{".pi/agent"},
+		WatchRelPaths: []string{
+			".pi/agent/auth.json", ".pi/agent/models.json", ".pi/agent/settings.json", ".pi/agent/sessions",
+			".pi/agent/mcp.json", ".pi/agent/extensions", ".pi/agent/npm", ".pi/agent/git", ".pi/agent/trust.json",
+		},
+		SeedWatchPaths: map[string]string{".pi/agent/extensions": "", ".pi/agent/trust.json": "{}\n",
+			".pi/agent/models.json": "{\"providers\": {}}\n", ".pi/agent/settings.json": "{}\n"},
+		Whitelist: map[string][]string{
+			"%HOME%/.local/bin/pi": nil, "/usr/local/bin/pi": nil, "/opt/pi/pi": nil,
+		},
+		// pi runs an extension -e names in its own process; PI_CODING_AGENT_DIR points it at an agent
+		// dir whose extensions/ the caller wrote.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"pi": {
+			deny("-e"), deny("--extension"), {Env: "PI_CODING_AGENT_DIR"},
+		}}},
 	{Name: "Cursor", RelPaths: []string{".cursor"},
 		Whitelist: map[string][]string{
 			"/usr/bin/cursor": nil, "/usr/local/bin/cursor": nil,
 			"%HOME%/.local/bin/cursor": nil,
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"cursor": vscodeRules}},
+	// Copilot CLI keeps its token in the keyring, in config.json only when you choose plaintext.
+	// The VS Code extension writes ide/ lock files here for /ide; whitelist code for that.
+	{Name: "GitHub Copilot CLI", RelPaths: []string{".copilot"},
+		Whitelist: map[string][]string{
+			"/usr/bin/copilot": nil, "/usr/local/bin/copilot": nil,
+			"%HOME%/.local/bin/copilot": nil,
 		}},
 	{Name: "GitHub Copilot", RelPaths: []string{".config/github-copilot"},
 		Whitelist: map[string][]string{
-			"/usr/bin/git": nil, "/usr/local/bin/copilot": nil,
-			"%HOME%/.local/bin/copilot": nil,
+			"/usr/local/bin/copilot": nil, "%HOME%/.local/bin/copilot": nil,
 		}},
 
 	// --- IDEs and editors ---------------------------------------------------------
@@ -183,8 +585,6 @@ var Catalog = []CandidateDir{
 			"/usr/bin/code": nil, "/usr/local/bin/code": nil,
 			"%HOME%/.local/bin/code":       nil,
 			"/opt/visual-studio-code/code": nil, "/usr/share/code/code": nil, "/opt/visual-studio-code/bin/code": nil,
-			// Code's separate crash-dump writer process.
-			"/opt/visual-studio-code/chrome_crashpad_handler": nil, "/usr/share/code/chrome_crashpad_handler": nil,
 			// Code's extension-signature verifier (checks CachedExtensionVSIXs/*.sigzip on
 			// install/update).
 			"/opt/visual-studio-code/resources/app/node_modules/@vscode/vsce-sign/bin/vsce-sign": nil,
@@ -195,7 +595,8 @@ var Catalog = []CandidateDir{
 		// [libraries] lib_dir inherits no whitelist: Code's own ELF binaries are its writers.
 		LibDirRelPaths: []string{".vscode"},
 		LibDirWriters: []string{"/opt/visual-studio-code/code", "/usr/share/code/code", "/usr/local/bin/code",
-			"%HOME%/.local/bin/code"}},
+			"%HOME%/.local/bin/code"},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"code": vscodeRules}},
 	{Name: "VS Code Insiders config", RelPaths: []string{".config/Code - Insiders"},
 		Whitelist: map[string][]string{
 			"/usr/bin/code-insiders": nil, "/usr/local/bin/code-insiders": nil,
@@ -203,77 +604,100 @@ var Catalog = []CandidateDir{
 		},
 		LibDirRelPaths: []string{".vscode-insiders"},
 		LibDirWriters: []string{"/opt/visual-studio-code-insiders/code-insiders", "/usr/share/code-insiders/code-insiders",
-			"/usr/local/bin/code-insiders", "%HOME%/.local/bin/code-insiders"}},
+			"/usr/local/bin/code-insiders", "%HOME%/.local/bin/code-insiders"},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"code-insiders": vscodeRules}},
 	{Name: "VS Code server (remote development)", RelPaths: []string{".vscode-server"},
 		Whitelist: map[string][]string{
 			"/usr/bin/code": nil, "/usr/local/bin/code": nil,
 			"%HOME%/.local/bin/code":       nil,
 			"/opt/visual-studio-code/code": nil, "/usr/share/code/code": nil,
-			// Code's separate crash-dump writer process.
-			"/opt/visual-studio-code/chrome_crashpad_handler": nil, "/usr/share/code/chrome_crashpad_handler": nil,
 		}},
 	{Name: "VSCodium config", RelPaths: []string{".config/VSCodium"},
-		Whitelist: map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil,
-			"/opt/vscodium/chrome_crashpad_handler": nil, "/usr/share/vscodium/chrome_crashpad_handler": nil},
+		Whitelist:      map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil},
 		LibDirRelPaths: []string{".vscode-oss"},
-		LibDirWriters:  []string{"/opt/vscodium/codium", "/usr/share/vscodium/codium", "/usr/local/bin/codium"}},
+		LibDirWriters:  []string{"/opt/vscodium/codium", "/usr/share/vscodium/codium", "/usr/local/bin/codium"},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"codium": vscodeRules}},
 	{Name: "JetBrains IDEs", RelPaths: []string{".config/JetBrains"},
-		// IDEs run as the bundled JBR java, so the JBR and its fsnotifier are whitelisted (globs
-		// cover /opt installs). Toolbox apps stay unguarded (no credentials; those live in
+		// IDEs since 2023.2 run as their native launcher (bin/idea, ...), which loads the bundled
+		// JBR's libjvm into its own process; globs cover /opt installs. Never the JBR's bin/java: it
+		// runs any class its caller names. Toolbox apps stay unguarded (no credentials; those live in
 		// .config/JetBrains).
-		Whitelist: map[string][]string{
+		Whitelist: jetbrainsLaunchers(map[string][]string{
 			"/usr/bin/idea": nil, "/usr/bin/pycharm": nil, "/usr/bin/webstorm": nil,
 			"/usr/bin/clion": nil, "/usr/bin/goland": nil, "/usr/bin/phpstorm": nil,
 			"/usr/bin/rider": nil, "/usr/bin/datagrip": nil, "/usr/bin/rustrover": nil,
 			"/usr/bin/android-studio":       nil,
-			"/opt/*/jbr/bin/java":           nil,
 			"/opt/*/bin/fsnotifier":         nil,
-			"%HOME%/.goland/jbr/bin/java":   nil,
 			"%HOME%/.goland/bin/fsnotifier": nil,
-		},
-		// Plugins run inside the IDE's java: read-only to everything but the IDEs and Toolbox, which
-		// installs and updates them.
-		LibDirRelPaths: []string{".local/share/JetBrains"},
-		LibDirWriters: []string{"/opt/*/jbr/bin/java", "%HOME%/.goland/jbr/bin/java",
-			"%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"}},
+		}, nil),
+		// Plugins run inside the IDE: read-only to everything but the IDEs and Toolbox, which installs
+		// and updates them. So is a GoLand unpacked in ~/.goland: its launcher loads the JARs, JBR and
+		// vmoptions there (-javaagent), and its updater (the JBR's java) can't write it.
+		LibDirRelPaths: []string{".local/share/JetBrains", ".goland"},
+		LibDirWriters: append(jetbrainsLauncherPaths(),
+			"%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"),
+		// At startup the IDE runs <system dir>/plugins/action.script (StartupActionScriptManager):
+		// copy, unzip and delete, any path, as the launcher. System dirs: ~/.cache/JetBrains/<product>,
+		// Android Studio's ~/.cache/Google/AndroidStudio<version>. Anchored: plugins and the product
+		// dir are the user's to symlink.
+		AnchoredNames: []string{"%HOME%/.cache/JetBrains/action.script", "%HOME%/.cache/Google/action.script"},
+		// Starters that run the caller's code or files: see jetbrainsStarters.
+		LaunchRules: jetbrainsLaunchRules()},
 	// Config (~/.config/zed) and data (~/.local/share/zed, holds the auth token): one resource, two
 	// watch roots.
 	{Name: "Zed editor", RelPaths: []string{".config/zed", ".local/share/zed"},
 		Whitelist: map[string][]string{
 			"/usr/bin/zed": nil, "/usr/local/bin/zed": nil,
+			// The zed CLI starts the editor, a separate binary: it is what reads the token.
+			"/usr/lib/zed/zed-editor": nil, "/usr/libexec/zed-editor": nil,
 			"%HOME%/.local/bin/zed": nil,
 		}},
 	{Name: "Sublime Text", RelPaths: []string{".config/sublime-text"},
 		// /usr/bin/subl is a wrapper; the real binary is under /opt.
 		Whitelist: map[string][]string{"/usr/bin/subl": nil, "/usr/bin/sublime-text": nil, "/usr/bin/sublime_text": nil,
-			"/opt/sublime_text/sublime_text": nil}},
+			"/opt/sublime_text/sublime_text": nil},
+		// --command runs an editor command: open_file, select_all and copy put a file on the clipboard.
+		// A running instance takes it from a second launch, which no rule stops (docs/limitations.md).
+		LaunchRules: map[string][]daemonconfig.LaunchRule{
+			"sublime_text": {{Words: []string{"--command"}, EitherDash: true}},
+		}},
+	// Insomnia loads plugins, and Discord its modules, from their user data dir (XDG_CONFIG_HOME).
 	{Name: "Insomnia API client", RelPaths: []string{".config/Insomnia"},
-		Whitelist: map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil}},
+		Whitelist: map[string][]string{"/usr/bin/insomnia": nil, "/opt/insomnia/insomnia": nil,
+			"/opt/Insomnia/insomnia": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"insomnia": homeRelocation}},
 	{Name: "Postman API client", RelPaths: []string{".config/Postman"},
 		Whitelist: map[string][]string{"/usr/bin/postman": nil, "/opt/postman/postman": nil}},
-	{Name: "DBeaver database client", RelPaths: []string{".local/share/DBeaverData"},
-		// /usr/bin/dbeaver is a wrapper; the real binary lives in /usr/lib.
-		Whitelist: map[string][]string{"/usr/bin/dbeaver": nil, "/usr/lib/dbeaver/dbeaver": nil}},
-	{Name: "Android adb keys", RelPaths: []string{".android"},
-		Whitelist: map[string][]string{"/usr/bin/adb": nil}},
+	// No DBeaver entry: `-translate-sql-script <dialect>,<file>` prints the file, its picocli reads
+	// argv from @argfiles no rule sees, and its OSGi configuration area sits in unguarded ~/.eclipse.
+	// No ~/.android entry: `adb push` sends adbkey to a device its caller connected (docs/limitations.md).
+	// The adb server has no authentication: whoever reaches it drives every connected device (shell,
+	// pull). adb is both server and client; Android Studio's launcher (its JVM) talks to it directly.
+	{Name: "adb server", Ports: []uint16{5037},
+		Whitelist: map[string][]string{
+			"/usr/bin/adb":                          {"MKNOD", "CONNECT"},
+			"/opt/android-sdk/platform-tools/adb":   {"MKNOD", "CONNECT"},
+			"%HOME%/Android/Sdk/platform-tools/adb": {"MKNOD", "CONNECT"},
+			"/opt/android-studio/bin/studio":        {"CONNECT"},
+			"%HOME%/android-studio/bin/studio":      {"CONNECT"},
+		}},
 
 	// --- Cloud, containers and dev tooling --------------------------------------
 	{Name: "AWS credentials", RelPaths: []string{".aws"},
-		Whitelist: map[string][]string{"/usr/bin/aws": nil}},
+		Whitelist: map[string][]string{"/usr/bin/aws": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"aws": {
+			deny("configure", "export-credentials"), deny("configure", "get"),
+		}}},
 	{Name: "Google Cloud SDK", RelPaths: []string{".config/gcloud"},
-		// Python launchers: the exe is the interpreter (not whitelisted), so both entries are
-		// inert; documentation only.
+		// Python launchers: the exe is the interpreter, so these lines never match and are never
+		// written (FilterExistingWhitelist): the section guards the tree against everyone, gcloud too.
 		Whitelist: map[string][]string{"/usr/bin/gcloud": nil, "/usr/bin/gsutil": nil}},
-	{Name: "Kubernetes kubeconfig", RelPaths: []string{".kube"},
-		Whitelist: map[string][]string{"/usr/bin/kubectl": nil, "/usr/bin/helm": nil, "/usr/bin/oc": nil,
-			"/usr/lib/docker/cli-plugins/docker-buildx":     nil,
-			"/usr/libexec/docker/cli-plugins/docker-buildx": nil,
-			"%HOME%/.docker/cli-plugins/docker-buildx":      nil}},
-	{Name: "Docker config and credentials", RelPaths: []string{".docker"},
-		Whitelist: map[string][]string{"/usr/bin/docker": nil, "/usr/bin/docker-credential-desktop": nil, "/usr/bin/docker-credential-pass": nil,
-			"/usr/lib/docker/cli-plugins/docker-buildx":     nil,
-			"/usr/libexec/docker/cli-plugins/docker-buildx": nil,
-			"%HOME%/.docker/cli-plugins/docker-buildx":      nil}},
+	// No ~/.kube or rclone entry: kubectl create --from-file, helm --set-file and rclone cat print
+	// any file they read, their own config too (docs/limitations.md).
+	// No ~/.docker entry: docker reads config.json as its ordinary job, so whitelisting docker to
+	// guard it hands the registry logins to anyone who can run docker, and no launch rule can fix a
+	// file processor whose legitimate read IS the secret. Keep the logins in the keyring instead
+	// (credsStore=secretservice, which a [secret_service] scope can gate).
 	{Name: "GitHub CLI", RelPaths: []string{".config/gh"},
 		Whitelist: map[string][]string{
 			"/usr/bin/gh":                       nil,
@@ -281,71 +705,96 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/bin/gh":              nil,
 			"/home/linuxbrew/.linuxbrew/bin/gh": nil,
 			"/snap/bin/gh":                      nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"gh": {
+			// auth status: pflag reads -t in any cluster (-tt, -at) or as -t=true, so no flag list holds.
+			deny("auth", "token"), deny("auth", "status"),
+			// git-credential prints the token to whoever runs it: gh is never git's credential helper.
+			deny("alias", "set"), deny("alias", "import"), deny("auth", "git-credential"),
+			// http_unix_socket sends every request, Authorization header included, in plain HTTP to
+			// the socket it names; config get prints a file-stored oauth_token. A config dir of the
+			// caller's (env) can name the socket and link the real hosts.yml or rely on the keyring.
+			deny("config", "set"), deny("config", "get", "oauth_token"), {Env: "GH_CONFIG_DIR"},
+			{Env: "HOME"}, {Env: "XDG_CONFIG_HOME"},
+		}}},
+	// A Python app: its lines never match (see Google Cloud SDK).
 	{Name: "Azure CLI", RelPaths: []string{".azure", ".config/azure"},
 		Whitelist: map[string][]string{"/usr/bin/az": nil}},
-	{Name: "rclone config", RelPaths: []string{".config/rclone"},
-		Whitelist: map[string][]string{"/usr/bin/rclone": nil}},
 	{Name: "Ollama config", RelPaths: []string{".ollama"},
 		Whitelist: map[string][]string{"/usr/bin/ollama": nil}},
+	// No authentication: any local process can run, pull or delete models. Other clients (a web UI,
+	// an editor plugin) need their own CONNECT line.
+	{Name: "Ollama API", Ports: []uint16{11434},
+		Whitelist: map[string][]string{
+			"/usr/bin/ollama": {"MKNOD", "CONNECT"}, "/usr/local/bin/ollama": {"MKNOD", "CONNECT"},
+		}},
 	// No npm entry: npm runs as node, and whitelisting node lets `node -e` read the tree (issue #79).
-	// pip is a #!/usr/bin/python script (inert like gcloud); documentation only.
+	// pip is a #!/usr/bin/python script (never matches, like gcloud).
 	{Name: "pip config", RelPaths: []string{".config/pip"},
 		Whitelist: map[string][]string{"/usr/bin/pip": nil, "/usr/bin/pip3": nil}},
-	{Name: "Git config directory", RelPaths: []string{".config/git"},
-		Whitelist: map[string][]string{"/usr/bin/git": nil}},
+	// No entry for ~/.config/git: git reads its config on every run and prints any file it is pointed
+	// at (`git diff --no-index`), and its credential-store and -cache helpers are git itself.
 
 	// --- Password managers and secrets -------------------------------------------
+	// pass is a bash script, so its line would never match: gpg does the reads, while the `tree`,
+	// `git` and `mkdir` it runs are denied.
 	{Name: "password-store (pass)", RelPaths: []string{".password-store"},
-		Whitelist: map[string][]string{"/usr/bin/pass": nil, "/usr/bin/gpg": nil}},
+		Whitelist: map[string][]string{"/usr/bin/gpg": nil}},
 	{Name: "gopass", RelPaths: []string{".local/share/gopass"},
 		Whitelist: map[string][]string{"/usr/bin/gopass": nil}},
 	{Name: "Bitwarden", RelPaths: []string{".config/Bitwarden"},
 		Whitelist: map[string][]string{"/usr/bin/bitwarden": nil, "/usr/local/bin/bitwarden": nil}},
-	{Name: "1Password", RelPaths: []string{".1password"},
-		Whitelist: map[string][]string{"/usr/bin/1password": nil, "/usr/bin/op": nil, "/usr/local/bin/op": nil}},
-	{Name: "age keys", RelPaths: []string{".config/age"},
-		Whitelist: map[string][]string{"/usr/bin/age": nil, "/usr/bin/age-keygen": nil}},
+	// The CLI's vault and sync tokens (data.json). The npm, Homebrew and Arch builds of bw are node
+	// scripts (no line is written for them); /snap/bin/bw is snap itself, which runs every snap.
+	{Name: "Bitwarden CLI", RelPaths: []string{".config/Bitwarden CLI"},
+		Whitelist: map[string][]string{
+			"/usr/bin/bw": nil, "/usr/local/bin/bw": nil, "%HOME%/.local/bin/bw": nil, "%HOME%/bin/bw": nil,
+		}},
+	{Name: "1Password", RelPaths: []string{".1password"}, AgentSocket: "agent.sock",
+		// ssh and ssh-add only talk to the SSH agent socket (IdentityAgent ~/.1password/agent.sock).
+		Whitelist: map[string][]string{"/usr/bin/1password": nil, "/usr/bin/op": nil, "/usr/local/bin/op": nil,
+			"/usr/bin/ssh": {"CONNECT"}, "/usr/bin/ssh-add": {"CONNECT"}}},
+	// No ~/.config/age entry: age decrypts with the identity it reads, and `age -e -r <recipient>`
+	// re-encrypts that identity to any key the caller names, so whitelisting age to guard the keys
+	// discloses them to anyone who can run age. A file processor whose legitimate read is the secret
+	// can't be both whitelisted and protected; no launch rule closes it.
 	{Name: "KeePassXC", RelPaths: []string{".local/share/keepassxc"},
 		Whitelist: map[string][]string{"/usr/bin/keepassxc": nil}},
+	// gnome-keyring-daemon keeps its keyrings below XDG_DATA_HOME (or HOME): on a dir of its
+	// caller's, as the Secret Service provider, it would store what apps save where the caller reads.
 	{Name: "GNOME keyring", RelPaths: []string{".local/share/keyrings", ".keyring"},
-		Whitelist: map[string][]string{"/usr/bin/gnome-keyring-daemon": nil, "/usr/bin/gnome-keyring": nil}},
-	{Name: "Chezmoi state", RelPaths: []string{".local/share/chezmoi"},
-		Whitelist: map[string][]string{"/usr/bin/chezmoi": nil}},
-
-	// --- Legacy dot-config files --------------------------------------------------
-	// No single-file entries: the daemon guards directories only (non-dir paths are skipped at
-	// load), so e.g. ~/.netrc would be silently dropped (same for Steam's ssfn files).
+		Whitelist:   map[string][]string{"/usr/bin/gnome-keyring-daemon": nil, "/usr/bin/gnome-keyring": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"gnome-keyring-daemon": homeRelocation}},
+	// No chezmoi entry: chezmoi cat and archive print its source state, the guarded files.
 
 	// --- Wallets and crypto -------------------------------------------------------
-	// Surface only once the wallet is installed. Solana keeps its keypair as a plaintext id.json.
-	{Name: "Bitcoin Core", RelPaths: []string{".bitcoin/wallets"},
-		Whitelist: map[string][]string{"/usr/bin/bitcoind": nil, "/usr/bin/bitcoin-qt": nil, "/usr/bin/bitcoin-cli": nil, "/usr/bin/bitcoin-tx": nil}},
-	{Name: "Litecoin Core", RelPaths: []string{".litecoin/wallets"},
-		Whitelist: map[string][]string{"/usr/bin/litecoind": nil, "/usr/bin/litecoin-qt": nil}},
+	// Surface only once the wallet is installed.
+	// No Bitcoin or Litecoin Core: bitcoind run under another HOME serves the real walletdir over its
+	// caller's RPC, and prints a cookie its config includes (docs/limitations.md).
 	{Name: "Monero", RelPaths: []string{".bitmonero/wallets"},
 		Whitelist: map[string][]string{"/usr/bin/monero-wallet-gui": nil, "/usr/bin/monero-wallet-cli": nil, "/usr/bin/monerod": nil}},
+	// A Python app: its lines never match (see Google Cloud SDK).
 	{Name: "Electrum", RelPaths: []string{".electrum"},
 		Whitelist: map[string][]string{"/usr/bin/electrum": nil, "/usr/local/bin/electrum": nil}},
 	{Name: "Sparrow", RelPaths: []string{".sparrow"},
 		Whitelist: map[string][]string{"/usr/bin/sparrow": nil}},
+	// A .NET app: the host and runtime load its caller's managed code (JIT-compiled from anonymous
+	// memory, which the trust guard never judges) from these variables; see dotnetCodeLoaders.
 	{Name: "Wasabi Wallet", RelPaths: []string{".walletwasabi"},
-		Whitelist: map[string][]string{"/usr/bin/wassabee": nil}},
+		Whitelist:   map[string][]string{"/usr/bin/wassabee": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"wassabee": dotnetCodeLoaders}},
 	{Name: "Ledger Live", RelPaths: []string{".config/Ledger Live"},
 		Whitelist: map[string][]string{"/usr/bin/ledger-live": nil, "/opt/Ledger Live/ledger-live": nil}},
 	{Name: "Trezor Suite", RelPaths: []string{".config/@trezor"},
 		Whitelist: map[string][]string{"/usr/bin/trezor-suite": nil, "/opt/Trezor Suite/trezor-suite": nil}},
 	{Name: "Exodus", RelPaths: []string{".config/Exodus"},
 		Whitelist: map[string][]string{"/usr/bin/exodus": nil, "/opt/Exodus/exodus": nil}},
-	// id.json is a plaintext keypair — the highest-value target of the set.
-	{Name: "Solana CLI", RelPaths: []string{".config/solana"},
-		Whitelist: map[string][]string{"/usr/bin/solana": nil, "/usr/bin/solana-keygen": nil}},
+	// No Solana CLI: solana spends with the plaintext id.json for whoever runs it, in more commands
+	// (transfer, withdraws, authority changes, program) than a binary's 16 argument rules can name.
 	{Name: "Ethereum (geth)", RelPaths: []string{".ethereum/keystore"},
 		Whitelist: map[string][]string{"/usr/bin/geth": nil}},
-	{Name: "LND (Lightning Network Daemon)", RelPaths: []string{".lnd"},
-		Whitelist: map[string][]string{"/usr/bin/lnd": nil, "/usr/bin/lncli": nil}},
-	{Name: "Core Lightning", RelPaths: []string{".lightning"},
-		Whitelist: map[string][]string{"/usr/bin/lightningd": nil, "/usr/bin/lightning-cli": nil}},
+	// No LND or Core Lightning: lnd and lightningd started by anyone run on the real datadir for
+	// their caller, the macaroons and hsm_secret included (docs/limitations.md).
 	// Binaries live inside the guarded dir next to the keystores: glob needed.
 	{Name: "Foundry", RelPaths: []string{".foundry"},
 		Whitelist: map[string][]string{"%HOME%/.foundry/bin/*": nil}},
@@ -357,42 +806,50 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/nordvpn": nil}},
 	{Name: "Mullvad VPN config", RelPaths: []string{".config/mullvad"},
 		Whitelist: map[string][]string{"/usr/bin/mullvad": nil}},
+	// A Python app: its lines never match (see Google Cloud SDK).
 	{Name: "ProtonVPN config", RelPaths: []string{".config/protonvpn"},
 		Whitelist: map[string][]string{"/usr/bin/protonvpn": nil, "/usr/bin/protonvpn-cli": nil}},
-	{Name: "OpenVPN config", RelPaths: []string{".config/openvpn"},
-		Whitelist: map[string][]string{"/usr/bin/openvpn": nil}},
+	// No ~/.config/openvpn entry: openvpn's auth-user-pass sends a file's first two lines to the
+	// server its caller names (docs/limitations.md).
 	{Name: "WireGuard config (per-user)", RelPaths: []string{".config/wireguard"},
-		Whitelist: map[string][]string{"/usr/bin/wg": nil, "/usr/bin/wg-quick": nil}},
+		// wg-quick is a bash script (never matches); wg reads the config.
+		Whitelist: map[string][]string{"/usr/bin/wg": nil}},
 
 	// --- Browsers and messaging -----------------------------------------------------
 	// Browser binaries are shell wrappers, so the whitelist matches the executed ELF under /usr/lib
-	// and /opt. Firefox's crashhelper and the chrome_crashpad_handler family write Crash Reports
-	// separately.
+	// and /opt. No crash reporter: see crashReporters.
 	{Name: "Firefox profile", RelPaths: []string{".mozilla/firefox", ".config/mozilla/firefox"},
 		Whitelist: map[string][]string{
-			"/usr/bin/firefox":             nil,
-			"/usr/lib/firefox/firefox":     nil,
-			"/usr/lib/firefox/crashhelper": nil, "/usr/lib/firefox/crashreporter": nil,
-		}},
+			"/usr/bin/firefox":         nil,
+			"/usr/lib/firefox/firefox": nil,
+			// Mozilla's own builds (tarball, packages.mozilla.org): firefox is a launcher that execs this.
+			"/usr/lib/firefox/firefox-bin": nil,
+		},
+		// Firefox isn't a detected Chromium runtime. Headless renders any file:// it reads into the
+		// caller's output (--screenshot, an iframe of the profile); the remote protocols, the debugger
+		// server and Marionette drive the browser (cookies, file:// navigation); MOZ_LOG=nsHttp logs
+		// cookie headers and SSLKEYLOGFILE the TLS keys. -xpcshell, -app and XUL_APP_FILE run chrome
+		// JS of the caller's. Not -greomni/-appomni: Firefox starts every child with them, and only a
+		// child reads them. Each switch takes one or two dashes; see firefoxRules.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"firefox": firefoxRules, "firefox-bin": firefoxRules}},
 	{Name: "Google Chrome profile", RelPaths: []string{".config/google-chrome"},
 		Whitelist: map[string][]string{
 			"/usr/bin/google-chrome": nil, "/usr/bin/google-chrome-stable": nil,
 			"/opt/google/chrome/chrome": nil, "/usr/lib/chromium/chrome": nil,
-			"/opt/google/chrome/chrome_crashpad_handler": nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"chrome": chromiumAnchors}},
 	{Name: "Chromium profile", RelPaths: []string{".config/chromium"},
 		Whitelist: map[string][]string{
 			"/usr/bin/chromium": nil, "/usr/bin/chromium-browser": nil,
 			"/usr/lib/chromium/chrome": nil, "/usr/lib/chromium/chromium": nil,
-			"/usr/lib/chromium/chrome_crashpad_handler": nil,
-		}},
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"chromium": chromiumAnchors, "chrome": chromiumAnchors}},
 	{Name: "Brave profile", RelPaths: []string{".config/BraveSoftware"},
 		Whitelist: map[string][]string{
 			"/usr/bin/brave-browser": nil, "/usr/bin/brave": nil,
-			"/opt/brave/brave": nil, "/opt/brave-bin/brave": nil,
-			"/opt/brave-bin/chrome_crashpad_handler":         nil,
-			"/usr/lib/brave-browser/chrome_crashpad_handler": nil,
-		}},
+			"/opt/brave/brave": nil, "/opt/brave-bin/brave": nil, "/opt/brave.com/brave/brave": nil,
+		},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"brave": chromiumAnchors}},
 	{Name: "Discord", RelPaths: []string{".config/discord"},
 		// WatchRelPaths encrypts/decrypts the whole ~/.config/discord with fscrypt but only watches
 		// and guards the listed subpaths (other accesses are ignored, and the guarded set is
@@ -413,8 +870,7 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{
 			"%HOME%/.config/discord/*/Discord": nil,
 			// Versioned app dir; the wildcard covers every release.
-			"%HOME%/.config/discord/*/chrome-sandbox":          nil,
-			"%HOME%/.config/discord/*/chrome_crashpad_handler": nil,
+			"%HOME%/.config/discord/*/chrome-sandbox": nil,
 		},
 		// The versioned app dirs hold code the whitelisted Discord runs (resources/app.asar, modules/,
 		// V8 snapshots): read-only to everything but Discord, and only Discord may create one (the
@@ -425,6 +881,7 @@ var Catalog = []CandidateDir{
 		// installer.db): a writer only, never a reader of the secrets.
 		LibDirWriters: []string{"%HOME%/.config/discord/*/Discord",
 			"/usr/share/discord/updater_bootstrap", "/opt/discord/updater_bootstrap"},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"Discord": homeRelocation},
 		// The updater's inputs (settings.json names the update endpoint, installer.db what is
 		// installed): steering them makes the real updater install chosen code with genuine
 		// provenance. Readable, but only Discord's binaries may write them.
@@ -439,51 +896,54 @@ var Catalog = []CandidateDir{
 			"%HOME%/.config/discord/*.node",
 		}},
 	{Name: "Discord Canary", RelPaths: []string{".config/discord-canary"},
-		Whitelist: map[string][]string{"/usr/bin/discord-canary": nil}},
+		Whitelist:   map[string][]string{"/usr/bin/discord-canary": nil},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"discord-canary": homeRelocation}},
 	{Name: "Telegram", RelPaths: []string{".local/share/TelegramDesktop"},
 		Whitelist: map[string][]string{"/usr/bin/telegram-desktop": nil, "/usr/bin/Telegram": nil}},
 	{Name: "Signal", RelPaths: []string{".config/Signal"},
 		Whitelist: map[string][]string{"/usr/bin/signal-desktop": nil}},
 	{Name: "Signal Beta", RelPaths: []string{".config/Signal Beta"},
 		Whitelist: map[string][]string{
-			"/usr/bin/signal-desktop-beta":             nil,
-			"/opt/Signal Beta/signal-desktop-beta":     nil,
-			"/opt/Signal Beta/chrome_crashpad_handler": nil,
+			"/usr/bin/signal-desktop-beta":         nil,
+			"/opt/Signal Beta/signal-desktop-beta": nil,
 		}},
 	{Name: "Element", RelPaths: []string{".config/Element"},
 		Whitelist: map[string][]string{"/usr/bin/element-desktop": nil}},
 
 	// --- Gaming ----------------------------------------------------------------------
-	// Steam keeps login credentials in config/*.vdf under the data dir and registry.vdf under the
-	// legacy ~/.steam: one resource, both locations guarded, one whitelist. The rest of the tree
-	// holds no secrets; legacy ssfn* sentries stay unprotected (dirs-only guarding, low value
-	// alone).
-	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
+	// Steam keeps login credentials in config/*.vdf under the data dir, registry.vdf under the
+	// legacy ~/.steam, and the cached login token (ConnectCache, keyed by the account name) in
+	// local.vdf: one resource, every location guarded, one whitelist. The rest of the tree holds no
+	// secrets; legacy ssfn* sentries stay unprotected (dirs-only guarding, low value alone).
+	{Name: "Steam", RelPaths: []string{".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf",
+		".local/share/Steam/local.vdf"},
 		Whitelist: map[string][]string{
-			"/usr/bin/steam":                                                                     nil,
-			"/usr/bin/steamwebhelper":                                                            nil,
-			"/usr/lib/steam/steam":                                                               nil,
-			"%HOME%/.local/share/Steam/*/steam":                                                  nil,
-			"%HOME%/.local/share/Steam/*/steamwebhelper":                                         nil,
-			"%HOME%/.local/share/Steam/*/gameoverlayui":                                          nil,
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver":                  nil,
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader":     nil,
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader": nil,
-			// Wine's WoW64 mode (PROTON_USE_WOW64=1, default in newer Proton) runs every process
-			// under wine-preloader instead of wine64-preloader: same role, same access.
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader":     nil,
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader": nil,
-			// Custom Proton builds (GE-Proton) ship their own wineserver, counterpart of the
-			// steamapps/common one above. Without it a GE game (tainted because its
-			// wine64-preloader is whitelisted) can't be reached by its own server (ptrace ATTACH
-			// denied).
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver": nil,
+			"/usr/bin/steam":                             nil,
+			"/usr/bin/steamwebhelper":                    nil,
+			"/usr/lib/steam/steam":                       nil,
+			"%HOME%/.local/share/Steam/*/steam":          nil,
+			"%HOME%/.local/share/Steam/*/steamwebhelper": nil,
+			"%HOME%/.local/share/Steam/*/gameoverlayui":  nil,
+			// No Wine binary: every Windows program Proton runs has the preloader as its exe, so
+			// `wine cmd /c type` would read this tree. Proton games read none of it (SteamAPI talks
+			// to the client over IPC), nor write the lib_dirs below.
 			"/usr/bin/lsof": nil,
 			"/usr/bin/ps":   nil,
+			// The SteamRT3 client runs in its container, where /usr/bin/lsof is the runtime's own:
+			// it names the peer of every webhelper IPC socket by reading the tainted webhelper's
+			// /proc/<pid>/fd, and Steam drops the connection (UI never starts) when that's refused.
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof":     nil,
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof": nil,
+		},
+		// Not a secret, read by programs Steam doesn't run as itself: SDL (every game, Proton's
+		// xalia and winebus) identifies Steam Input virtual pads from it. Steam rewrites it in
+		// place; a file it saves as temp + rename (libraryfolders.vdf) can't be readable: the
+		// rename onto a [readable] root crosses resources, which only the daemon may do.
+		Readable: map[string]map[string][]string{
+			"virtualgamepadinfo.txt": {"steam": nil},
 		},
 		// Steam loads hundreds of libraries that aren't root-owned (so none is auto-trusted): its
-		// shipped runtime (ubuntu12_*, linux64), Proton/Wine builds under compatibilitytools.d, and
-		// the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may
+		// shipped runtime (ubuntu12_*, linux64) and the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may
 		// write), which makes them safe to load and blocks planting an LD_PRELOAD payload.
 		//
 		// The runtime dirs matter most: pressure-vessel assembles a merged /usr under a random
@@ -496,7 +956,6 @@ var Catalog = []CandidateDir{
 			".local/share/Steam/linux32",
 			".local/share/Steam/linux64",
 			".local/share/Steam/steamrt64",
-			".local/share/Steam/compatibilitytools.d",
 			// Container runtimes only (soldier, sniper, 4; hence the underscore): their whitelisted
 			// pressure-vessel binaries load libraries from inside them. NOT the legacy scout
 			// runtime ("SteamLinuxRuntime", no suffix): it holds only libraries for non-whitelisted
@@ -504,12 +963,8 @@ var Catalog = []CandidateDir{
 			// var/steam-runtime/amd64` each launch and the refusal made native scout games exit
 			// instantly.
 			".local/share/Steam/steamapps/common/SteamLinuxRuntime_*",
-			// Valve's Proton builds (steamapps/common/Proton 11.0, Proton - Experimental, ...):
-			// their whitelisted wine64-preloader loads Wine from files/lib. ONLY files/lib: the
-			// `proton` script (python3, which can't be whitelisted) rewrites dist.lock and builds
-			// files/share/default_pfx each launch, so guarding the whole folder would refuse every
-			// Valve-Proton game. GE-Proton needs no entry (compatibilitytools.d is guarded above).
-			".local/share/Steam/steamapps/common/Proton*/files/lib",
+			// No Proton build (steamapps/common/Proton*, compatibilitytools.d): no whitelisted
+			// binary loads Wine, and GE-Proton's script writes inside its own folder.
 			// The client's update staging: what it downloads here it unpacks into the dirs above.
 			".local/share/Steam/package",
 			// The client UI: steamwebhelper (whitelisted) runs its JavaScript, so a same-user write
@@ -520,7 +975,27 @@ var Catalog = []CandidateDir{
 		// runs it for them (internal/maintainer).
 		Maintainer: ".local/share/Steam/steam.sh",
 		// The maintainer the daemon runs: only Steam may write it (and the ledger checks it at start).
-		ReservedNames: []string{"%HOME%/.local/share/Steam/steam.sh"},
+		// The client's switches it reads from the unguarded Steam root: the marker opens a DevTools
+		// port whose pages reach the SteamClient APIs; steam_dev.cfg sets client convars.
+		ReservedNames: []string{"%HOME%/.local/share/Steam/steam.sh",
+			"%HOME%/.local/share/Steam/.cef-enable-remote-debugging", "%HOME%/.local/share/Steam/steam_dev.cfg"},
+		// The same debugger from argv; -dev maps the UI's JavaScript requests to local files.
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"steam": {
+			{Words: []string{"-cef-enable-debugging"}, EitherDash: true},
+			{Words: []string{"-devtools-port"}, EitherDash: true},
+			{Words: []string{"-opendevtools"}, EitherDash: true},
+			{Words: []string{"-dev"}, EitherDash: true},
+		}},
+		// Wine, as whitelisted binary and lib_dir writer: see Whitelist. Proton lib_dirs an older
+		// catalog added stay guarded (read-only, harmless) until the operator drops them.
+		Retired: []string{
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver",
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader",
+			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader",
+			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver",
+			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader",
+			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader",
+		},
 		// pressure-vessel OWNS the runtime trees above and rewrites them every launch: it hardlinks
 		// the runtime's ~6.6k files into a fresh `var/tmp-XXXXXX`, capsule-capture-libs symlinks
 		// host GPU drivers (libvdpau_nvidia.so, Vulkan layers, libc) into `overrides/lib/*`, and
@@ -537,20 +1012,16 @@ var Catalog = []CandidateDir{
 		//
 		// Steam's own binaries write these trees too: the client self-updates ubuntu12_32/64,
 		// linux64, steamrt64; steamwebhelper keeps CEF state beside itself (ubuntu12_64); the
-		// overlay and Proton's wine live and write inside them. A [libraries] lib_dir inherits no
+		// overlay lives and writes inside them. A [libraries] lib_dir inherits no
 		// whitelist, so these are the unrestricted Whitelist entries the old nested form let write,
-		// minus lsof (never writes) and shell-script launchers (they run as their interpreter's
-		// inode).
+		// minus the host lsof (never writes) and shell-script launchers (they run as their
+		// interpreter's inode). The runtime's own lsof is listed although it never writes either: a
+		// lib_dir's writers are its only loaders (it loads libselinux from var/tmp-XXXXXX), and
+		// it gives pressure-vessel, the lib_dir's updater, the right to unlink its hard links.
 		LibDirWriters: []string{
 			"%HOME%/.local/share/Steam/*/steam",
 			"%HOME%/.local/share/Steam/*/steamwebhelper",
 			"%HOME%/.local/share/Steam/*/gameoverlayui",
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver",
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader",
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader",
-			"%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader",
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader",
-			"%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/bin/pressure-vessel-*",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/*-capsule-capture-libs",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/pv-*",
@@ -559,6 +1030,8 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/*-capsule-capture-libs",
 			"%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/pv-*",
 			"%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/srt-*",
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof",
+			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof",
 		}},
 
 	// --- System-level paths (probed once, not per user; ssh-guard template) ---
@@ -600,6 +1073,102 @@ func (c *CandidateDir) ExtraWatchPathsFor(home, user string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// jetbrainsLauncherPaths are the native launchers under /opt/* and GoLand's ~/.goland install.
+func jetbrainsLauncherPaths() []string {
+	out := make([]string, 0, len(jetbrainsLauncherNames)+1)
+	for _, n := range jetbrainsLauncherNames {
+		out = append(out, "/opt/*/bin/"+n)
+	}
+	return append(out, "%HOME%/.goland/bin/goland")
+}
+
+// jetbrainsStarters: application starters that run the caller's code or files in a fresh IDE
+// (an internal one is only left out of --list-commands): installPlugins installs a plugin from any
+// repository, ideScript runs script files in the IDE, mcpServer serves a project's files headless,
+// inspect analyzes a caller's project, whose content roots can hold the config, into reports quoting
+// what it flags. A running IDE takes the same command lines from anyone over <system dir>/.port,
+// unauthenticated, which no launch rule sees.
+var jetbrainsStarters = []daemonconfig.LaunchRule{
+	deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect"),
+}
+
+// jetbrainsLaunchRules: the starters, and homeRelocation: the launcher finds the user's vmoptions
+// (-javaagent) in XDG_CONFIG_HOME, the IDE its plugins in XDG_DATA_HOME and its startup
+// action.script in XDG_CACHE_HOME.
+func jetbrainsLaunchRules() map[string][]daemonconfig.LaunchRule {
+	m := make(map[string][]daemonconfig.LaunchRule, len(jetbrainsLauncherNames))
+	for _, n := range jetbrainsLauncherNames {
+		m[n] = slices.Concat(jetbrainsStarters, homeRelocation, []daemonconfig.LaunchRule{{Env: "XDG_CACHE_HOME"}})
+	}
+	return m
+}
+
+// jetbrainsLaunchers adds every launcher to wl with events.
+func jetbrainsLaunchers(wl map[string][]string, events []string) map[string][]string {
+	for _, p := range jetbrainsLauncherPaths() {
+		wl[p] = events
+	}
+	return wl
+}
+
+// SeedMissing makes c's missing SeedWatchPaths in u's home, owned by u (when run as root), never
+// through a symlink. Their parents must exist.
+func (c *CandidateDir) SeedMissing(u User) error {
+	for rel, content := range c.SeedWatchPaths {
+		if err := seedPath(u, expandPlaceholders(rel, u.Name, u.Home), content); err != nil {
+			return fmt.Errorf("seeding %s: %w", filepath.Join(u.Home, rel), err)
+		}
+	}
+	return nil
+}
+
+func seedPath(u User, rel, content string) error {
+	uid, gid := -1, -1
+	if os.Geteuid() == 0 {
+		uid, gid = int(u.UID), int(u.GID)
+	}
+	home, err := unix.Open(u.Home, unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(filepath.Clean(rel), "/")
+	dir, err := safeio.DescendNoFollow(home, parts[:len(parts)-1], false, 0)
+	defer unix.Close(dir)
+	if err != nil {
+		return err
+	}
+	name := parts[len(parts)-1]
+	if content == "" {
+		switch mkErr := unix.Mkdirat(dir, name, 0o700); {
+		case errors.Is(mkErr, unix.EEXIST):
+			return nil
+		case mkErr != nil:
+			return mkErr
+		}
+		fd, oErr := unix.Openat(dir, name, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if oErr != nil {
+			return oErr
+		}
+		defer unix.Close(fd)
+		if uid >= 0 {
+			return unix.Fchown(fd, uid, gid)
+		}
+		return nil
+	}
+	f, err := safeio.CreateExclNoFollow(dir, name, 0o600, uid, gid)
+	if errors.Is(err, unix.EEXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, werr := f.WriteString(content)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
 }
 
 // BinaryRule is one whitelisted binary and its allowed events (empty = every event).
@@ -681,8 +1250,9 @@ func (c *CandidateDir) ExpandMaintainer(user, home string) string {
 
 // ExpandLibDirWriters expands %USER%/%HOME% in LibDirWriters, matches globs, and keeps only
 // existing REGULAR files, sorted and de-duplicated. Globbing a whole helper directory is the
-// intended use (tool dirs gain binaries each update), so directories and dangling symlinks are
-// dropped rather than written as writers that can never match.
+// intended use (tool dirs gain binaries each update), so directories, dangling symlinks and "#!"
+// scripts (they run as their interpreter) are dropped rather than written as writers that can
+// never match.
 func (c *CandidateDir) ExpandLibDirWriters(user, home string) []string {
 	if len(c.LibDirWriters) == 0 {
 		return nil
@@ -706,7 +1276,7 @@ func (c *CandidateDir) ExpandLibDirWriters(user, home string) []string {
 			// Stat, not Lstat: a symlinked helper resolves like any whitelisted binary (the daemon
 			// records the target's inode).
 			info, err := os.Stat(p)
-			if err != nil || !info.Mode().IsRegular() {
+			if err != nil || !info.Mode().IsRegular() || ebpf.IsScript(p) {
 				continue
 			}
 			seen[p] = true
@@ -804,6 +1374,19 @@ type Candidate struct {
 	User  User
 	Entry CandidateDir
 	Path  string
+	// Port is a Ports entry's port (Path is then its anchor).
+	Port uint16
+}
+
+// Label names the candidate in a picker: its path, tcp/<port> or secret <name>.
+func (c *Candidate) Label() string {
+	if c.Port != 0 {
+		return fmt.Sprintf("tcp/%d", c.Port)
+	}
+	if c.Entry.IsSecret() {
+		return "secret " + c.Entry.Secret
+	}
+	return c.Path
 }
 
 // Discover probes the catalog for a user, returning existing per-user paths (AbsPaths skipped: see
@@ -824,6 +1407,133 @@ func Discover(user User) []Candidate {
 		}
 	}
 	return out
+}
+
+// AgentSocketsIn returns the AgentSocket paths in a section rooted at root: a RuntimeDir entry's in a
+// user's runtime directory, a RelPaths entry's at any home.
+func AgentSocketsIn(root string) []string {
+	var out []string
+	for i := range Catalog {
+		e := &Catalog[i]
+		if e.AgentSocket == "" {
+			continue
+		}
+		_, runtime := daemonconfig.RuntimeDirFor(root)
+		match := e.RuntimeDir != "" && runtime && filepath.Base(root) == e.RuntimeDir
+		for _, rel := range e.RelPaths {
+			match = match || strings.HasSuffix(root, "/"+rel)
+		}
+		if match {
+			out = append(out, filepath.Join(root, e.AgentSocket))
+		}
+	}
+	return out
+}
+
+// gcrSSHAgents are gcr-ssh-agent's paths (Arch, Debian/Fedora).
+var gcrSSHAgents = []string{"/usr/lib/gcr-ssh-agent", "/usr/libexec/gcr-ssh-agent"}
+
+func isRegularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// DiscoverRuntime proposes each RuntimeDir entry for every user whose home holds its RuntimeIf.
+// Kept out of Discover: those directories exist only while the user is logged in and are never
+// encrypted, so no fscrypt scan may address them.
+func DiscoverRuntime(users []User) []Candidate {
+	var out []Candidate
+	for _, u := range users {
+		for i := range Catalog {
+			entry := &Catalog[i]
+			if !entry.IsRuntime() {
+				continue
+			}
+			if len(entry.RuntimeServers) > 0 && !slices.ContainsFunc(entry.RuntimeServers, isRegularFile) {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(u.Home, entry.RuntimeIf)); err == nil {
+				out = append(out, Candidate{User: u, Entry: *entry, Path: entry.RuntimePath(u)})
+			}
+		}
+	}
+	return out
+}
+
+// DiscoverPorts proposes each Ports entry's ports for every user with one of its binaries (a %HOME%
+// line expands per user). Candidates of one port become one section (install's
+// sectionsFromCandidates merges their whitelists).
+func DiscoverPorts(users []User) []Candidate {
+	var out []Candidate
+	for i := range Catalog {
+		entry := &Catalog[i]
+		if len(entry.Ports) == 0 {
+			continue
+		}
+		for _, u := range users {
+			c := Candidate{User: u, Entry: *entry}
+			if len(c.existingWhitelist()) == 0 {
+				continue
+			}
+			for _, p := range entry.Ports {
+				c.Path, c.Port = daemonconfig.PortAnchor(p), p
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// SecretProvider is the Secret Service provider the catalog's secret scopes are written for.
+const SecretProvider = "/usr/bin/gnome-keyring-daemon" //nolint:gosec // a path, not a credential
+
+// secretRoleCandidates are gnome-keyring's prompter (gcr 3) and Seahorse, the keyring manager.
+var (
+	secretPrompters = []string{"/usr/libexec/gcr-prompter", "/usr/lib/gcr-prompter"}
+	secretManagers  = []string{"/usr/bin/seahorse"}
+)
+
+// DiscoverSecrets proposes each Secret entry for every user with one of its binaries, when
+// gnome-keyring is installed. Candidates of one scope become one section.
+func DiscoverSecrets(users []User) []Candidate {
+	if _, err := os.Stat(SecretProvider); err != nil {
+		return nil
+	}
+	var out []Candidate
+	for i := range Catalog {
+		entry := &Catalog[i]
+		if !entry.IsSecret() {
+			continue
+		}
+		for _, u := range users {
+			c := Candidate{User: u, Entry: *entry, Path: daemonconfig.SecretAnchor(entry.Secret)}
+			if len(c.existingWhitelist()) > 0 {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// SecretServiceBlock renders the [secret_service] block for the catalog's provider: its prompter
+// and manager lines name only binaries installed here.
+func SecretServiceBlock() string {
+	var b strings.Builder
+	b.WriteString("\n# The Secret Service gate: gnome-keyring reaches the session bus only through the\n")
+	b.WriteString("# daemon, which judges every call touching a [secret] scope's items.\n")
+	b.WriteString("[secret_service]\n\n")
+	fmt.Fprintf(&b, "provider %s\n", SecretProvider)
+	for _, role := range []struct {
+		kw    string
+		paths []string
+	}{{"prompter", secretPrompters}, {"manager", secretManagers}} {
+		for _, p := range role.paths {
+			if _, err := os.Stat(p); err == nil {
+				fmt.Fprintf(&b, "%s %s\n", role.kw, p)
+			}
+		}
+	}
+	return b.String()
 }
 
 // DiscoverSystem probes the system-level (AbsPaths) entries, user-independent.
@@ -868,9 +1578,18 @@ func DiscoverForUsers(users []User) []Candidate {
 	return out
 }
 
-// FilterExistingWhitelist drops missing entries and expands globs (*, ?, [) to existing matches,
-// re-evaluated every install so relocated apps are found; matches inherit the pattern's events.
+// FilterExistingWhitelist is existingWhitelist without "#!" scripts: one runs as its interpreter, so
+// its line never matches. Checked per host (a launcher is a script on one distro, an ELF on another).
 func (c *Candidate) FilterExistingWhitelist() []BinaryRule {
+	return slices.DeleteFunc(c.existingWhitelist(), func(r BinaryRule) bool {
+		return ebpf.IsScript(r.Path)
+	})
+}
+
+// existingWhitelist drops missing entries and expands globs (*, ?, [) to existing matches,
+// re-evaluated every install so relocated apps are found; matches inherit the pattern's events.
+// Discovery keys on it, so an app installed only as a script is still proposed.
+func (c *Candidate) existingWhitelist() []BinaryRule {
 	var out []BinaryRule
 	for _, rule := range c.Entry.ExpandWhitelist(c.User.Name, c.User.Home) {
 		if strings.ContainsAny(rule.Path, "*?[") {

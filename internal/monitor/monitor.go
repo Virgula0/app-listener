@@ -22,6 +22,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
+const attachKprobe = "kprobe"
+
 type Monitor struct {
 	objs    MonitorObjects
 	links   []link.Link
@@ -56,7 +58,7 @@ type Monitor struct {
 type exeKey struct{ dev, ino uint64 }
 
 // bpfEventExec is EVENT_EXEC (monitor.bpf.c): it names an executable, never reaches Events().
-const bpfEventExec = 12
+const bpfEventExec = 13
 
 const exeCacheMax = 16384
 
@@ -138,34 +140,34 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int) (*Monitor, err
 	}
 
 	attachments := []attachDef{
-		{objs.TraceVfsOpen, "kprobe", "", "vfs_open"},
-		{objs.TraceVfsRead, "kprobe", "", "vfs_read"},
-		{objs.TraceVfsWrite, "kprobe", "", "vfs_write"},
-		{objs.TraceVfsReadv, "kprobe", "", "vfs_readv"},
-		{objs.TraceVfsCopyFileRange, "kprobe", "", "vfs_copy_file_range"},
-		{objs.TraceDoSplice, "kprobe", "", "do_splice"},
-		{objs.TraceDoSplice, "kprobe", "", "__do_splice"},
-		{objs.TraceDoSpliceDirect, "kprobe", "", "do_splice_direct"},
-		{objs.TraceSpliceFileRange, "kprobe", "", "splice_file_range"},
-		{objs.TraceDoSendfile, "kprobe", "", "do_sendfile"},
-		{objs.TraceVfsIterRead, "kprobe", "", "vfs_iter_read"},
-		{objs.TraceIoRead, "kprobe", "", "io_read"},
-		{objs.TraceIoWrite, "kprobe", "", "io_write"},
-		{objs.TraceSecurityMmapFile, "kprobe", "", "security_mmap_file"},
-		{objs.TraceSecurityFileMprotect, "kprobe", "", "security_file_mprotect"},
-		{objs.TraceVfsMkdir, "kprobe", "", "vfs_mkdir"},
-		{objs.TraceVfsRmdir, "kprobe", "", "vfs_rmdir"},
-		{objs.TraceVfsUnlink, "kprobe", "", "vfs_unlink"},
-		{objs.TraceVfsRename, "kprobe", "", "vfs_rename"},
-		{objs.TraceVfsSymlink, "kprobe", "", "vfs_symlink"},
-		{objs.TraceVfsLink, "kprobe", "", "vfs_link"},
-		{objs.TraceNotifyChange, "kprobe", "", "notify_change"},
-		{objs.TraceVfsSetxattr, "kprobe", "", "vfs_setxattr"},
-		{objs.TraceVfsRemovexattr, "kprobe", "", "vfs_removexattr"},
-		{objs.TraceVfsMknod, "kprobe", "", "vfs_mknod"},
-		{objs.TraceSecurityInodeGetattr, "kprobe", "", "security_inode_getattr"},
-		{objs.TraceVfsReadlink, "kprobe", "", "vfs_readlink"},
-		{objs.TraceDoFaccessat, "kprobe", "", "do_faccessat"},
+		{objs.TraceVfsOpen, attachKprobe, "", "vfs_open"},
+		{objs.TraceVfsRead, attachKprobe, "", "vfs_read"},
+		{objs.TraceVfsWrite, attachKprobe, "", "vfs_write"},
+		{objs.TraceVfsReadv, attachKprobe, "", "vfs_readv"},
+		{objs.TraceVfsCopyFileRange, attachKprobe, "", "vfs_copy_file_range"},
+		{objs.TraceDoSplice, attachKprobe, "", "do_splice"},
+		{objs.TraceDoSplice, attachKprobe, "", "__do_splice"},
+		{objs.TraceDoSpliceDirect, attachKprobe, "", "do_splice_direct"},
+		{objs.TraceSpliceFileRange, attachKprobe, "", "splice_file_range"},
+		{objs.TraceDoSendfile, attachKprobe, "", "do_sendfile"},
+		{objs.TraceVfsIterRead, attachKprobe, "", "vfs_iter_read"},
+		{objs.TraceIoRead, attachKprobe, "", "io_read"},
+		{objs.TraceIoWrite, attachKprobe, "", "io_write"},
+		{objs.TraceSecurityMmapFile, attachKprobe, "", "security_mmap_file"},
+		{objs.TraceSecurityFileMprotect, attachKprobe, "", "security_file_mprotect"},
+		{objs.TraceVfsMkdir, attachKprobe, "", "vfs_mkdir"},
+		{objs.TraceVfsRmdir, attachKprobe, "", "vfs_rmdir"},
+		{objs.TraceVfsUnlink, attachKprobe, "", "vfs_unlink"},
+		{objs.TraceVfsRename, attachKprobe, "", "vfs_rename"},
+		{objs.TraceVfsSymlink, attachKprobe, "", "vfs_symlink"},
+		{objs.TraceVfsLink, attachKprobe, "", "vfs_link"},
+		{objs.TraceNotifyChange, attachKprobe, "", "notify_change"},
+		{objs.TraceVfsSetxattr, attachKprobe, "", "vfs_setxattr"},
+		{objs.TraceVfsRemovexattr, attachKprobe, "", "vfs_removexattr"},
+		{objs.TraceVfsMknod, attachKprobe, "", "vfs_mknod"},
+		{objs.TraceSecurityInodeGetattr, attachKprobe, "", "security_inode_getattr"},
+		{objs.TraceVfsReadlink, attachKprobe, "", "vfs_readlink"},
+		{objs.TraceDoFaccessat, attachKprobe, "", "do_faccessat"},
 		{objs.TraceMmap, "tracepoint", "syscalls", "sys_enter_mmap"},
 		{objs.TraceSchedProcessExec, "tracing", "", "sched_process_exec"},
 	}
@@ -175,7 +177,7 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int) (*Monitor, err
 		var err error
 
 		switch a.typ {
-		case "kprobe":
+		case attachKprobe:
 			l, err = link.Kprobe(a.name, a.prog, nil)
 		case "tracepoint":
 			l, err = link.Tracepoint(a.group, a.name, a.prog, nil)
@@ -220,7 +222,8 @@ func putBtrfsLayout(objs *MonitorObjects) {
 func (m *Monitor) RecordExecMappings(on bool) { m.execMaps.Store(on) }
 
 // AttachRecordProbes adds the guard-chokepoint probes (monitor.bpf.c "Record probes"): file
-// creation as MKNOD, every write and truncate as WRITE, xattr reads as STAT. All or
+// creation as MKNOD, every write and truncate as WRITE, xattr reads as STAT, AF_UNIX connects as
+// CONNECT. All or
 // nothing: a recording missing one would propose a mask the guard then denies the program under.
 func (m *Monitor) AttachRecordProbes() error {
 	probes := []struct {
@@ -232,6 +235,8 @@ func (m *Monitor) AttachRecordProbes() error {
 		{m.objs.TraceSecurityFileTruncate, "security_file_truncate"},
 		{m.objs.TraceSecurityInodeGetxattr, "security_inode_getxattr"},
 		{m.objs.TraceSecurityInodeListxattr, "security_inode_listxattr"},
+		{m.objs.TraceSecurityUnixStreamConnect, "security_unix_stream_connect"},
+		{m.objs.TraceSecurityUnixMaySend, "security_unix_may_send"},
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

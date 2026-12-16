@@ -180,7 +180,7 @@ type targetRow struct {
 
 func newTargetRow() *targetRow {
 	r := &targetRow{
-		tile:  newIconTile("folder", theme.ColorNamePrimary, 32),
+		tile:  newIconTile(kindFolder, theme.ColorNamePrimary, 32),
 		name:  boldLabel(""),
 		path:  mutedText(""),
 		guard: newPill("", colorMuted),
@@ -197,7 +197,7 @@ func (r *targetRow) set(t *workbench.FileTarget) {
 	name := filepath.Base(t.Spec.Path)
 	iconName := "file"
 	if t.Spec.IsDir {
-		iconName = "folder"
+		iconName = kindFolder
 	}
 	r.tile.Set(iconName, theme.ColorNamePrimary)
 	r.name.SetText(name)

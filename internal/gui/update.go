@@ -62,7 +62,7 @@ type updatePage struct {
 }
 
 func newUpdatePage(s *shell) *updatePage {
-	p := &updatePage{runHost: runHost{s: s}, hooks: s.opts.Update, versionOf: s.opts.Install.InstalledVersion,
+	p := &updatePage{s: s, hooks: s.opts.Update, versionOf: s.opts.Install.InstalledVersion,
 		guiVersionOf: s.opts.Install.InstalledGUIVersion, latest: map[bool]*latestRelease{}}
 	p.settled = func() {
 		clear(p.latest)
@@ -73,7 +73,7 @@ func newUpdatePage(s *shell) *updatePage {
 
 func (p *updatePage) view() fyne.CanvasObject {
 	p.installedT = newStatusTile("terminal-window", "Installed binary")
-	p.daemonT = newStatusTile("pulse", "Daemon")
+	p.daemonT = newStatusTile(iconPulse, "Daemon")
 	p.latestT = newStatusTile("download-simple", "Latest release")
 
 	p.content = container.NewVBox(

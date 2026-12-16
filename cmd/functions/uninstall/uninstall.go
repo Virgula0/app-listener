@@ -18,6 +18,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/backups"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
+	"github.com/Virgula0/app-listener/internal/guard"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/protected"
 	"github.com/Virgula0/app-listener/internal/wizard"
@@ -91,6 +92,10 @@ func uninstallAll(req Request) error {
 	if err := protected.RequireDaemonStopped(); err != nil {
 		return err
 	}
+	// A clean stop leaves the runtime sections guarded for a next start that won't come.
+	if err := guard.RetireHandover(guard.ResolvePinBase(guard.DefaultPinMount)); err != nil {
+		log.Warnf("retiring the stopped daemon's runtime-section guards: %v (they go at the next reboot)", err)
+	}
 	// First: an uninstall interrupted past this point leaves a system the wizard may resume.
 	if err := protected.RemoveInstallCert(); err != nil {
 		return err
@@ -112,17 +117,13 @@ func uninstallAll(req Request) error {
 
 	// Scan for migration backups while daemon.conf still exists (it names manual dirs the catalog
 	// doesn't); the prompt runs at the end, after revertSystemFiles.
-	backupEntries, err := backups.Find()
+	cleanup, err := findCleanup()
 	if err != nil {
 		return err
 	}
 
 	wizard.Stage("Reverting the per-user setup")
-	if err := revertSSHAgents(); err != nil {
-		return err
-	}
-
-	if err := revertBunLaunchers(); err != nil {
+	if err := revertFacultatives(); err != nil {
 		return err
 	}
 
@@ -140,7 +141,10 @@ func uninstallAll(req Request) error {
 	}
 
 	wizard.Stage("Cleaning up backups")
-	if err := offerBackupCleanup(backupEntries); err != nil {
+	if err := offerBackupCleanup(cleanup.backups); err != nil {
+		return err
+	}
+	if err := offerLeftoverCleanup(cleanup.leftovers); err != nil {
 		return err
 	}
 
@@ -177,6 +181,48 @@ func offerBackupCleanup(entries []backups.Backup) error {
 		return err
 	}
 	log.Infof("deleted %d migration backup(s)", len(entries))
+	return nil
+}
+
+// cleanupCandidates: what the end of the uninstall offers to delete.
+type cleanupCandidates struct {
+	backups   []backups.Backup
+	leftovers []string
+}
+
+func findCleanup() (cleanupCandidates, error) {
+	found, err := backups.Find()
+	if err != nil {
+		return cleanupCandidates{}, err
+	}
+	leftovers, err := backups.FindLeftovers()
+	return cleanupCandidates{backups: found, leftovers: leftovers}, err
+}
+
+// offerLeftoverCleanup offers to delete the ciphertext trees a decryption couldn't (default: yes).
+// Their plaintext is already in place; a tree that still won't go is only warned about.
+func offerLeftoverCleanup(leftovers []string) error {
+	if len(leftovers) == 0 {
+		return nil
+	}
+	ok, err := wizard.Confirm(wizard.Question{
+		Title: fmt.Sprintf("Delete %d encrypted leftover(s) of decrypted directories?", len(leftovers)),
+		Description: "Encrypted originals the decryption swapped out but could not delete. The plaintext " +
+			"is already in place: they hold no data you need.\n  " + strings.Join(leftovers, "\n  "),
+		Affirmative: "Delete",
+		Negative:    "Keep",
+		Default:     true,
+	})
+	if err != nil || !ok {
+		return err
+	}
+	for _, p := range leftovers {
+		if err := fscrypt.RemoveLeftover(p); err != nil {
+			log.Warnf("could not delete %s: %v", p, err)
+			continue
+		}
+		log.Infof("deleted %s", p)
+	}
 	return nil
 }
 

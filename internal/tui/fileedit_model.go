@@ -20,8 +20,11 @@ import (
 )
 
 const (
-	keyEnter = "enter"
-	keyEsc   = "esc"
+	keyEnter    = "enter"
+	keyEsc      = "esc"
+	keySave     = "ctrl+s"
+	keyFiles    = "ctrl+b"
+	labelCancel = "cancel"
 )
 
 // fileEditMode is the model's current interaction mode.
@@ -336,7 +339,7 @@ func (m *fileEditModel) navAction(msg tea.KeyMsg) bool {
 		m.beginChmod()
 	case "c":
 		m.beginChown()
-	case "ctrl+s":
+	case keySave:
 		m.savePending()
 	case keyEsc, "q", "ctrl+c":
 		if msg.String() == keyEsc && m.editorOpen {
@@ -367,7 +370,7 @@ func (m *fileEditModel) updateEditKey(msg tea.KeyMsg) (textarea.Model, tea.Cmd) 
 		return m.editor, cmd
 	}
 	switch msg.String() {
-	case "ctrl+s":
+	case keySave:
 		if err := m.save(); err != nil {
 			m.status = err.Error()
 		}
@@ -470,7 +473,7 @@ func (m *fileEditModel) paneKey(k string) bool {
 		m.focusTree()
 	case "alt+right":
 		m.focusEditor()
-	case "ctrl+b":
+	case keyFiles:
 		m.toggleTree()
 	default:
 		return false
@@ -1242,20 +1245,20 @@ var legendHints = map[fileEditMode][]hint{
 		{"→/↵ l", "open"},
 		{"← h", "back"},
 		{"alt+→", "editor"},
-		{"ctrl+b", "toggle files"},
+		{keyFiles, "toggle files"},
 		{"g/G", "top/bottom"},
 		{"a/A", "new file/dir"},
 		{"d", "delete"},
 		{"m", "chmod"},
 		{"c", "chown"},
-		{"ctrl+s", "save"},
+		{keySave, "save"},
 		{"q/esc", "quit (esc: close the editor first)"},
 	},
 	modeEdit: {
-		{"ctrl+s", "save & close"},
-		{"esc", "close"},
+		{keySave, "save & close"},
+		{keyEsc, "close"},
 		{"alt+←", "files"},
-		{"ctrl+b", "toggle files"},
+		{keyFiles, "toggle files"},
 		{"⇧+arrows/mouse", "select"},
 		{"ctrl+c/x/v", "copy/cut/paste"},
 		{"ctrl+f", "find"},
@@ -1266,21 +1269,21 @@ var legendHints = map[fileEditMode][]hint{
 	},
 	modeInput: {
 		{"↵", "create"},
-		{"esc", "cancel"},
+		{keyEsc, labelCancel},
 	},
 	modeChmod: {
 		{"octal", "mode (e.g. 0644)"},
 		{"↵", "apply"},
-		{"esc", "cancel"},
+		{keyEsc, labelCancel},
 	},
 	modeChown: {
 		{"j/k", "move"},
 		{"↵", "apply"},
-		{"esc", "cancel"},
+		{keyEsc, labelCancel},
 	},
 	modeConfirm: {
 		{"y/↵", "confirm"},
-		{"n/esc", "cancel"},
+		{"n/esc", labelCancel},
 	},
 }
 

@@ -50,8 +50,8 @@ type trustPage struct {
 func newTrustPage(s *shell) *trustPage { return &trustPage{s: s} }
 
 func (t *trustPage) view() fyne.CanvasObject {
-	t.refusedT = newStatusTile("shield-check", "Refused binaries")
-	t.daemonT = newStatusTile("pulse", "Daemon")
+	t.refusedT = newStatusTile(iconShieldCheck, "Refused binaries")
+	t.daemonT = newStatusTile(iconPulse, "Daemon")
 	t.list = container.NewVBox()
 	t.reload = newCheck("Reload a running daemon afterwards, so the confirmed binaries are admitted now", nil)
 	t.reload.Checked = true

@@ -38,9 +38,9 @@ func (b *LibraryBlock) DirectiveLines() []string {
 		keyword string
 		values  []string
 	}{
-		{"allow_lib", b.Libs},
-		{"lib_dir", b.LibDirs},
-		{"lib_binary", b.LibWriters},
+		{daemonconfig.DirectiveAllowLib, b.Libs},
+		{daemonconfig.DirectiveLibDir, b.LibDirs},
+		{daemonconfig.DirectiveLibBinary, b.LibWriters},
 	} {
 		for _, v := range d.values {
 			out = append(out, d.keyword+" "+quotePath(v))
@@ -164,7 +164,7 @@ func PruneLibraryBlock(confText, name string, stale func(keyword, path string) b
 
 // parseLibDirLine splits a trimmed lib_dir / lib_binary line as the daemon parser reads it.
 func parseLibDirLine(t string) (keyword, path string, ok bool) {
-	for _, d := range [...]string{"lib_dir", "lib_binary"} {
+	for _, d := range [...]string{daemonconfig.DirectiveLibDir, daemonconfig.DirectiveLibBinary} {
 		rest, found := daemonconfig.CutDirective(t, d)
 		if !found {
 			continue

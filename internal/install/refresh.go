@@ -13,6 +13,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
+	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
 // ErrNoCatalogMatch: the config has no section mapping to a catalog entry (all-manual).
@@ -100,8 +101,8 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	if opts.KeepExisting {
 		fresh = keepExisting(fresh, r)
 	}
-	log.Infof("re-scanned %s (%s) — %d whitelisted binaries", sectionPath, entry.Name, len(fresh))
-	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), len(old)) {
+	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool { return entry.retired(*user, b.Path) })
+	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
 		return "", change, false, fmt.Errorf("live re-scan of %s produced an empty whitelist while the config "+
 			"lists binaries for it: the vault appears locked or this installer is not the running daemon's "+
 			"binary — refusing to shrink the whitelist", sectionPath)
@@ -119,6 +120,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	if err != nil {
 		return "", change, false, fmt.Errorf("moving the library directives of %s: %w", sectionPath, err)
 	}
+	migrated = SyncNarrows(migrated, sectionPath, entry, fresh)
 	freshPaths := make([]string, 0, len(fresh))
 	for _, b := range fresh {
 		freshPaths = append(freshPaths, b.Path)
@@ -126,30 +128,39 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	change.Admitted = missingFrom(freshPaths, old)
 	change.Dropped = missingFrom(old, freshPaths)
 	text = EnsureLibraryBlock(migrated, &block)
-	// Live view only: a locked vault hides every lib_dir inside it, and dropping a live one would
-	// leave that code tree writable. No lib_dir found in an encrypted section looks locked.
-	if opts.KeepExisting && (!encrypted || len(block.LibDirs) > 0) {
-		var gone []string
-		text, gone = PruneLibraryBlock(text, block.Name, vanishedLibLine(entry, *user))
-		change.Dropped = append(change.Dropped, gone...)
+	// Vanished lines: live view only. A locked vault hides every lib_dir inside it, and dropping a
+	// live one would leave that code tree writable. No lib_dir found in an encrypted section looks
+	// locked. Script writers go in every mode: an unreadable line is never taken for one.
+	vanished := opts.KeepExisting && (!encrypted || len(block.LibDirs) > 0)
+	text, gone := PruneLibraryBlock(text, block.Name, staleLibLine(entry, *user, vanished))
+	change.Dropped = append(change.Dropped, gone...)
+	// Every refresh re-scans every section: only one whose text moved is worth a line.
+	logf := log.Debugf
+	if text != confText {
+		logf = log.Infof
 	}
+	logf("re-scanned %s (%s) — %d whitelisted binaries", sectionPath, entry.Name, len(fresh))
 	return text, change, true, nil
 }
 
-// vanishedLibLine reports a lib_dir / lib_binary line that entry's own patterns produce and whose
-// path is gone (an app version its updater removed); the refresh re-adds it if it returns. A
-// hand-written line, or any error but ENOENT, keeps it.
-func vanishedLibLine(entry *CandidateDir, u User) func(keyword, path string) bool {
+// staleLibLine reports a lib_dir / lib_binary line that entry's own patterns produce and that
+// can't serve: a lib_binary that is a "#!" script (never matches), or, when vanished, a path that
+// is gone (an app version its updater removed; the refresh re-adds it if it returns), and, always,
+// a Retired lib_binary. A hand-written line, or any error but ENOENT, keeps it.
+func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path string) bool {
 	return func(keyword, path string) bool {
+		if keyword == daemonconfig.DirectiveLibBinary && entry.retired(u, path) {
+			return true
+		}
 		var patterns []string
 		stat := os.Stat // a symlinked writer resolves like ExpandLibDirWriters
 		switch keyword {
-		case "lib_dir":
+		case daemonconfig.DirectiveLibDir:
 			for _, rel := range entry.LibDirRelPaths {
 				patterns = append(patterns, filepath.Join(u.Home, expandPlaceholders(rel, u.Name, u.Home)))
 			}
 			stat = os.Lstat
-		case "lib_binary":
+		case daemonconfig.DirectiveLibBinary:
 			for _, bin := range entry.LibDirWriters {
 				patterns = append(patterns, expandPlaceholders(bin, u.Name, u.Home))
 			}
@@ -160,9 +171,30 @@ func vanishedLibLine(entry *CandidateDir, u User) func(keyword, path string) boo
 		}) {
 			return false
 		}
+		if keyword == daemonconfig.DirectiveLibBinary && ebpf.IsScript(path) {
+			return true
+		}
+		if !vanished {
+			return false
+		}
 		_, err := stat(path)
 		return errors.Is(err, fs.ErrNotExist)
 	}
+}
+
+// crashReporters are crash-report helpers no entry whitelists, whatever their directory: Chromium's
+// handler copies the file --attachment names into its --database for any process that lets it
+// ptrace, and Firefox's reporter uploads whatever it is given as a dump. A crash leaves no report.
+var crashReporters = []string{"chrome_crashpad_handler", "crashhelper", "crashreporter"}
+
+func (c *CandidateDir) retired(u User, path string) bool {
+	if slices.Contains(crashReporters, filepath.Base(path)) {
+		return true
+	}
+	return slices.ContainsFunc(c.Retired, func(p string) bool {
+		ok, err := filepath.Match(expandPlaceholders(p, u.Name, u.Home), path)
+		return err == nil && ok
+	})
 }
 
 // keepExisting adds to fresh every whitelist line of r whose file still exists, events kept. A
@@ -250,6 +282,18 @@ func ParseSectionWhitelist(confText, resourcePath string) []string {
 		}
 	}
 	return out
+}
+
+// matchableLines counts the lines that can match an exe. A "#!" script never does, so a section
+// listing only scripts may refresh to empty; an unreadable line (locked vault) still counts.
+func matchableLines(lines []string) int {
+	n := 0
+	for _, l := range lines {
+		if !ebpf.IsScript(l) {
+			n++
+		}
+	}
+	return n
 }
 
 // LiveEmptyWhitelistRejected is the live refresh's fail-closed contract (RefreshSection).

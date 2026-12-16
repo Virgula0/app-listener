@@ -148,7 +148,7 @@ func (u *installUI) Input(f wizard.Field) (string, error) {
 
 // pathButtons fill entry from a folder or file picker opened in the invoking user's home.
 func (u *installUI) pathButtons(entry *widget.Entry) fyne.CanvasObject {
-	folder := newButton("Folder…", icon("folder"), func() {
+	folder := newButton("Folder…", icon(kindFolder), func() {
 		u.s.pickPath(pickFolder, "Choose a folder", "", entry.SetText)
 	})
 	file := newButton("File…", icon("file"), func() {

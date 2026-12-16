@@ -81,6 +81,10 @@ func (b *globBuilder) addEntry(e *install.CandidateDir, u install.User) {
 	for _, g := range e.ReservedNameGlobs(u.Name, u.Home) {
 		b.reserve(g, e.Name+"\x00name\x00"+g.Name, writers)
 	}
+	// Anchored even when the root is missing: the writers then open no such file at all.
+	for _, g := range e.AnchoredNameGlobs(u.Name, u.Home) {
+		b.r.Anchored |= b.reserve(g, e.Name+"\x00anchored\x00"+g.Name, writers)
+	}
 }
 
 // reserveBunTmp reserves the shared Bun extraction name (.bun-*) under ~/.cache/app-listener/bun for
@@ -191,9 +195,10 @@ func (b *globBuilder) reserveExactPath(dir string, comps []string, mask uint64) 
 	}
 }
 
-func (b *globBuilder) reserve(g install.TrustGlob, key string, writers []string) {
+// reserve returns the bit it granted writers, 0 when it reserved nothing.
+func (b *globBuilder) reserve(g install.TrustGlob, key string, writers []string) uint64 {
 	if underResource(b.cfg, g.Root()) {
-		return // that resource's own guard already gates every write below it
+		return 0 // that resource's own guard already gates every write below it
 	}
 	if _, _, ok := guard.ParseGlobName(g.Name); !ok {
 		if g.Lib {
@@ -203,13 +208,14 @@ func (b *globBuilder) reserve(g install.TrustGlob, key string, writers []string)
 			log.Warnf("trust guard: %s/%s cannot be reserved (only exact, prefix* and *suffix names): "+
 				"a same-user plant matching it would be trusted at the next catalog refresh", g.Root(), g.Name)
 		}
-		return
+		return 0
 	}
 	mask := b.bit(key, g.Name)
 	reserveChain(g, mask, b.r.Roots, b.children)
 	for _, w := range writers {
 		b.r.Writers[w] |= mask
 	}
+	return mask
 }
 
 // bit returns key's mask for pattern name, assigning the next bit on first use. Past 64 keys the

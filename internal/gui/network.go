@@ -52,9 +52,9 @@ func (p *networkPage) view() fyne.CanvasObject {
 	p.procs = p.newProcesses()
 	p.tabs = newTabBar(
 		tabItem{"Watched", "eye", p.watch.root},
-		tabItem{"Activity", "pulse", p.feed.root},
-		tabItem{"Processes", "cpu", p.procs.root},
-		tabItem{"Guard", "shield-check", p.guard.root},
+		tabItem{"Activity", iconPulse, p.feed.root},
+		tabItem{labelProcesses, iconCPU, p.procs.root},
+		tabItem{labelGuard, iconShieldCheck, p.guard.root},
 	)
 	p.pills = container.NewHBox(p.monPill, p.guardPill)
 	top := newGapVBox(p.counters.root, p.pills, p.errLabel)
@@ -119,9 +119,9 @@ func (p *networkPage) actions() []feedAction {
 	return []feedAction{
 		{label: "Watch", icon: "eye", importance: widget.MediumImportance, needs: sysStatus.canMonitor,
 			run: func(e workbench.Exe, _ string) { p.watch.watchExe(e) }},
-		{label: "Whitelist", icon: "shield-check", importance: widget.SuccessImportance,
+		{label: labelWhitelist, icon: iconShieldCheck, importance: widget.SuccessImportance,
 			run: func(e workbench.Exe, comm string) { p.guard.promote(e, comm, workbench.GuardWhitelist) }},
-		{label: "Blacklist", icon: "prohibit", importance: widget.DangerImportance,
+		{label: labelBlacklist, icon: iconProhibit, importance: widget.DangerImportance,
 			run: func(e workbench.Exe, comm string) { p.guard.promote(e, comm, workbench.GuardBlacklist) }},
 	}
 }
@@ -129,8 +129,8 @@ func (p *networkPage) actions() []feedAction {
 func (p *networkPage) newFeed() *eventFeed {
 	return newEventFeed(p.shell, &feedSpec{
 		cols: []column{
-			{"Time", 104}, {"Verdict", 86}, {"Event", 96}, {"Process", 130}, {"PID", 72}, {"Proto", 64},
-			{"Local", 170}, {"Remote", 200}, {"Size", 80}, {"Executable", 280},
+			{labelTime, 104}, {labelVerdict, 86}, {"Event", 96}, {labelProcess, 130}, {labelPID, 72}, {"Proto", 64},
+			{"Local", 170}, {"Remote", 200}, {"Size", 80}, {labelExecutable, 280},
 		},
 		cell:        netCell,
 		source:      p.n.Rows,
@@ -182,7 +182,7 @@ func sizeCell(r *workbench.Row) cell {
 }
 
 func (p *networkPage) newProcesses() *processView {
-	cols := append(append([]column(nil), procColumns...), column{"Watched", 90}, column{"Guard", 110})
+	cols := append(append([]column(nil), procColumns...), column{"Watched", 90}, column{labelGuard, 110})
 	return newProcessView(p.shell, &procSpec{
 		cols: cols,
 		cell: func(pr *workbench.Process, col int) cell {

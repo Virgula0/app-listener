@@ -565,3 +565,16 @@ func TestGeneratedLibraryBlockRoundTrips(t *testing.T) {
 		t.Errorf("the lib_binary leaked into the protected section's whitelist")
 	}
 }
+
+// A [port] section's path is an anchor the daemon makes at start: before the first start it doesn't
+// exist, and it can never carry an fscrypt policy, so the encryption check must not stat it.
+func TestVerifyEncryptionStateSkipsPortAnchors(t *testing.T) {
+	cfgText := "[port tcp/65000]\n\n[watch]\npath = " + t.TempDir() + "\nneed_encryption: false\n"
+	cfg, err := validateConfigText(cfgText)
+	if err != nil {
+		t.Fatalf("parsing config: %v", err)
+	}
+	if err := verifyEncryptionState(fscrypt.New(), cfg); err != nil {
+		t.Fatalf("verifyEncryptionState: %v", err)
+	}
+}

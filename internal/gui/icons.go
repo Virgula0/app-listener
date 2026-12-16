@@ -24,7 +24,7 @@ func asset(name string) fyne.Resource {
 	return fyne.NewStaticResource(path.Base(name), data)
 }
 
-// icon is a foreground-colored Phosphor icon, e.g. icon("shield-check").
+// icon is a foreground-colored Phosphor icon, e.g. icon(iconShieldCheck).
 func icon(name string) fyne.Resource {
 	return theme.NewThemedResource(asset("assets/icons/" + name + ".svg"))
 }

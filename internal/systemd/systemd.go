@@ -32,6 +32,10 @@ const (
 	// SystemConfigDir and SystemConfigPath hold the installed daemon config.
 	SystemConfigDir  = "/etc/app-listener"
 	SystemConfigPath = "/etc/app-listener/daemon.conf"
+	// PinStatePath and TempGrantJournalPath are daemon state (cmd/functions/daemon pinstate.go,
+	// tempjournal.go) that uninstall removes.
+	PinStatePath         = "/etc/app-listener/pin-state.json"
+	TempGrantJournalPath = "/etc/app-listener/temp-grants.json"
 	// SystemdDir is the system unit directory.
 	SystemdDir = "/etc/systemd/system"
 	// DaemonServiceName is the systemd unit name (without .service).
@@ -173,6 +177,12 @@ func RunCmd(prog string, args ...string) error {
 	return nil
 }
 
+// UserCtl runs systemctl on user's own service manager (systemctl --user --machine=<user>@), which
+// fails when the user has no running session.
+func UserCtl(user string, args ...string) error {
+	return RunCmd("systemctl", append([]string{"--user", "--machine=" + user + "@"}, args...)...)
+}
+
 // SystemctlOutput runs a read-only systemctl query (trimmed, "" on failure).
 func SystemctlOutput(args ...string) string {
 	cmd := exec.CommandContext(context.Background(), "systemctl", args...)
@@ -245,6 +255,9 @@ func ReloadDaemonIfActive() error {
 // EnableAndVerify brings the daemon to enabled-and-running from any state: a changed config on a
 // running daemon is delivered via SIGHUP (restart fallback); both states verified.
 func EnableAndVerify(configChanged bool) error {
+	if err := WriteLoginDropIn(); err != nil {
+		return err
+	}
 	if err := RunCmd("systemctl", "daemon-reload"); err != nil {
 		return fmt.Errorf("systemctl daemon-reload: %w", err)
 	}
@@ -474,6 +487,11 @@ func DeployInstalledBinaryNoRestart(srcPath string, unit []byte) error {
 	dropLegacyCatalogRefresh()
 	if unit != nil {
 		if err := WriteDaemonUnit(unit); err != nil {
+			return err
+		}
+	}
+	if DaemonUnitInstalled() {
+		if err := WriteLoginDropIn(); err != nil {
 			return err
 		}
 	}

@@ -124,6 +124,15 @@ func upsertFile(path, label string, data []byte, mode os.FileMode, uid int) erro
 	return nil
 }
 
+// agentSocketNote says who may use a key the agent holds.
+func agentSocketNote(cfg *daemonconfig.Config, u inst.User) string {
+	if inst.SSHAgentSocketGuarded(cfg, u) {
+		return fmt.Sprintf("(the agent socket in /run/user/%d/%s is guarded: only binaries whitelisted there may use a loaded key)",
+			u.UID, inst.SSHAgentRuntimeDir)
+	}
+	return "(a loaded key can be used through the agent socket by any process of that user)"
+}
+
 // askSSHAgentUsers returns the users to set the ssh-agent up for: non-root users whose ~/.ssh is
 // guarded by cfg, after one question per user (naming user and unit path). A user whose matching
 // unit is already installed is included without asking. Asked before encryption, because the
@@ -163,10 +172,10 @@ func askSSHAgentUsers(cfg *daemonconfig.Config) ([]inst.User, error) {
 					"  - install and enable a per-user systemd unit (that user's session only) at %s\n"+
 					"  - add an SSH_AUTH_SOCK block to the user's shell startup file (.zshrc / .bashrc / fish conf.d)\n"+
 					"  - put `AddKeysToAgent yes` at the top of %s so ssh loads a key into the agent on first use\n"+
-					"    (a loaded key can be used through the agent socket by any process of that user)",
-				sshDir, unitPath, filepath.Join(sshDir, "config")),
+					"    %s",
+				sshDir, unitPath, filepath.Join(sshDir, "config"), agentSocketNote(cfg, u)),
 			Affirmative: "Set it up",
-			Negative:    "Skip",
+			Negative:    skipLabel,
 			Default:     true,
 		})
 		if ferr != nil {
@@ -239,8 +248,26 @@ func installSSHAgent(u inst.User) error {
 	if err := unix.Symlinkat(unitPath, wantsFD, "ssh-agent.service"); err != nil && !errors.Is(err, unix.EEXIST) {
 		return fmt.Errorf("enabling ssh-agent for %s: %w", u.Name, err)
 	}
-	log.Infof("ssh-agent enabled for %s (relogin or start manually: systemctl --user start ssh-agent)", u.Name)
+	if err := disableCompetingAgents(u, unitDirFD); err != nil {
+		return err
+	}
+	warnSSHAgentNeedsLogin(u)
 	return installSSHAgentEnv(u)
+}
+
+// warnSSHAgentNeedsLogin says when u's agent starts. The daemon makes and guards its socket
+// directory only at login (`daemon login`, before u's manager runs): started by hand in a session
+// already open, the agent binds in a directory nothing guards, and the daemon refuses ssh its socket.
+func warnSSHAgentNeedsLogin(u inst.User) {
+	runtimeDir := fmt.Sprintf("/run/user/%d", u.UID)
+	if _, err := os.Stat(runtimeDir); err != nil {
+		log.Infof("ssh-agent enabled for %s: it starts at their next login", u.Name)
+		return
+	}
+	log.Warnf("ssh-agent enabled for %s, who is logged in: it starts at their next login. Log out of "+
+		"every session of %s first (or reboot): only a fresh login makes %s/%s guarded. Don't start it "+
+		"by hand now: its socket would be unguarded, and ssh is refused an unguarded agent",
+		u.Name, u.Name, runtimeDir, inst.SSHAgentRuntimeDir)
 }
 
 // dupFD duplicates fd (DescendCreateOwned consumes/closes the fd it is handed, but the caller still

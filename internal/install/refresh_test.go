@@ -61,6 +61,47 @@ func TestLiveEmptyWhitelistRejected(t *testing.T) {
 	}
 }
 
+// A section whose old lines are all scripts (they never match) refreshes to empty, while one with
+// an unreadable line still looks locked and is refused.
+func TestRefreshCatalogLiveEmptyIgnoresScriptLines(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".config", "discord")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "launcher")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	empty := func(_ *daemonconfig.Resource, _ func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return nil, true, nil
+	}
+	refresh := func(lines ...string) (string, error) {
+		conf := "[watch " + root + "]\nneed_encryption: true\n" + strings.Join(lines, "\n") + "\n"
+		confPath := filepath.Join(t.TempDir(), "daemon.conf")
+		if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := daemonconfig.Load(confPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, Scan: empty})
+		return text, err
+	}
+	text, err := refresh(script)
+	if err != nil {
+		t.Fatalf("a script-only section must refresh: %v", err)
+	}
+	if strings.Contains(text, script) {
+		t.Errorf("the script line survived the refresh:\n%s", text)
+	}
+	if _, err := refresh(script, filepath.Join(root, "locked", "Discord")); err == nil {
+		t.Error("an unreadable line must still make an empty live re-scan refuse")
+	}
+}
+
 func TestRefreshCatalogReportsVersionBump(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".config", "discord")
@@ -253,6 +294,40 @@ func staleDiscordLibConf(t *testing.T, home string, encrypt bool) (conf string, 
 	return conf, cfg
 }
 
+// A catalog-pattern lib_binary that is a script never matches: every refresh drops it, while a
+// hand-written one stays (the daemon only warns about it).
+func TestRefreshCatalogDropsScriptLibWriters(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".config", "discord")
+	conf, cfg := staleDiscordLibConf(t, home, false)
+	catalogScript := filepath.Join(root, "app-2", "Discord")
+	handWritten := filepath.Join(home, "opt", "hand-written")
+	if err := os.MkdirAll(filepath.Dir(handWritten), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{catalogScript, handWritten} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, keep := range []bool{false, true} {
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text, `lib_binary "`+catalogScript+`"`) {
+			t.Errorf("KeepExisting=%v: the catalog script writer survived:\n%s", keep, text)
+		}
+		if !strings.Contains(text, `lib_binary "`+handWritten+`"`) {
+			t.Errorf("KeepExisting=%v: the hand-written writer was dropped:\n%s", keep, text)
+		}
+	}
+}
+
 func TestRefreshCatalogPrunesVanishedAppVersionLibLines(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".config", "discord")
@@ -312,6 +387,104 @@ func TestRefreshCatalogKeepsLibLinesOfLockedLookingVault(t *testing.T) {
 		if !strings.Contains(text, `lib_dir "`+filepath.Join(root, v)+`"`) ||
 			!strings.Contains(text, `lib_binary "`+filepath.Join(root, v, "Discord")+`"`) {
 			t.Errorf("%s lib lines pruned from a locked-looking vault:\n%s", v, text)
+		}
+	}
+}
+
+// A Retired pattern is a line an older catalog produced that is unsafe to keep (Steam's Wine
+// preloader let `wine cmd` read the tree): every refresh drops it from the whitelist and the
+// [libraries] block, though its file exists and no current pattern produces it. An old lib_dir
+// stays: a reload refuses to drop a live one, and would reject the whole refreshed config.
+func TestRefreshCatalogDropsRetiredLines(t *testing.T) {
+	home := t.TempDir()
+	steam := filepath.Join(home, ".local/share/Steam")
+	cfgDir := filepath.Join(steam, "config")
+	helper := filepath.Join(steam, "ubuntu12_64/steamwebhelper")
+	proton := filepath.Join(steam, "steamapps/common/Proton 11.0")
+	preloader := filepath.Join(proton, "files/lib/wine/x86_64-unix/wine-preloader")
+	ge := filepath.Join(steam, "compatibilitytools.d")
+	steamui := filepath.Join(steam, "steamui")
+	for _, d := range []string{cfgDir, filepath.Dir(helper), filepath.Dir(preloader), ge, steamui} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{helper, preloader} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := GenerateConf([]Section{{Path: cfgDir, Allow: []BinaryRule{{Path: helper}, {Path: preloader}}}},
+		[]LibraryBlock{{Name: "Steam (u)", LibDirs: []string{steamui, filepath.Join(proton, "files/lib"), ge},
+			LibWriters: []string{helper, preloader}}})
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, keep := range []bool{true, false} {
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{preloader} {
+			if strings.Contains(text, `"`+p+`"`) {
+				t.Errorf("KeepExisting=%v: retired %s survived the refresh:\n%s", keep, p, text)
+			}
+		}
+		for _, l := range []string{`"` + helper + `"`, `lib_dir "` + steamui + `"`, `lib_binary "` + helper + `"`,
+			`lib_dir "` + filepath.Join(proton, "files/lib") + `"`, `lib_dir "` + ge + `"`} {
+			if !strings.Contains(text, l) {
+				t.Errorf("KeepExisting=%v: %s was dropped:\n%s", keep, l, text)
+			}
+		}
+	}
+}
+
+// A crash handler line an older catalog wrote goes at the next refresh, in any entry and directory.
+func TestRefreshCatalogDropsCrashReporters(t *testing.T) {
+	home := t.TempDir()
+	prof := filepath.Join(home, ".config/discord")
+	app := filepath.Join(prof, "0.0.99")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	discord, handler := filepath.Join(app, "Discord"), filepath.Join(app, "chrome_crashpad_handler")
+	for _, f := range []string{discord, handler} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf := GenerateConf([]Section{{Path: prof, Allow: []BinaryRule{{Path: discord}, {Path: handler}}}}, nil)
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, keep := range []bool{true, false} {
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text, handler) {
+			t.Errorf("KeepExisting=%v: %s survived the refresh:\n%s", keep, handler, text)
+		}
+		if !strings.Contains(text, discord) {
+			t.Errorf("KeepExisting=%v: Discord itself was dropped:\n%s", keep, text)
 		}
 	}
 }

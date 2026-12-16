@@ -109,7 +109,7 @@ func (e *engine) liveResInfoLocked() map[uint32]resInfo {
 	info := make(map[uint32]resInfo)
 	for id, g := range &e.slots {
 		if g != nil {
-			info[uint32(id)] = resInfo{path: g.path, readonly: g.mode == ModeReadOnly} //nolint:gosec // id < GuardMaxRes
+			info[uint32(id)] = resInfo{path: g.path, readonly: g.mode == ModeReadOnly}
 		}
 	}
 	return info
@@ -119,7 +119,7 @@ func (e *engine) liveResInfoLocked() map[uint32]resInfo {
 // slots (allocated from 1) rarely meet it. 0 when full.
 func (e *engine) allocSetSlotLocked(key string) (uint32, error) {
 	for id := GuardMaxRes - 1; id > int(resGlobal); id-- {
-		slot := uint32(id) //nolint:gosec // id < GuardMaxRes
+		slot := uint32(id)
 		if e.slots[id] != nil || e.setAt[slot] != "" {
 			continue
 		}

@@ -45,7 +45,7 @@ sudo ./build/linux/app-listener install
 `make build` dumps `vmlinux.h` from the host BTF, regenerates the BPF bindings and builds
 `build/linux/app-listener`. Nothing but Docker is needed on the host.
 
-Without Docker, install a recent clang/LLVM, `bpftool`, Go 1.26+ and GCC, then run
+Without Docker, install a recent clang/LLVM, `bpftool`, Go 1.27+ and GCC, then run
 `make build-host`. Builds are native only: build arm64 on an arm64 host. See
 [Development](development.md) for every target.
 
@@ -71,12 +71,14 @@ A TUI wizard that runs in a safe order:
    encrypted directory must unlock with the master key.
 6. Asks for the edit-protected password (mandatory; see [edit-protected](edit-protected.md)). When
    resuming an interrupted install, an existing password is kept unless you choose to replace it.
-7. Deploys the systemd units, the binary and the config.
-8. Runs `daemon check` on the deployed binary before enabling the service: if this kernel's
+7. Cleans the orphaned fscrypt metadata of directories that no longer exist (only the
+   installer's own `app-listener-key-*` protectors). This runs before the daemon starts: once it
+   guards, only the installed binary may open a protected directory.
+8. Deploys the systemd units, the binary and the config.
+9. Runs `daemon check` on the deployed binary before enabling the service: if this kernel's
    verifier rejects the guard eBPF, the service is not enabled. Files already installed are
    compared with the bundled ones: a differing one shows its diff and asks before overwriting.
-9. Cleans the orphaned fscrypt metadata of directories that no longer exist (only the
-   installer's own `app-listener-key-*` protectors), then offers to delete the migration backups.
+10. Offers to delete the migration backups.
 
 Aborting (`Esc`) any step stops the installer; steps that already completed stay done.
 
@@ -98,13 +100,32 @@ Earlier versions installed pacman/apt hooks and a boot unit to refresh the catal
 When a user's `~/.ssh` ends up guarded, the wizard offers (one question per user, naming the user
 and the unit path, asked before encryption):
 
-- a per-user `ssh-agent` systemd unit,
+- a per-user `ssh-agent` systemd unit. It binds `$XDG_RUNTIME_DIR/ssh-agent/socket`, which the
+  catalog's "SSH agent socket" entry guards (a [runtime section](config-reference.md#runtime)),
+  so only the programs whitelisted there (`ssh`, `ssh-add`, `ssh-keygen`) may use a loaded key.
+  The wizard says so when that entry is not selected. Stopping or killing the agent is not a crash
+  to restart (`SuccessExitStatus=2`). If the user's session also starts another agent (OpenSSH's
+  `ssh-agent.socket` or gcr's `gcr-ssh-agent.socket`, enabled and not masked), it asks to disable
+  them: they are masked for that user only, and the masks it made
+  are listed in `~/.config/systemd/user/.app-listener-masked-agents`. Declining keeps them.
+  Masked agents are stopped at once, so ssh in the user's open sessions has no agent until they
+  log in again. The unit itself starts at the next login: the daemon makes and guards
+  `$XDG_RUNTIME_DIR/ssh-agent` only then, so a user logged in during the install must log out of
+  every session (or reboot). Started by hand before that, the agent binds an unguarded socket, which
+  the daemon refuses `ssh`.
+  gnupg's `gpg-agent-ssh.socket` is never touched: it serves only an `SSH_AUTH_SOCK` pointed at it. A unit from an earlier release binds
+  `$XDG_RUNTIME_DIR/ssh-agent.socket`, unguarded: `install facultatives` offers the new one and
+  rewrites the shell block, and `install catalog diff` adds the runtime section,
 - `AddKeysToAgent yes` at the top of `~/.ssh/config` (created if missing; an existing
   `AddKeysToAgent` is kept), written before `~/.ssh` is encrypted, so `ssh` loads a key into the
-  agent on first use,
-- a marked `SSH_AUTH_SOCK` block in the user's shell startup file (`~/.zshrc`, `~/.bashrc` or fish
-  `conf.d`). The login shell's file is created if missing. An existing `SSH_AUTH_SOCK` line or an
-  already-set variable is never overridden. `uninstall` removes the block.
+  agent on first use. The catalog's rules keep `ssh` from handing it to any agent but a guarded one
+  ([launch rules](binary-trust.md#launch-rules)),
+- a marked `SSH_AUTH_SOCK` block in the user's shell startup files: `~/.zshrc`, `~/.bashrc` or fish
+  `conf.d` (the login shell's file is created if missing), plus whichever of `~/.zprofile`,
+  `~/.zlogin`, `~/.bash_profile`, `~/.bash_login` and `~/.profile` exist (read by login shells and
+  display managers). The block is kept as the file's last lines and overrides any earlier or
+  inherited value, since the daemon refuses `ssh` every agent outside a guarded tree. A file's own
+  `SSH_AUTH_SOCK` line stays, and takes effect again when `uninstall` removes the block.
 
 None of this is offered when `~/.ssh` is not guarded. The daemon never loads keys itself.
 
@@ -126,19 +147,73 @@ Ordinary temp files that the app's subprocesses write there are unaffected (only
 is gated). This only works for interactive shells: a Bun app launched from a desktop menu still
 uses `/tmp`. `uninstall` removes the wrappers.
 
+### Claude Code managed settings
+
+`claude` reads environment variables from a `.claude/settings.json` in the directory it starts in.
+A project there can set `ANTHROPIC_BASE_URL`, and `claude` sends its token to that server; with
+`HTTPS_PROXY` and `NODE_TLS_REJECT_UNAUTHORIZED=0` or `NODE_EXTRA_CA_CERTS`, it trusts a proxy that
+reads the token. The settings are read from a file after `claude` starts, so no
+[launch rule](binary-trust.md#launch-rules) sees them.
+
+When `daemon.conf` guards Claude Code, the wizard offers, once the daemon is deployed, to write
+Claude Code's managed settings, which outrank the environment, `--settings` and every project:
+`/etc/claude-code/managed-settings.d/app-listener.json`, root-owned, pinning
+`ANTHROPIC_BASE_URL=https://api.anthropic.com`, `NODE_TLS_REJECT_UNAUTHORIZED=1` and
+`NODE_EXTRA_CA_CERTS` (the bundle an [`allow_env`](config-reference.md#allow_env) line names, else
+the system bundle, else empty). It applies to every user. A base URL or CA you set yourself (a
+proxy, LiteLLM) is overridden. It is not offered when `/etc/claude-code/managed-settings.json` or
+another drop-in already sets one of those variables: an organization's policy is never overridden.
+
+### Browser file:// block
+
+A whitelisted browser handed a `file://` URL of a file in its guarded profile shows it, or, for a
+binary file (`cookies.sqlite`, `key4.db`, Chromium's `Cookies` or `Login Data`), downloads it in full
+to `~/Downloads`, which no guard covers. The URL can come on the browser's command line or, with no
+new process at all, over a running browser's remote channel: Chromium's `SingletonSocket` in `/tmp`,
+Firefox's D-Bus remote. The guard can't tell that read from the browser's own use of its profile, so
+no [launch rule](binary-trust.md#launch-rules) closes it.
+
+When `daemon.conf` guards a browser, the wizard offers, once the daemon is deployed, to write that
+browser's managed policy, root-owned, for every user, blocking every `file://` URL:
+
+| Browser | Policy file | Setting |
+|---|---|---|
+| Firefox | `/etc/firefox/policies/policies.json` | `WebsiteFilter.Block` gets `file:///*` |
+| Google Chrome | `/etc/opt/chrome/policies/managed/app-listener.json` | `URLBlocklist: ["file://*"]` |
+| Chromium | `/etc/chromium/policies/managed/app-listener.json` | Same |
+| Brave | `/etc/brave/policies/managed/app-listener.json` | Same |
+
+It blocks the whole scheme, never a path: a symlink in `/tmp`, `/proc/self/root` or `%`-encoding
+reach the same file under another URL. The cost: those browsers open no local file at all (Ctrl+O,
+drag and drop, a saved page or PDF, `xdg-open` of an `.html` file). A running browser applies it once
+restarted.
+
+It also covers `view-source:file:` (Chrome opens no `view-source:` URL handed to it at all). One gap
+remains in Firefox: `jar:file:///<archive>!/<entry>` still shows an entry of a zip archive in the
+guarded tree, and no policy blocks that scheme. A Firefox profile's only archives are its add-ons'
+`.xpi` files; its cookies, `key4.db` and `logins.json` are no archives, so `jar:` can't open them.
+
+Firefox reads one `policies.json`: the block is merged into an existing `/etc` one, or a new one
+starts from the install folder's `distribution/policies.json`, which the `/etc` file shadows. The
+policy is not offered when a policy already lets `file://` through: a Firefox `WebsiteFilter`
+exception for `file:` or `<all_urls>`, a Chromium `URLAllowlist` entry for `file:` or `*`, or another
+file of the managed folder that sets its own `URLBlocklist` (Chromium takes, per policy, the last
+file by name). An organization's policy is never overridden.
+
 ### Facultatives
 
-The SSH agent and the Bun redirect above are the wizard's facultatives: optional per-user setup,
-not needed for protection. `install facultatives` installs them without the wizard:
+The SSH agent, the Bun redirect, the Claude Code managed settings and the browser `file://` block
+above are the wizard's facultatives: optional setup. `install facultatives` installs them without the wizard:
 
 ```bash
 sudo app-listener install facultatives
 sudo app-listener uninstall facultatives
 ```
 
-It lists, in one multi-select, the SSH agent setup for every non-root user and the Bun redirect for
-every user with a Bun app configured or present in the home, whether or not `daemon.conf` guards
-`~/.ssh` or the app. Already installed ones are marked. Only the picked ones are installed; nothing
+It lists, in one multi-select, the SSH agent setup for every non-root user, the Bun redirect for
+every user with a Bun app configured or present in the home, the Claude Code managed settings
+when Claude Code is configured or present, and the `file://` block for each browser configured or
+present, whether or not `daemon.conf` guards `~/.ssh` or the app. Already installed ones are marked. Only the picked ones are installed; nothing
 else changes, and it works on a completed installation, with the daemon running or not:
 
 - **SSH agent**: the per-user unit and the `SSH_AUTH_SOCK` block, as in the wizard. When
@@ -148,11 +223,20 @@ else changes, and it works on a completed installation, with the daemon running 
 - **Bun redirect**: the private dir and the launcher wrappers. The daemon reserves the dir only when
   it loads its trust set, so for a Bun app it guards, a running daemon is reloaded (`systemctl
   reload`, not a restart).
+- **Claude Code managed settings**: the drop-in, as in the wizard.
+- **Browser file:// block**: one per browser, as in the wizard.
 
 `uninstall facultatives` is the inverse: it lists the installed facultatives (an ssh-agent unit
-matching the bundled one or an `SSH_AUTH_SOCK` block, the Bun wrappers) and removes the picked ones.
-A guarded `~/.ssh/config` keeps its `AddKeysToAgent` block, the Bun dir stays (as with `uninstall`),
-and an ssh-agent already running keeps running until logout. It also works with the daemon running.
+matching the bundled one or an `SSH_AUTH_SOCK` block, the Bun wrappers, the Claude Code drop-in, the
+browser `file://` blocks) and removes the picked ones. A drop-in edited since the installer wrote it
+stays, here and in `uninstall`. Firefox's block leaves `policies.json`, which is deleted once nothing
+but what it started from is left; one that no longer parses stays.
+A guarded `~/.ssh/config` keeps its `AddKeysToAgent` block, and the Bun dir stays (as with
+`uninstall`). Removing an ssh-agent unit, here or in `uninstall`, also stops the agent it runs and
+reloads that user's systemd manager (`systemctl --user --machine=<user>@`), so the deleted unit
+can't respawn it. The agents the installer masked are unmasked and started again; a mask you made
+yourself stays. A unit you keep, and its running agent, are left alone. It also works with the
+daemon running.
 
 ### fscrypt prerequisites
 
@@ -172,7 +256,7 @@ it aborts. Every command it may run is listed in `internal/fscrypt/prereq.go`.
 | `install catalog refresh -y, --yes` | Writes without the confirmation prompt (scripts). |
 | `install binary` | Moves the freshly built binary to the install path and recreates the PATH symlink. No wizard, config or fscrypt. If the daemon service is installed, diffs its unit against the one the new build ships (replaced only if you accept, as with [`update`](#update)) and asks whether to restart it now; a skipped restart applies the accepted unit on the next one. |
 | `install backups restore` | Undoes the fscrypt migration: lists the `.app_listener.backup` directories, and after a confirmation naming each one deletes the encrypted copies and moves the backups back. Refused while the daemon runs. |
-| `install facultatives` | Installs the optional per-user setup you pick (SSH agent, Bun redirect), for every user and whether or not `daemon.conf` guards it. No wizard; the daemon keeps running. See [Facultatives](#facultatives). |
+| `install facultatives` | Installs the optional setup you pick (SSH agent, Bun redirect, Claude Code managed settings, browser `file://` block), for every user and whether or not `daemon.conf` guards it. No wizard; the daemon keeps running. See [Facultatives](#facultatives). |
 | `install backups delete` | Deletes the `.app_listener.backup` directories (listed, then a confirmation naming each one). Works with the daemon running: the backups sit outside every guarded tree. |
 
 `install catalog refresh` refreshes the whitelists of existing sections; `install catalog diff` adds new
@@ -224,22 +308,28 @@ sudo app-listener uninstall --keep-gui
 ```
 
 - Refuses while the daemon runs.
+- Retires the [runtime-section guards](daemon.md#shutdown-and-crashes) a clean stop left.
 - Removes the completed-install record first, so an interrupted uninstall can be followed by a
   fresh `install`.
 - Re-scans the catalog and asks, per encrypted directory, whether to decrypt it in place for good
-  (default: keep it encrypted).
+  (default: keep it encrypted). The plaintext copy is swapped in before the encrypted original is
+  deleted, and immutable or append-only flags in the original are cleared first. An original that
+  still can't be deleted is left at `<dir>.app_listener.ciphertext` with a warning. It holds no data
+  you need. Sockets and FIFOs are not copied: restart an agent whose socket was there.
 - Removes the binary, the desktop build (`app-listener-gui`, kept with `--keep-gui`), their PATH
-  symlinks, the units and the config.
+  symlinks, the units, the config and the daemon's state files (`binaries.db`, `pin-state.json`,
+  `temp-grants.json`).
 - Keeps the master key unless `--delete-key` is given. Without the key, any directory still
   encrypted can never be unlocked again, so with directories left encrypted `--delete-key` asks
   once more (default: keep the key).
 
 The desktop window runs the same uninstall from its Install workspace (see
 [Desktop GUI](gui.md#uninstall)).
-- `uninstall facultatives` removes only the optional per-user setup you pick, and works with the
+- `uninstall facultatives` removes only the optional setup you pick, and works with the
   daemon running (see [Facultatives](#facultatives)).
 - At the end, lists any `.app_listener.backup` migration copies and offers to delete them (all
-  preselected, one confirmation). They are plain unencrypted copies and harmless to keep.
+  preselected, one confirmation). They are plain unencrypted copies and harmless to keep. Then it
+  offers to delete any `.app_listener.ciphertext` leftovers (default: delete).
 
 ## Docker
 

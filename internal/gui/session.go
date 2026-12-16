@@ -197,7 +197,7 @@ func cleanupSessionEnv() {
 // ownedBy reports whether path is (without following a symlink) of the given type (0 = regular
 // file) and owned by uid.
 func ownedBy(path string, uid uint32, typ os.FileMode) bool {
-	fi, err := os.Lstat(path)
+	fi, err := os.Lstat(path) //nolint:gosec // G703: this is the ownership check
 	if err != nil || fi.Mode().Type() != typ {
 		return false
 	}

@@ -56,10 +56,10 @@ var pageDefs = []pageDef{
 	{pageFiles, "folders", "Files", "Monitor folders and files, then guard them with a whitelist or blacklist"},
 	{pageNetwork, "globe-hemisphere-west", "Network", "Watch binaries' network activity and enforce a network guard"},
 	{pageProtected, "lock-simple", "Protected", "Edit protected directories, grant temporary access, edit the daemon's configuration"},
-	{pageTrust, "shield-check", "Trust", "Confirm whitelisted binaries the daemon refused because their content changed or is new"},
+	{pageTrust, iconShieldCheck, "Trust", "Confirm whitelisted binaries the daemon refused because their content changed or is new"},
 	{pageUpdate, "arrow-clockwise", "Update", "Update the installed daemon to the latest signed release"},
 	{pageInstall, "download-simple", "Install", "Set up the protection daemon"},
-	{pageDaemon, "pulse", "Daemon", "Start or stop the protection daemon with systemctl"},
+	{pageDaemon, iconPulse, "Daemon", "Start or stop the protection daemon with systemctl"},
 }
 
 // shell is the window frame: sidebar navigation, page header and the active page.

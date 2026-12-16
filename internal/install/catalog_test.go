@@ -1,16 +1,19 @@
 package install
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Virgula0/app-listener/internal/daemonconfig"
 )
 
 // TestCatalogSanity verifies the master list is well-formed: every entry
-// has a name, exactly one non-empty of RelPaths/AbsPaths, absolute
+// has a name, exactly one non-empty of RelPaths/AbsPaths/RuntimeDir/Ports/Secret, absolute
 // whitelist binaries, WatchRelPaths only with a single RelPaths entry, and
 // no two entries probe the same path.
 func TestCatalogSanity(t *testing.T) {
@@ -19,9 +22,34 @@ func TestCatalogSanity(t *testing.T) {
 		if entry.Name == "" {
 			t.Errorf("entry with empty name: %+v", entry)
 		}
-		rel, abs := len(entry.RelPaths), len(entry.AbsPaths)
-		if (rel == 0) == (abs == 0) {
-			t.Errorf("entry %q must set exactly one of RelPaths or AbsPaths (non-empty)", entry.Name)
+		set := 0
+		for _, n := range []int{len(entry.RelPaths), len(entry.AbsPaths), len(entry.RuntimeDir), len(entry.Ports), len(entry.Secret)} {
+			if n > 0 {
+				set++
+			}
+		}
+		if set != 1 {
+			t.Errorf("entry %q must set exactly one of RelPaths, AbsPaths, RuntimeDir, Ports or Secret", entry.Name)
+		}
+		for _, p := range entry.Ports {
+			if p >= 32768 {
+				t.Errorf("entry %q: port %d is in the default ephemeral range, which the daemon refuses", entry.Name, p)
+			}
+			if prev, ok := seen[daemonconfig.PortAnchor(p)]; ok {
+				t.Errorf("duplicate catalog port %d (%s and %s)", p, prev, entry.Name)
+			}
+			seen[daemonconfig.PortAnchor(p)] = entry.Name
+		}
+		for bin, events := range entry.Whitelist {
+			for _, e := range events {
+				if len(entry.Ports) > 0 && e != "CONNECT" && e != "MKNOD" {
+					t.Errorf("entry %q: %s %s: a port entry takes CONNECT and MKNOD only", entry.Name, bin, e)
+				}
+			}
+		}
+		if entry.IsRuntime() && (entry.RuntimeIf == "" || filepath.IsAbs(entry.RuntimeIf) ||
+			strings.Contains(entry.RuntimeDir, "/")) {
+			t.Errorf("entry %q: RuntimeDir must be one name and RuntimeIf home-relative", entry.Name)
 		}
 		for _, p := range entry.RelPaths {
 			if p == "" || filepath.IsAbs(p) {
@@ -62,7 +90,8 @@ func TestCatalogMergedResources(t *testing.T) {
 		"Azure CLI":     {".azure", ".config/azure"},
 		"GNOME keyring": {".local/share/keyrings", ".keyring"},
 		"Zed editor":    {".config/zed", ".local/share/zed"},
-		"Steam":         {".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf"},
+		"Steam": {".local/share/Steam/config", ".local/share/Steam/userdata/*/config/localconfig.vdf", ".steam/registry.vdf",
+			".local/share/Steam/local.vdf"},
 	}
 	for name, paths := range want {
 		var e *CandidateDir
@@ -201,32 +230,27 @@ func TestSSHWhitelistIncludesDaemon(t *testing.T) {
 	if !found {
 		t.Fatal(".ssh whitelist does not include sshd: public-key logins would be denied while guarded")
 	}
-	if events := entry.Whitelist["/usr/bin/ssh"]; len(events) != 5 || events[0] != "READ" || events[1] != "WRITE" || events[2] != "DELETE" || events[3] != "RENAME" || events[4] != "HARDLINK" {
-		t.Errorf("/usr/bin/ssh must be READ,WRITE,DELETE,RENAME,HARDLINK, got %v", events)
+	if events := entry.Whitelist["/usr/bin/ssh"]; !slices.Equal(events, []string{"READ", "WRITE", "DELETE", "RENAME", "HARDLINK", "MKNOD", "CONNECT"}) {
+		t.Errorf("/usr/bin/ssh must be READ,WRITE,DELETE,RENAME,HARDLINK,MKNOD,CONNECT, got %v", events)
 	}
 }
 
-// docker-buildx (CLI plugin at /usr/lib/docker/cli-plugins) must be whitelisted in both .kube and
-// .docker entries: it reads ~/.kube/config (kubernetes driver) and ~/.docker/config.json plus the
-// buildx store (buildx/.lock, instance state). Otherwise every docker buildx invocation is denied
-// while the dirs are guarded.
-func TestBuildxWhitelistedInKubeAndDocker(t *testing.T) {
-	const buildx = "/usr/lib/docker/cli-plugins/docker-buildx"
-	seen := map[string]bool{}
-	for i := range Catalog {
-		for _, rel := range Catalog[i].RelPaths {
-			if rel != ".kube" && rel != ".docker" {
-				continue
-			}
-			if _, ok := Catalog[i].Whitelist[buildx]; !ok {
-				t.Errorf("%s entry does not whitelist docker-buildx", rel)
-			}
-			seen[rel] = true
+// TestRuntimeEntriesNeverDeleteRoot: a DELETE grant to a binary a caller can steer into removing
+// the runtime root (rmdir) would let the user recreate it unguarded.
+func TestRuntimeEntriesNeverDeleteRoot(t *testing.T) {
+	for _, e := range Catalog {
+		if !e.IsRuntime() {
+			continue
 		}
-	}
-	for _, rel := range []string{".kube", ".docker"} {
-		if !seen[rel] {
-			t.Errorf("%s entry not found in catalog", rel)
+		for _, bin := range []string{"/usr/lib/systemd/systemd", "/usr/bin/gpgconf", "/usr/bin/rmdir", "/usr/bin/mkdir"} {
+			if slices.Contains(e.Whitelist[bin], "DELETE") {
+				t.Errorf("%s: %s must not get DELETE", e.Name, bin)
+			}
+		}
+		for bin, events := range e.Whitelist {
+			if events == nil {
+				t.Errorf("%s: %s needs an explicit event list", e.Name, bin)
+			}
 		}
 	}
 }
@@ -250,12 +274,17 @@ func TestSSHWhitelistIncludesModularDaemon(t *testing.T) {
 	required := []string{
 		"/usr/lib/openssh/sshd-auth", "/usr/lib/ssh/sshd-auth",
 		"/usr/lib/openssh/sshd-session", "/usr/lib/ssh/sshd-session",
-		"/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server",
+	}
+	// sftp-server serves any file its client names: an sftp -D session reads the keys.
+	for _, bin := range []string{"/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server"} {
+		if _, ok := entry.Whitelist[bin]; ok {
+			t.Errorf(".ssh whitelists %s", bin)
+		}
 	}
 	for _, bin := range required {
 		events, ok := entry.Whitelist[bin]
 		if !ok {
-			t.Errorf(".ssh whitelist is missing %s: public-key logins and scp reads would be denied while guarded", bin)
+			t.Errorf(".ssh whitelist is missing %s: public-key logins would be denied while guarded", bin)
 			continue
 		}
 		if len(events) != 1 || events[0] != "READ" {
@@ -391,26 +420,35 @@ func TestDiscoverSystemOnlyAbsolute(t *testing.T) {
 	}
 }
 
-// TestFilterExistingWhitelist verifies that non-existent binaries are
-// dropped from the generated whitelist.
+// TestFilterExistingWhitelist verifies that non-existent binaries and "#!" scripts are
+// dropped from the generated whitelist, while discovery still sees the script.
 func TestFilterExistingWhitelist(t *testing.T) {
-	existing := filepath.Join(t.TempDir(), "existing-bin")
-	if err := os.WriteFile(existing, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing-bin")
+	if err := os.WriteFile(existing, []byte("\x7fELF\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "launcher")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	c := Candidate{
 		User: User{Name: "tester", Home: "/home/tester"},
 		Entry: CandidateDir{Whitelist: map[string][]string{
 			existing:                      nil,
+			script:                        nil,
 			"/definitely/not/here/binary": nil,
 		}},
 	}
 	got := c.FilterExistingWhitelist()
 	if len(got) != 1 || got[0].Path != existing {
-		t.Errorf("FilterExistingWhitelist = %v, want [%s]", got, existing)
+		t.Fatalf("FilterExistingWhitelist = %v, want [%s]", got, existing)
 	}
 	if len(got[0].Events) != 0 {
 		t.Errorf("existing binary should have no event restriction: %v", got[0].Events)
+	}
+	if n := len(c.existingWhitelist()); n != 2 {
+		t.Errorf("existingWhitelist has %d lines, want 2: discovery must still see the script", n)
 	}
 }
 
@@ -423,7 +461,7 @@ func TestFilterExistingWhitelistSkipsOpaqueMulticall(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := filepath.Join(dir, "tool")
-	if err := os.WriteFile(plain, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(plain, []byte("\x7fELF\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	c := Candidate{User: User{Name: "tester", Home: "/home/tester"},
@@ -787,11 +825,10 @@ func TestSteamLibDirsExcludeScoutRuntime(t *testing.T) {
 	}
 }
 
-// TestSteamLibDirsCoverProtonCodeOnly: Valve Proton's code (files/lib) is a
-// lib_dir — its whitelisted wine64-preloader loads Wine from there — but the
-// Proton root is not, because the proton script (python3) rewrites dist.lock
-// there on every launch. linux32 is covered for the overlay's steamclient.so.
-func TestSteamLibDirsCoverProtonCodeOnly(t *testing.T) {
+// TestSteamLibDirsLeaveProtonOut: no Proton build is a lib_dir (no whitelisted binary loads Wine,
+// and GE-Proton's script writes inside its own folder). linux32 is covered for the overlay's
+// steamclient.so.
+func TestSteamLibDirsLeaveProtonOut(t *testing.T) {
 	var steam *CandidateDir
 	for i := range Catalog {
 		if Catalog[i].Name == "Steam" {
@@ -801,7 +838,9 @@ func TestSteamLibDirsCoverProtonCodeOnly(t *testing.T) {
 	home := t.TempDir()
 	steamDir := filepath.Join(home, ".local/share/Steam")
 	proton := filepath.Join(steamDir, "steamapps/common/Proton 11.0")
-	for _, d := range []string{filepath.Join(proton, "files/lib"), filepath.Join(proton, "files/share"), filepath.Join(steamDir, "linux32")} {
+	ge := filepath.Join(steamDir, "compatibilitytools.d/GE-Proton10-1")
+	for _, d := range []string{filepath.Join(proton, "files/lib"), filepath.Join(ge, "files/lib"),
+		filepath.Join(steamDir, "linux32")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -810,11 +849,10 @@ func TestSteamLibDirsCoverProtonCodeOnly(t *testing.T) {
 	for _, d := range steam.ExpandLibDirs("alice", home) {
 		got[d] = true
 	}
-	if !got[filepath.Join(proton, "files/lib")] {
-		t.Errorf("Proton's files/lib must be a lib_dir")
-	}
-	if got[proton] || got[filepath.Join(proton, "files")] {
-		t.Errorf("the Proton root must not be guarded: the proton script writes dist.lock there on every launch")
+	for _, d := range []string{filepath.Join(proton, "files/lib"), proton, filepath.Dir(ge), ge} {
+		if got[d] {
+			t.Errorf("%s must not be a lib_dir", d)
+		}
 	}
 	if !got[filepath.Join(steamDir, "linux32")] {
 		t.Errorf("linux32 must be a lib_dir (the overlay loads linux32/steamclient.so)")
@@ -889,6 +927,8 @@ func TestCatalogGuardsAppCodeAndUpdaterInputs(t *testing.T) {
 		"VS Code config":          ".vscode",
 		"VS Code Insiders config": ".vscode-insiders",
 		"VSCodium config":         ".vscode-oss",
+		"Antigravity":             ".antigravity",
+		"Antigravity IDE":         ".antigravity-ide",
 		"JetBrains IDEs":          ".local/share/JetBrains",
 		"Steam":                   ".local/share/Steam/package",
 	}
@@ -910,5 +950,486 @@ func TestCatalogGuardsAppCodeAndUpdaterInputs(t *testing.T) {
 	}
 	if !slices.Contains(d.LibDirWriters, "/usr/share/discord/updater_bootstrap") {
 		t.Errorf("Discord's bootstrap must stay able to create the first app dir: %v", d.LibDirWriters)
+	}
+}
+
+func TestSeedMissingMakesCodeDirsGuardable(t *testing.T) {
+	home := t.TempDir()
+	agent := filepath.Join(home, ".pi", "agent")
+	if err := os.MkdirAll(agent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pi := catalogEntry(t, "pi coding agent")
+	u := User{Name: "u", UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Home: home}
+	if err := pi.SeedMissing(u); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Join(agent, "extensions")); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
+		t.Fatalf("extensions not seeded as a 0700 dir: %v %v", st, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(agent, "trust.json")); err != nil || string(b) != "{}\n" {
+		t.Fatalf("trust.json not seeded empty: %q %v", b, err)
+	}
+	got := pi.ExtraWatchPathsFor(home, "u")
+	for _, want := range []string{"extensions", "trust.json"} {
+		if !slices.Contains(got, filepath.Join(agent, want)) {
+			t.Errorf("%s seeded but not watched: %v", want, got)
+		}
+	}
+	// An existing one is left alone.
+	if err := os.WriteFile(filepath.Join(agent, "trust.json"), []byte(`{"/p": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pi.SeedMissing(u); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(agent, "trust.json")); string(b) != `{"/p": true}` {
+		t.Errorf("an existing trust.json was rewritten: %q", b)
+	}
+}
+
+func TestSeedMissingRefusesSymlinkedParent(t *testing.T) {
+	home, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".pi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(home, ".pi", "agent")); err != nil {
+		t.Fatal(err)
+	}
+	pi := catalogEntry(t, "pi coding agent")
+	if err := pi.SeedMissing(User{Name: "u", Home: home}); err == nil {
+		t.Fatal("seeded through a symlinked parent")
+	}
+	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+		t.Errorf("wrote through the symlink: %v", ents)
+	}
+}
+
+func TestSeedWatchPathsAreWatched(t *testing.T) {
+	for _, e := range Catalog {
+		for rel := range e.SeedWatchPaths {
+			if !slices.Contains(e.WatchRelPaths, rel) {
+				t.Errorf("%s: seed %s is not a WatchRelPaths entry", e.Name, rel)
+			}
+		}
+	}
+}
+
+// pi runs, in its own process, every extension in these: they must be guarded with its secrets.
+func TestPiCodeLoadersGuarded(t *testing.T) {
+	pi := catalogEntry(t, "pi coding agent")
+	for _, rel := range []string{".pi/agent/extensions", ".pi/agent/npm", ".pi/agent/git", ".pi/agent/trust.json"} {
+		if !slices.Contains(pi.WatchRelPaths, rel) {
+			t.Errorf("pi: %s is not watched", rel)
+		}
+	}
+	for _, rel := range []string{".pi/agent/extensions", ".pi/agent/trust.json", ".pi/agent/models.json",
+		".pi/agent/settings.json"} {
+		if _, ok := pi.SeedWatchPaths[rel]; !ok {
+			t.Errorf("pi: %s is not seeded: one made after install would be unguarded", rel)
+		}
+	}
+}
+
+// Codex reads its base URL from config.toml and from a .env beside it: both guarded from install on,
+// so a caller can't create one the daemon doesn't watch.
+func TestCodexConfigFilesSeeded(t *testing.T) {
+	codex := catalogEntry(t, "OpenAI Codex CLI")
+	for _, rel := range []string{".codex/config.toml", ".codex/.env"} {
+		if v, ok := codex.SeedWatchPaths[rel]; !ok || v == "" {
+			t.Errorf("codex: %s is not seeded as a file", rel)
+		}
+	}
+}
+
+func catalogEntry(t *testing.T, name string) CandidateDir {
+	t.Helper()
+	for i := range Catalog {
+		if Catalog[i].Name == name {
+			return Catalog[i]
+		}
+	}
+	t.Fatalf("no catalog entry %q", name)
+	return CandidateDir{}
+}
+
+func TestRuntimeServersGateTheOffer(t *testing.T) {
+	i := slices.IndexFunc(Catalog, func(c CandidateDir) bool { return c.Name == "GCR SSH agent socket" })
+	if i < 0 {
+		t.Fatal("no GCR SSH agent socket entry")
+	}
+	saved := Catalog[i].RuntimeServers
+	t.Cleanup(func() { Catalog[i].RuntimeServers = saved })
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	users := []User{{Name: "u", UID: 4242, Home: home}}
+	offered := func() bool {
+		return slices.ContainsFunc(DiscoverRuntime(users), func(c Candidate) bool { return c.Entry.Name == Catalog[i].Name })
+	}
+	Catalog[i].RuntimeServers = []string{filepath.Join(home, "missing")}
+	if offered() {
+		t.Fatal("offered without its server installed")
+	}
+	server := filepath.Join(home, "gcr-ssh-agent")
+	if err := os.WriteFile(server, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	Catalog[i].RuntimeServers = []string{filepath.Join(home, "missing"), server}
+	if !offered() {
+		t.Fatal("not offered with its server installed")
+	}
+}
+
+// A rule sits beside the binary it judges: its key is the basename of one of the entry's lines.
+func TestCatalogLaunchRulesKeyedByWhitelistBasename(t *testing.T) {
+	for _, entry := range Catalog {
+		for name, rules := range entry.LaunchRules {
+			if len(rules) == 0 || !slices.ContainsFunc(slices.Collect(maps.Keys(entry.Whitelist)),
+				func(p string) bool { return filepath.Base(p) == name }) {
+				t.Errorf("%s: launch rules for %q, no whitelisted binary of that name (or no rule)", entry.Name, name)
+			}
+			for _, r := range rules {
+				for _, w := range r.Words {
+					if _, err := daemonconfig.LaunchWordForms(w); err != nil {
+						t.Errorf("%s: %v", entry.Name, err)
+					}
+				}
+			}
+		}
+	}
+	a := CatalogLaunchRules("aws")
+	a[0].Words = []string{"mine"}
+	if CatalogLaunchRules("aws")[0].Words[0] == "mine" {
+		t.Fatal("CatalogLaunchRules must return a copy")
+	}
+}
+
+// Apps whose own binary hands out the secret to whoever starts it, so no whitelist protects it:
+// docker reads config.json on every command; age -e re-encrypts its identity; bitcoind under another
+// HOME loads the real walletdir and serves listdescriptors over its caller's RPC, and prints a
+// cookie its config includes. Proposing them would offer a false sense of protection.
+func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
+	out := []string{"docker", "age", "bitcoind", "bitcoin-qt", "bitcoin-cli", "bitcoin-tx", "bitcoin-node",
+		"bitcoin-gui", "litecoind", "litecoin-qt", "litecoin-cli",
+		// rclone copies or cats any file (its config too), kubectl create --from-file and helm --set-file
+		// print one, chezmoi cat/archive print its source state, openvpn's auth-user-pass sends a file's
+		// lines to the caller's server, lnd and lightningd run on the real datadir for their caller.
+		"rclone", "kubectl", "oc", "helm", "chezmoi", "openvpn", "lnd", "lncli", "lightningd", "lightning-cli",
+		// solana spends with the plaintext id.json for whoever runs it, in more commands than rules can name.
+		"solana", "solana-keygen",
+		// dbeaver's picocli expands @argfiles, so `-translate-sql-script dialect,<file>` (prints the
+		// file) hides from every argv rule; its OSGi configuration area sits in unguarded ~/.eclipse.
+		"dbeaver"}
+	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
+	// the client of its own port.
+	fileOut := []string{"adb"}
+	for i := range Catalog {
+		c := &Catalog[i]
+		for p := range c.Whitelist {
+			if slices.Contains(out, filepath.Base(p)) || len(c.Ports) == 0 && slices.Contains(fileOut, filepath.Base(p)) {
+				t.Errorf("%s whitelists %s", c.Name, p)
+			}
+		}
+	}
+}
+
+// Every Windows program Proton runs has Wine's preloader as its exe, so trusting a Wine binary trusts
+// `wine cmd /c type` (read) and `echo >` into a lib_dir a whitelisted binary runs code from (write).
+func TestCatalogTrustsNoWineBinary(t *testing.T) {
+	wine := []string{"wine", "wine64", "wine-preloader", "wine64-preloader", "wineserver"}
+	for i := range Catalog {
+		c := &Catalog[i]
+		for p := range c.Whitelist {
+			if slices.Contains(wine, filepath.Base(p)) {
+				t.Errorf("%s whitelists %s", c.Name, p)
+			}
+		}
+		for _, p := range c.LibDirWriters {
+			if slices.Contains(wine, filepath.Base(p)) {
+				t.Errorf("%s lets %s write its lib_dirs", c.Name, p)
+			}
+		}
+	}
+}
+
+// A Retired pattern must match no line the entry still produces, or every refresh drops what it adds.
+func TestCatalogRetiredPatternsAreNotProduced(t *testing.T) {
+	for i := range Catalog {
+		c := &Catalog[i]
+		var live []string
+		for p := range c.Whitelist {
+			live = append(live, p)
+		}
+		live = append(live, c.LibDirWriters...)
+		for _, rel := range c.LibDirRelPaths {
+			live = append(live, "%HOME%/"+rel)
+		}
+		for _, r := range c.Retired {
+			for _, l := range live {
+				if ok, err := filepath.Match(r, l); err != nil || ok {
+					t.Errorf("%s: retired %s matches its own pattern %s (err %v)", c.Name, r, l, err)
+				}
+			}
+		}
+	}
+}
+
+// Extension loaders, env and config flags that redirect an agent's token or load a config of its
+// caller's choosing, a multicall's embedded tools, and a browser's headless and remote-control switches.
+func TestCatalogAgentLaunchRules(t *testing.T) {
+	has := func(name string, want daemonconfig.LaunchRule) bool {
+		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool {
+			return r.Env == want.Env && r.Argv0 == want.Argv0 && slices.Equal(r.Words, want.Words) && !r.Warn &&
+				r.FoldCase == want.FoldCase && r.EitherDash == want.EitherDash
+		})
+	}
+	for name, rules := range map[string][]daemonconfig.LaunchRule{
+		"pi": {deny("-e"), deny("--extension"), {Env: "PI_CODING_AGENT_DIR"}},
+		"opencode": {{Env: "OPENCODE_CONFIG"}, {Env: "OPENCODE_CONFIG_DIR"}, {Env: "OPENCODE_CONFIG_CONTENT"},
+			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
+			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors")},
+		"codex": {{Env: "OPENAI_BASE_URL"}},
+		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
+			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
+		"idea":   {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
+		"studio": {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
+		// --command runs an editor command (open_file, select_all, copy: the file on the clipboard).
+		"sublime_text": flagRules(false, "--command"),
+		// .NET host and runtime knobs that load the caller's code into the process.
+		"wassabee": {{Env: "DOTNET_STARTUP_HOOKS"}, {Env: "DOTNET_ADDITIONAL_DEPS"}, {Env: "DOTNET_DiagnosticPorts"},
+			{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"}},
+		"firefox": {{Words: []string{"-headless"}, FoldCase: true, EitherDash: true},
+			{Words: []string{"-remote-debugging-port"}, FoldCase: true, EitherDash: true},
+			{Words: []string{"-MOZ_LOG"}, EitherDash: true}, {Env: "MOZ_HEADLESS"},
+			// Chrome JS or a XUL app of the caller's (-xpcshell, -app, XUL_APP_FILE); MOZ_LOG's older
+			// names log cookie headers too.
+			{Words: []string{"-xpcshell"}, FoldCase: true, EitherDash: true},
+			{Words: []string{"-app"}, FoldCase: true, EitherDash: true},
+			{Env: "XUL_APP_FILE"}, {Env: "MOZ_LOG_MODULES"}, {Env: "NSPR_LOG_MODULES"}},
+	} {
+		for _, want := range rules {
+			if !has(name, want) {
+				t.Errorf("%s has no deny rule %+v: %+v", name, want, CatalogLaunchRules(name))
+			}
+		}
+	}
+}
+
+// A Narrowed spec naming no whitelisted binary, or an event its line lacks, would silently grant less
+// than written (narrowAllow drops it).
+func TestCatalogNarrowedNameWhitelistedBinaries(t *testing.T) {
+	for i := range Catalog {
+		e := &Catalog[i]
+		for rel, spec := range nestedSpecs(e) {
+			if filepath.IsAbs(rel) || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
+				t.Errorf("%s: narrowed path %q is not a clean relative path", e.Name, rel)
+			}
+			for base, events := range spec {
+				found := false
+				for path, parent := range e.Whitelist {
+					if filepath.Base(path) != base {
+						continue
+					}
+					found = true
+					if _, ok := intersectEvents(parent, events); !ok || (len(parent) > 0 && len(events) == 0) {
+						t.Errorf("%s: %s in %s asks for more than %s may do", e.Name, base, rel, path)
+					}
+					for _, ev := range events {
+						if len(parent) > 0 && !slices.Contains(parent, ev) {
+							t.Errorf("%s: %s may not %s in the location", e.Name, base, ev)
+						}
+					}
+				}
+				if !found {
+					t.Errorf("%s: narrowed %s names %s, which the entry doesn't whitelist", e.Name, rel, base)
+				}
+			}
+		}
+	}
+}
+
+// nestedSpecs is e's Narrowed and Readable specs; a path in both is reported.
+func nestedSpecs(e *CandidateDir) map[string]map[string][]string {
+	out := maps.Clone(e.Narrowed)
+	if out == nil {
+		out = map[string]map[string][]string{}
+	}
+	for rel, spec := range e.Readable {
+		if _, dup := out[rel]; dup {
+			out[rel+" (narrowed and readable)"] = nil
+		}
+		out[rel] = spec
+	}
+	return out
+}
+
+// A Readable spec names whole lines: no event list, and only binaries the location gives every event.
+func TestCatalogReadableNamesUnrestrictedLines(t *testing.T) {
+	for i := range Catalog {
+		e := &Catalog[i]
+		for rel, spec := range e.Readable {
+			for base, events := range spec {
+				if len(events) > 0 {
+					t.Errorf("%s: readable %s gives %s an event list", e.Name, rel, base)
+				}
+				for path, parent := range e.Whitelist {
+					if filepath.Base(path) == base && len(parent) > 0 {
+						t.Errorf("%s: readable %s names %s, restricted to %v in the location", e.Name, rel, path, parent)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Steam's readable file is the one every game's SDL reads; its credentials, and libraryfolders.vdf
+// (saved by temp + rename, which a [readable] root refuses), stay under the full whitelist.
+func TestCatalogSteamReadable(t *testing.T) {
+	e := catalogEntry(t, "Steam")
+	got := slices.Sorted(maps.Keys(e.Readable))
+	if want := []string{"virtualgamepadinfo.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("Steam readable = %v, want %v", got, want)
+	}
+	for _, secret := range []string{"config.vdf", "loginusers.vdf", "registry.vdf", "localconfig.vdf", "local.vdf"} {
+		if _, ok := e.Readable[secret]; ok {
+			t.Errorf("%s is a credential file", secret)
+		}
+	}
+}
+
+// Steam's debugger switches: the marker file and steam_dev.cfg are read from the unguarded Steam
+// root, so only Steam may create them; the flags are refused on the client's own argv.
+func TestCatalogSteamDebugInputs(t *testing.T) {
+	e := catalogEntry(t, "Steam")
+	for _, n := range []string{".cef-enable-remote-debugging", "steam_dev.cfg"} {
+		if !slices.Contains(e.ReservedNames, "%HOME%/.local/share/Steam/"+n) {
+			t.Errorf("%s is not reserved: %v", n, e.ReservedNames)
+		}
+	}
+	rules := CatalogLaunchRules("steam")
+	for _, f := range []string{"-cef-enable-debugging", "-devtools-port", "-opendevtools", "-dev"} {
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
+			return slices.Equal(r.Words, []string{f}) && r.EitherDash && r.Env == "" && !r.Warn
+		}) {
+			t.Errorf("steam %s is not refused: %v", f, rules)
+		}
+	}
+}
+
+// Every browser's main binary carries its profile anchors: bare names that fit the kernel's key.
+func TestCatalogBrowserProfileAnchors(t *testing.T) {
+	for name, want := range map[string]string{"firefox": "user.js", "firefox-bin": "user.js", "chrome": "SingletonLock",
+		"chromium": "SingletonLock", "brave": "SingletonLock"} {
+		rules := CatalogLaunchRules(name)
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Profile == want }) {
+			t.Errorf("%s: no %s profile anchor", name, want)
+		}
+		for _, r := range rules {
+			if r.Profile != "" && (strings.ContainsRune(r.Profile, '/') || len(r.Profile) >= 64) {
+				t.Errorf("%s: anchor %q must be a file name under 64 bytes", name, r.Profile)
+			}
+		}
+	}
+}
+
+func TestAgentSocketsIn(t *testing.T) {
+	for root, want := range map[string][]string{
+		"/run/user/1000/gcr":       {"/run/user/1000/gcr/ssh"},
+		"/run/user/1000/ssh-agent": {"/run/user/1000/ssh-agent/socket"},
+		"/run/user/1000/gnupg":     {"/run/user/1000/gnupg/S.gpg-agent.ssh"},
+		"/home/u/.gnupg":           {"/home/u/.gnupg/S.gpg-agent.ssh"},
+		"/home/u/.1password":       {"/home/u/.1password/agent.sock"},
+		"/home/u/gcr":              nil, "/home/u/.ssh": nil, "/run/user/1000/keyring": nil,
+	} {
+		if got := AgentSocketsIn(root); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", root, got, want)
+		}
+	}
+}
+
+// No entry whitelists a crash reporter (crashReporters): Chromium's handler copies the file
+// --attachment names into its database, Firefox's reporter uploads the "minidump" it is given.
+func TestCatalogWhitelistsNoCrashReporter(t *testing.T) {
+	for i := range Catalog {
+		for path := range Catalog[i].Whitelist {
+			if slices.Contains(crashReporters, filepath.Base(path)) {
+				t.Errorf("%s: %s whitelisted", Catalog[i].Name, path)
+			}
+		}
+	}
+}
+
+// Firefox starts each content process as firefox-bin with these words: a rule on one marks every tab.
+func TestFirefoxChildArgsNotDenied(t *testing.T) {
+	for _, w := range []string{"-contentproc", "-greomni", "-appomni", "-appDir", "-childID", "-isForBrowser"} {
+		for _, r := range CatalogLaunchRules("firefox-bin") {
+			if len(r.Words) > 0 && strings.EqualFold(strings.TrimLeft(r.Words[0], "-"), strings.TrimLeft(w, "-")) {
+				t.Errorf("firefox-bin denies %s, which Firefox passes to its own children", w)
+			}
+		}
+	}
+}
+
+// Each app that loads code from a home-relative dir is refused a HOME or XDG dir of its caller's.
+func TestCatalogHomeRelocationRules(t *testing.T) {
+	for name, envs := range map[string][]string{
+		"code":          {"HOME", "XDG_CONFIG_HOME", "VSCODE_EXTENSIONS", "VSCODE_PORTABLE", "VSCODE_APPDATA"},
+		"code-insiders": {"HOME", "VSCODE_EXTENSIONS"}, "codium": {"HOME", "VSCODE_EXTENSIONS"},
+		"cursor": {"HOME", "VSCODE_EXTENSIONS"}, "antigravity": {"HOME"}, "antigravity-ide": {"HOME"},
+		"idea": {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"}, "goland": {"XDG_DATA_HOME"},
+		"studio": {"XDG_CACHE_HOME"},
+		"gh":     {"GH_CONFIG_DIR", "HOME", "XDG_CONFIG_HOME"}, "Discord": {"HOME", "XDG_CONFIG_HOME"}, "gnome-keyring-daemon": {"HOME", "XDG_DATA_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
+	} {
+		rules := CatalogLaunchRules(name)
+		for _, env := range envs {
+			if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Env == env && !r.Warn }) {
+				t.Errorf("%s has no env rule on %s: %+v", name, env, rules)
+			}
+		}
+	}
+}
+
+func TestCatalogGhConfigRules(t *testing.T) {
+	rules := CatalogLaunchRules("gh")
+	for _, words := range [][]string{{"config", "set"}, {"config", "get", "oauth_token"}} {
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
+			return slices.Equal(r.Words, words) && !r.Warn
+		}) {
+			t.Errorf("gh has no deny rule on %v: %+v", words, rules)
+		}
+	}
+}
+
+// The binary that reads each app's files where its packages install it, not only its launcher.
+func TestCatalogWhitelistsInstalledBinaries(t *testing.T) {
+	for name, path := range map[string]string{
+		"Brave profile":       "/opt/brave.com/brave/brave",
+		"Insomnia API client": "/opt/Insomnia/insomnia",
+		"Zed editor":          "/usr/lib/zed/zed-editor",
+	} {
+		if _, ok := catalogEntry(t, name).Whitelist[path]; !ok {
+			t.Errorf("%s does not whitelist %s", name, path)
+		}
+	}
+}
+
+// bw keeps its vault, and the tokens that sync it, in ~/.config/Bitwarden CLI. Only the native
+// binary reads it: snap's /snap/bin/bw is snap itself, which runs every snap.
+func TestCatalogBitwardenCLI(t *testing.T) {
+	bw := catalogEntry(t, "Bitwarden CLI")
+	if !slices.Contains(bw.RelPaths, ".config/Bitwarden CLI") {
+		t.Errorf("Bitwarden CLI guards %v, not its data dir", bw.RelPaths)
+	}
+	for _, p := range []string{"/usr/local/bin/bw", "%HOME%/.local/bin/bw"} {
+		if _, ok := bw.Whitelist[p]; !ok {
+			t.Errorf("Bitwarden CLI does not whitelist %s", p)
+		}
+	}
+	for p := range bw.Whitelist {
+		if strings.HasPrefix(p, "/snap/") {
+			t.Errorf("Bitwarden CLI whitelists %s: snap runs every snap", p)
+		}
 	}
 }

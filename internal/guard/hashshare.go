@@ -98,7 +98,7 @@ func hashFileShared(f *os.File, path string) (entry BinaryEntry, fp ebpf.BinaryS
 		return entry, fp, err
 	}
 	hashStats.hashed.Add(1)
-	hashStats.bytes.Add(uint64(max(fp.Size, 0))) //nolint:gosec // clamped non-negative
+	hashStats.bytes.Add(uint64(max(fp.Size, 0)))
 	if !unchangedSince(f, fp) || !settled(fp) {
 		return entry, fp, nil
 	}

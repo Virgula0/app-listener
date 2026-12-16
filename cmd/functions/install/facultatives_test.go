@@ -59,6 +59,10 @@ func TestListFacultativesMarksGuardedSSH(t *testing.T) {
 }
 
 func TestInstallSSHAgentFacultative(t *testing.T) {
+	prevDirs, prevCtl := systemUserUnitDirs, userSystemctl
+	t.Cleanup(func() { systemUserUnitDirs, userSystemctl = prevDirs, prevCtl })
+	systemUserUnitDirs = nil // the host's enabled agents would prompt
+	userSystemctl = func(string, ...string) error { return nil }
 	for _, guarded := range []bool{false, true} {
 		u := facultativeUser(t)
 		if u.UID == 0 {
@@ -81,5 +85,106 @@ func TestInstallSSHAgentFacultative(t *testing.T) {
 		if guarded != os.IsNotExist(err) {
 			t.Errorf("guarded=%v: ~/.ssh/config stat err=%v, want it written only when unguarded", guarded, err)
 		}
+	}
+}
+
+// Claude Code found in a home offers the system-wide policy once, never over another managed
+// policy's pin.
+func TestListFacultativesOffersClaudePolicy(t *testing.T) {
+	u := facultativeUser(t)
+	claudeManagedDir = t.TempDir()
+	t.Cleanup(func() { claudeManagedDir = inst.ClaudeManagedDir })
+	claude := func() []facultative {
+		t.Helper()
+		items, err := listFacultatives(&daemonconfig.Config{}, []inst.User{u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []facultative
+		for _, f := range items {
+			if f.kind == facultativeClaudePolicy {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	if got := claude(); len(got) != 0 {
+		t.Fatalf("no Claude Code, no policy: %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(u.Home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := claude()
+	if len(got) != 1 || got[0].installed || !strings.Contains(got[0].label(), inst.ClaudePolicyPath(claudeManagedDir)) {
+		t.Fatalf("got %+v, want one uninstalled policy naming its drop-in", got)
+	}
+	p := inst.ClaudePolicyPath(claudeManagedDir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, inst.ClaudePolicy(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := claude(); len(got) != 1 || !got[0].installed {
+		t.Fatalf("got %+v, want it marked installed", got)
+	}
+	corp := filepath.Join(claudeManagedDir, "managed-settings.json")
+	if err := os.WriteFile(corp, []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://llm.corp"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := claude(); len(got) != 0 {
+		t.Fatalf("an organization's pin must not be overridden: %+v", got)
+	}
+}
+
+// A browser found in a home offers its file:// policy, never over an organization's policy that
+// lets file:// through.
+func TestListFacultativesOffersBrowserPolicy(t *testing.T) {
+	u := facultativeUser(t)
+	browserPolicyRoot = t.TempDir()
+	t.Cleanup(func() { browserPolicyRoot = "/" })
+	browsers := func() []facultative {
+		t.Helper()
+		items, err := listFacultatives(&daemonconfig.Config{}, []inst.User{u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []facultative
+		for _, f := range items {
+			if f.kind == facultativeBrowserPolicy {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	if got := browsers(); len(got) != 0 {
+		t.Fatalf("no browser, no policy: %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(u.Home, ".config", "chromium"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := browsers()
+	if len(got) != 1 || got[0].installed || got[0].browser.Browser != "Chromium" ||
+		!strings.Contains(got[0].label(), got[0].browser.Path(browserPolicyRoot)) {
+		t.Fatalf("got %+v, want one uninstalled Chromium policy naming its file", got)
+	}
+	if err := got[0].browser.Install(browserPolicyRoot); err != nil {
+		t.Fatal(err)
+	}
+	if got := browsers(); len(got) != 1 || !got[0].installed {
+		t.Fatalf("got %+v, want it marked installed", got)
+	}
+	if _, _, err := got[0].browser.Remove(browserPolicyRoot); err != nil {
+		t.Fatal(err)
+	}
+	corp := filepath.Join(filepath.Dir(got[0].browser.Path(browserPolicyRoot)), "corp.json")
+	if err := os.MkdirAll(filepath.Dir(corp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(corp, []byte(`{"URLAllowlist":["file:///srv"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := browsers(); len(got) != 0 {
+		t.Fatalf("an organization's file:// exception must not be overridden: %+v", got)
 	}
 }

@@ -292,7 +292,7 @@ func planTempBlock(row *tempRow, events []ebpf.EventType) (bool, error) {
 		if t < 0 || t >= 32 {
 			return false, fmt.Errorf("event type %d out of range", t)
 		}
-		deny |= 1 << uint(t) //nolint:gosec // range-checked above
+		deny |= 1 << uint(t)
 	}
 	base := allEventBits
 	if row.prior.hasMask {
@@ -389,6 +389,9 @@ func (g *Guard) writeTempRow(r *tempRow, trust *TrustGuard) error {
 	}
 	if r.newAction == GUARD_ALLOW {
 		if err := r.trustTempRuntime(trust); err != nil {
+			return err
+		}
+		if err := confineConnect(k, r.bin.Path); err != nil {
 			return err
 		}
 		return g.putExeAction(k, GUARD_ALLOW)

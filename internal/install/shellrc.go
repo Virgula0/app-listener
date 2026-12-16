@@ -21,6 +21,10 @@ const (
 	rcEnd      = "# <<< app-listener ssh-agent <<<"
 	bunRCBegin = "# >>> app-listener bun tmpdir >>>"
 	bunRCEnd   = "# <<< app-listener bun tmpdir <<<"
+
+	shellZsh  = "zsh"
+	shellBash = "bash"
+	shellFish = "fish"
 )
 
 // rcTarget is one user file that may carry our marked block. Begin/End delimit the block (a file may
@@ -28,7 +32,9 @@ const (
 // (else only existing files are touched). Dedicated: deleted when its block is removed and nothing
 // else is left. Setting: keyword whose presence in a non-comment line means the user configured it
 // themselves (case-insensitive; empty skips the check). Prepend: block goes first (ssh_config scopes
-// a trailing directive to the last Host/Match, and the first value wins).
+// a trailing directive to the last Host/Match, and the first value wins). Refresh: an existing block
+// that differs is rewritten (the ssh-agent socket path moved between releases). Last: the block is
+// kept at the end of the file, after any line of the user's setting Setting, so it wins.
 type rcTarget struct {
 	Path      string
 	Begin     string
@@ -39,27 +45,41 @@ type rcTarget struct {
 	Create    bool
 	Dedicated bool
 	Prepend   bool
+	Refresh   bool
+	Last      bool
 }
 
 func rcBlock(begin, end string, lines ...string) string {
 	return begin + "\n" + strings.Join(lines, "\n") + "\n" + end + "\n"
 }
 
-// rcTargets lists every startup file the installer may edit for u. The socket path mirrors
-// ssh-agent.service (%t/ssh-agent.socket = $XDG_RUNTIME_DIR); an already-set SSH_AUTH_SOCK
-// (e.g. a forwarded agent) is never overridden.
+// rcTargets lists every startup file the installer may edit for u: the interactive rc of each
+// shell (made for the login shell) and, when present, the login profiles a display manager or a
+// login shell reads after it. The socket path mirrors ssh-agent.service (%t = $XDG_RUNTIME_DIR). It
+// overrides an inherited or earlier SSH_AUTH_SOCK: the daemon refuses ssh every agent socket
+// outside a guarded tree (a forwarded one, the desktop's), so keeping one only hides this agent.
 func rcTargets(u User) []rcTarget {
 	posix := rcBlock(rcBegin, rcEnd, fmt.Sprintf(
-		`export SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR:-/run/user/%d}/ssh-agent.socket}"`, u.UID))
+		`export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR:-/run/user/%d}/ssh-agent/socket"`, u.UID))
 	fish := rcBlock(rcBegin, rcEnd, fmt.Sprintf(
-		`set -q SSH_AUTH_SOCK; or set -gx SSH_AUTH_SOCK (set -q XDG_RUNTIME_DIR; and echo $XDG_RUNTIME_DIR; or echo /run/user/%d)/ssh-agent.socket`,
+		`set -gx SSH_AUTH_SOCK (set -q XDG_RUNTIME_DIR; and echo $XDG_RUNTIME_DIR; or echo /run/user/%d)/ssh-agent/socket`,
 		u.UID))
 	sh := filepath.Base(u.Shell)
+	rc := func(name, block string, create bool) rcTarget {
+		return rcTarget{Path: filepath.Join(u.Home, name), Begin: rcBegin, End: rcEnd, Block: block,
+			Setting: authSock, Mode: 0o644, Create: create, Refresh: true, Last: true}
+	}
+	fishRC := rc(filepath.Join(".config", "fish", "conf.d", "app-listener-ssh-agent.fish"), fish, sh == shellFish)
+	fishRC.Dedicated = true
 	return []rcTarget{
-		{Path: filepath.Join(u.Home, ".zshrc"), Begin: rcBegin, End: rcEnd, Block: posix, Setting: authSock, Mode: 0o644, Create: sh == "zsh"},
-		{Path: filepath.Join(u.Home, ".bashrc"), Begin: rcBegin, End: rcEnd, Block: posix, Setting: authSock, Mode: 0o644, Create: sh == "bash"},
-		{Path: filepath.Join(u.Home, ".config", "fish", "conf.d", "app-listener-ssh-agent.fish"),
-			Begin: rcBegin, End: rcEnd, Block: fish, Setting: authSock, Mode: 0o644, Create: sh == "fish", Dedicated: true},
+		rc(".zshrc", posix, sh == shellZsh),
+		rc(".zprofile", posix, false),
+		rc(".zlogin", posix, false),
+		rc(".bashrc", posix, sh == shellBash),
+		rc(".bash_profile", posix, false),
+		rc(".bash_login", posix, false),
+		rc(".profile", posix, false),
+		fishRC,
 	}
 }
 
@@ -82,10 +102,10 @@ func bunTargets(u User, launchers []string) []rcTarget {
 	fish := rcBlock(bunRCBegin, bunRCEnd, fishLines...)
 	sh := filepath.Base(u.Shell)
 	return []rcTarget{
-		{Path: filepath.Join(u.Home, ".zshrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == "zsh"},
-		{Path: filepath.Join(u.Home, ".bashrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == "bash"},
+		{Path: filepath.Join(u.Home, ".zshrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == shellZsh},
+		{Path: filepath.Join(u.Home, ".bashrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == shellBash},
 		{Path: filepath.Join(u.Home, ".config", "fish", "conf.d", "app-listener-bun.fish"),
-			Begin: bunRCBegin, End: bunRCEnd, Block: fish, Mode: 0o644, Create: sh == "fish", Dedicated: true},
+			Begin: bunRCBegin, End: bunRCEnd, Block: fish, Mode: 0o644, Create: sh == shellFish, Dedicated: true},
 	}
 }
 
@@ -144,6 +164,31 @@ func RemoveSSHAgentShellEnv(u User) ([]string, error) {
 
 // HasSSHAgentEnv reports whether any of u's shell startup files carries the SSH_AUTH_SOCK block.
 func HasSSHAgentEnv(u User) bool { return hasRCBlock(rcTargets(u), u) }
+
+// SSHAgentEnvCurrent reports whether EnsureSSHAgentEnv would change none of u's startup files.
+func SSHAgentEnvCurrent(u User) bool {
+	for _, t := range rcTargets(u) {
+		f, err := openOwnedRegular(t.Path, u.UID)
+		if errors.Is(err, fs.ErrNotExist) {
+			if t.Create {
+				return false
+			}
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		data, err := io.ReadAll(f)
+		_ = f.Close()
+		if err != nil {
+			return false
+		}
+		if want, err := lastRCText(string(data), &t); err != nil || want != string(data) {
+			return false
+		}
+	}
+	return true
+}
 
 // HasBunLauncherEnv reports whether any of u's shell startup files carries the Bun launcher block.
 func HasBunLauncherEnv(u User) bool { return hasRCBlock(bunTargets(u, nil), u) }
@@ -233,8 +278,14 @@ func ensureRCBlock(t *rcTarget, u User) (bool, error) {
 		return false, err
 	}
 	text := string(data)
+	if t.Last {
+		return ensureLastRCBlock(f, text, t)
+	}
 	if strings.Contains(text, t.Begin) {
-		return false, nil
+		if !t.Refresh {
+			return false, nil
+		}
+		return replaceRCBlock(f, text, t)
 	}
 	if t.Setting != "" && setsKeyword(text, t.Setting) {
 		log.Infof("%s already sets %s: leaving it alone", t.Path, t.Setting)
@@ -249,15 +300,66 @@ func ensureRCBlock(t *rcTarget, u User) (bool, error) {
 		_, err = f.WriteAt([]byte(merged), 0)
 		return err == nil, err
 	}
-	add := t.Block
-	if len(data) > 0 {
-		add = "\n" + add
-		if !strings.HasSuffix(text, "\n") {
-			add = "\n" + add
-		}
-	}
-	_, err = f.WriteString(add)
+	_, err = f.WriteString(appendRCBlock(text, t.Block)[len(text):])
 	return err == nil, err
+}
+
+// appendRCBlock is text with block appended after a blank separator line (stripRCBlocks' inverse).
+func appendRCBlock(text, block string) string {
+	switch {
+	case text == "":
+		return block
+	case strings.HasSuffix(text, "\n"):
+		return text + "\n" + block
+	default:
+		return text + "\n\n" + block
+	}
+}
+
+// lastRCText is text with t's block, current, as its last lines: one already last stays in place.
+func lastRCText(text string, t *rcTarget) (string, error) {
+	stripped, err := stripRCBlocks(text, t.Begin, t.End, false)
+	if err != nil {
+		return "", err
+	}
+	return appendRCBlock(stripped, t.Block), nil
+}
+
+// ensureLastRCBlock rewrites f so t's block, current, ends it (see rcTarget.Last).
+func ensureLastRCBlock(f *os.File, text string, t *rcTarget) (bool, error) {
+	want, err := lastRCText(text, t)
+	if err != nil || want == text {
+		return false, err
+	}
+	if stripped, _ := stripRCBlocks(text, t.Begin, t.End, false); t.Setting != "" && setsKeyword(stripped, t.Setting) {
+		log.Infof("%s sets %s itself: the app-listener block after it takes precedence until it is removed",
+			t.Path, t.Setting)
+	}
+	if _, err := f.WriteAt([]byte(want), 0); err != nil {
+		return false, err
+	}
+	return true, f.Truncate(int64(len(want)))
+}
+
+// replaceRCBlock rewrites a block of t that differs from t.Block in place.
+func replaceRCBlock(f *os.File, text string, t *rcTarget) (bool, error) {
+	start := strings.Index(text, t.Begin)
+	n := strings.Index(text[start:], t.End)
+	if n < 0 {
+		return false, errors.New("unterminated app-listener block: remove it by hand")
+	}
+	blockEnd := start + n + len(t.End)
+	if strings.HasPrefix(text[blockEnd:], "\n") {
+		blockEnd++
+	}
+	if text[start:blockEnd] == t.Block {
+		return false, nil
+	}
+	merged := text[:start] + t.Block + text[blockEnd:]
+	if _, err := f.WriteAt([]byte(merged), 0); err != nil {
+		return false, err
+	}
+	return true, f.Truncate(int64(len(merged)))
 }
 
 func removeRCBlock(t *rcTarget, u User) (bool, error) {

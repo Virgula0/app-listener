@@ -98,7 +98,7 @@ func StatBinary(path string) (BinaryStat, error) {
 func StatBinaryFile(f *os.File) (BinaryStat, error) {
 	var s unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &s); err != nil {
-		return BinaryStat{}, &os.PathError{Op: "fstat", Path: f.Name(), Err: err}
+		return BinaryStat{}, &os.PathError{Op: opFstat, Path: f.Name(), Err: err}
 	}
 	return binaryStatOf(&s), nil
 }

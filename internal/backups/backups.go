@@ -30,10 +30,46 @@ func Find() ([]Backup, error) {
 	return find(systemd.SystemConfigPath, install.ListUsers, catalogPaths)
 }
 
+// FindLeftovers lists the ciphertext trees a permanent decryption couldn't delete
+// (path+fscrypt.CiphertextSuffix), over Find's scope. Not backups: never restorable.
+func FindLeftovers() ([]string, error) {
+	return findLeftovers(systemd.SystemConfigPath, install.ListUsers, catalogPaths)
+}
+
+func findLeftovers(systemConfigPath string, listUsers func() ([]install.User, error), catalogPathsFor func([]install.User) []string) ([]string, error) {
+	paths, err := candidates(systemConfigPath, listUsers, catalogPathsFor)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range paths {
+		if _, err := os.Lstat(p + fscrypt.CiphertextSuffix); err == nil {
+			out = append(out, p+fscrypt.CiphertextSuffix)
+		}
+	}
+	return out, nil
+}
+
 // find only ever stats path+BackupSuffix, never a candidate path itself: with the daemon running,
 // single-file resources (e.g. Steam's registry.vdf) deny STAT to this binary, and a candidate
 // dropped on that EPERM hid its backup.
 func find(systemConfigPath string, listUsers func() ([]install.User, error), catalogPathsFor func([]install.User) []string) ([]Backup, error) {
+	paths, err := candidates(systemConfigPath, listUsers, catalogPathsFor)
+	if err != nil {
+		return nil, err
+	}
+	var out []Backup
+	for _, p := range paths {
+		bp := p + fscrypt.BackupSuffix
+		if _, err := os.Lstat(bp); err == nil {
+			out = append(out, Backup{Path: p, BackupPath: bp})
+		}
+	}
+	return out, nil
+}
+
+// candidates is every daemon.conf resource plus every catalog path, deduplicated.
+func candidates(systemConfigPath string, listUsers func() ([]install.User, error), catalogPathsFor func([]install.User) []string) ([]string, error) {
 	seen := make(map[string]bool)
 	var paths []string
 	add := func(p string) {
@@ -62,15 +98,7 @@ func find(systemConfigPath string, listUsers func() ([]install.User, error), cat
 	for _, p := range catalogPathsFor(users) {
 		add(p)
 	}
-
-	var out []Backup
-	for _, p := range paths {
-		bp := p + fscrypt.BackupSuffix
-		if _, err := os.Lstat(bp); err == nil {
-			out = append(out, Backup{Path: p, BackupPath: bp})
-		}
-	}
-	return out, nil
+	return paths, nil
 }
 
 // catalogPaths expands every catalog path for users plus the system entries, unprobed.

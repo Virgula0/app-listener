@@ -21,7 +21,7 @@ func (p *filesPage) addTarget() {
 	win := p.shell.win
 	path := widget.NewEntry()
 	path.SetPlaceHolder("/home/user/.ssh")
-	browseDir := newButton("Folder…", icon("folder"), func() {
+	browseDir := newButton("Folder…", icon(kindFolder), func() {
 		p.shell.pickPath(pickFolder, "Folder to monitor", "", path.SetText)
 	})
 	browseFile := newButton("File…", icon("file"), func() {

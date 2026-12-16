@@ -91,7 +91,7 @@ type clickPanel struct {
 }
 
 func newClickPanel(content fyne.CanvasObject, onTap func()) *clickPanel {
-	c := &clickPanel{panel: panel{content: content, inset: theme.Padding() * 3}, onTap: onTap}
+	c := &clickPanel{content: content, inset: theme.Padding() * 3, onTap: onTap}
 	c.ExtendBaseWidget(c)
 	return c
 }

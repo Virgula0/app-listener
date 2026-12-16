@@ -34,7 +34,8 @@ running (up to 5 minutes), so an app that deletes its old version right after wr
 
 ## Binary ledger
 
-Nothing guards a whitelisted path while the daemon is stopped, booting or being reinstalled. So
+Nothing guards a whitelisted path while the daemon is stopped (apart from the runtime sections a
+clean stop leaves guarded), booting or being reinstalled. So
 every start and reload checks each whitelisted binary against the content hash recorded for its
 line in `/etc/app-listener/binaries.db` (for a symlink line, the link path).
 
@@ -106,7 +107,8 @@ The desktop window's Trust page does the same (see [gui.md](gui.md#trust)).
 Identity is the executable, so `ELECTRON_RUN_AS_NODE=1 code -e ...` or
 `NODE_OPTIONS=--require=/tmp/x.js discord` is the whitelisted binary running **its caller's** code.
 For whitelisted Node/Electron, Chromium, JVM and Bun runtimes (detected from the binary's own
-strings, or the name `java`), the daemon judges the new process's environment and arguments at
+strings, the name `java`, or `JNI_CreateJavaVM` for a launcher that loads the JVM into its own
+process, such as JetBrains' `bin/idea`), the daemon judges the new process's environment and arguments at
 exec, before any of its code runs. Bun covers `bun build --compile` apps such as opencode and the
 native `claude`.
 
@@ -118,8 +120,24 @@ A launch is **risky** when it has any of:
   scaling);
 - Bun environment: `BUN_BE_BUN` (a compiled app becomes the `bun` CLI), `BUN_OPTIONS`
   (`--preload`), `BUN_INSPECT*`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`;
+- JetBrains launcher environment: `<PRODUCT>_VM_OPTIONS`, `<PRODUCT>_JDK`, `<PRODUCT>_PROPERTIES`
+  (`IDEA`, `PYCHARM`, `WEBSTORM`, `CLION`, `GOLAND`, `WEBIDE`, `PHPSTORM`, `RIDER`, `DATAGRIP`,
+  `RUSTROVER`, `RUBYMINE`, `DATASPELL`, `STUDIO`);
 - code-loading flags: `--inspect*`, `--eval`, `--print`, `--require`, `--import`, `--loader`,
-  `--env-file*`, `--remote-debugging-*`, `--load-extension`;
+  `--env-file*`, `--remote-debugging-*`, `--load-extension`, `--disable-extensions-except`,
+  `--load-apps` (whatever `--disable-features` re-enables in branded Chrome);
+- TLS and proxy flags: `--ignore-certificate-errors*`, `--proxy-server`, `--proxy-pac-url` (the
+  app would send its cookies and tokens to a server its caller chose);
+- output and log flags: `--headless`, `--dump-dom`, `--screenshot`, `--print-to-pdf` (a headless
+  browser prints or renders any `file://` it can read, its own profile included), `--log-net-log`,
+  `--net-log-capture-mode`, `--ssl-key-log-file` and the `SSLKEYLOGFILE` environment variable
+  (cookies and TLS keys written to a file of the caller's choosing), `--pack-extension` (a `.crx` of
+  the directory it names, written beside it);
+- file access flags: `--allow-file-access-from-files`, `--disable-web-security` (a `file://` page
+  reads any other file the browser can read and sends it out, with or without a window);
+- for Node/Electron and Chromium, an argument starting with whitespace: Chromium trims it off and
+  reads what follows as a switch. Whitespace after a switch name ends it, as Chromium trims that
+  too: `'--headless '` matches `--headless`;
 - child-process launchers: `--renderer-cmd-prefix`, `--utility-cmd-prefix`,
   `--zygote-cmd-prefix`, `--gpu-launcher`, `--browser-subprocess-path`;
 - VS Code extension flags: `--extensions-dir`, `--extensionDevelopmentPath`,
@@ -138,7 +156,15 @@ A risky launch still runs, but the process (and its forks; an exec is judged afr
 - gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr.
 
 Fix: start the app without that variable or flag. A process that mapped untrusted code before its
-binary was whitelisted is refused the same way (`op=PRELOADED`). Libraries from a `lib_dir` of the
+binary was whitelisted is refused the same way (`op=PRELOADED`).
+
+A Bun app compiled with the default `bun build --compile` (and the `bun` CLI itself) also runs the
+`preload` of a `bunfig.toml` in the directory it starts in. The daemon reads each Bun binary's
+embedded flags; one that loads `bunfig.toml` never reads a secret (`TRUST DENIED  op=BUNFIG`),
+wherever it starts: the file it loads may be a symlink or a bind mount under that name, which no
+name check can tell. The daemon names such a binary when it loads the configuration. Build it with
+`--no-compile-autoload-bunfig`. `opencode` and the native `claude` don't load it. A binary whose
+flags can't be read counts as loading it. Libraries from a `lib_dir` of the
 updater that created the binary don't count: a self-updating app such as Steam starts its new binary
 before the daemon admits it, and everything that process runs is code its updater chose. That new
 binary's launch is judged at exec too, before the daemon knows what runtime it is: by every
@@ -146,7 +172,170 @@ runtime's rules above (so a flag only another runtime treats as risky marks it t
 generic Electron app rule below.
 
 Generic Electron binaries that run an app named on the command line are covered by
-[`[electron_apps]`](daemon-config.md#generic-electron-apps-electron_apps).
+[`[electron_apps]`](config-reference.md#electron_apps).
+
+### Browser profiles
+
+A browser runs whatever its profile tells it to: a `user.js` can turn off Firefox's `file://`
+isolation, and a Chromium profile can carry an extension. A page on a profile its caller made then
+reads any file the whitelisted browser may, its real profile included. No flag is needed:
+`HOME=/tmp/x firefox` finds a planted `.mozilla/firefox` by itself.
+
+So the catalog gives each browser its **profile anchors**, the files it locks or reads first in the
+profile it runs on:
+
+| Browser | Anchors |
+|---|---|
+| Firefox | `prefs.js`, `user.js`, `extensions.json` |
+| Chrome, Chromium, Brave | `SingletonLock`, `Local State`, `Preferences`, `Secure Preferences` |
+
+A whitelisted browser that creates or opens one outside every guarded tree (`--profile`,
+`--user-data-dir`, `-P` with a profile elsewhere, another `HOME` or `XDG_CONFIG_HOME`) is marked
+for life, its forks and the programs it execs included (Firefox execs the fork server that starts
+its content processes): `trust guard: PROFILE comm=... anchor=<path>` in the log, then
+`op=PROFILE` for every guarded file it asks for. A profile planted in another guarded tree is
+refused to the browser by that tree's guard. The anchors are applied by basename (`firefox`,
+`firefox-bin`, `chrome`, `chromium`, `brave`) to every whitelisted binary of that name, also in
+hand-written sections. They need the whole profile guarded: a section that watches only some of a
+profile's subdirectories leaves `Local State` outside, and the browser is marked on its own
+profile. Firefox's lock files are no anchors: it locks `$TMPDIR/firefox` the same way at every start.
+
+Fix: run test and automation profiles without the real profile's secrets, which is what the mark
+does. A browser that started before the daemon is not marked.
+
+## Launch rules
+
+Some whitelisted CLIs print or spend their secret when asked. The launch scan also judges any
+whitelisted binary with launch rules, and a match marks the process the same way. Its denials
+name the binary, who ran it and the word that matched:
+`TRUST DENIED  op=ARGV  comm=... commFullPath=<its exe>  parentFullPath=<who ran it> ... path=<the secret>  word=<the word>`.
+From the catalog (each entry's `LaunchRules` in `internal/install/catalog.go`), by the whitelisted
+file's name, in every section that whitelists a file of that name, and on a new install the daemon
+admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
+
+- `gh`: `auth token`, `auth status` (its `-t` hides in any flag cluster), `auth git-credential`,
+  `alias set`, `alias import`, `config get ... oauth_token` (prints a file-stored token) and
+  `config set`, and `GH_CONFIG_DIR`, or `HOME` or `XDG_CONFIG_HOME` at anything but a login user's
+  own, set: `http_unix_socket` in a config of the caller's makes `gh` send every request, its
+  token included, in plain HTTP to the socket it names, whichever storage holds the token.
+- `aws`: `configure export-credentials`, `configure get`.
+- `pi`: `-e` and `--extension` (it runs the extension in its own process), and
+  `PI_CODING_AGENT_DIR` set (an agent directory whose `extensions/` its caller wrote).
+- `opencode`: `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` or `OPENCODE_CONFIG_CONTENT` set (a config,
+  plugins and provider URLs of its caller's choosing); the commands `debug` (`debug file read` and
+  `debug rg search` print files, `debug config` the config), `db` (runs SQL: `VACUUM INTO` copies the
+  database), `export` (prints sessions), `serve`, `web` and `acp`, and the flags `--port`,
+  `--hostname`, `--mdns` and `--cors`: each server serves any file at `/file/content`, without
+  authentication, on port 4096 or, when another instance holds it, on a random port no section can
+  guard. opencode matches commands and flags exactly, so each word is refused as written.
+- `codex`: run under the name `apply_patch` or `applypatch` (the basename of `argv[0]`), or with
+  `--codex-run-as-apply-patch` or `--codex-run-as-fs-helper`: `codex` is also its own patch tool,
+  whose `*** Move to:` hunk copies any file it reads, and a file helper that reads on request, both
+  under its own inode. The commands `app-server`, `exec-server` and `remote-control` start a server
+  whose `fs/readFile` and `fs/copy` serve any file to its client. The TUI and `codex exec` run the app
+  server inside their own process, so they keep working; the patch tool Codex starts for its agent
+  still edits your files, but not a guarded one. Also `OPENAI_BASE_URL` set (the server it sends its
+  key to); `-c` and `--config` are only logged: they override any config key, base URLs included,
+  and are too common to refuse.
+- `claude`: run under the name `rg`, `ugrep`, `ug` or `bfs` (the basename of `argv[0]`, through
+  `exec -a`, a link of that name or `/tmp/rg`, or the `ARGV0` variable). `claude` is also ripgrep,
+  ugrep and bfs and runs them under its own inode, so `ARGV0=rg claude -uu . ~/.claude` would print
+  the token. Logged as `word=rg`; an `argv[0]` of 255 bytes or more matches too (`word=argv0`), as
+  its name lies past what the scan reads. Also `ANTHROPIC_BASE_URL` or `CLAUDE_CODE_ARGS_FROM_ENV`
+  set, `--settings` and `--args-from-env`: the server it sends its token to, or settings of the
+  caller's choosing.
+- `ssh`: `-F`, in any cluster of short options (`-4F/tmp/c`): `ssh` prints every line of a
+  config file it can't parse, so `ssh -F ~/.ssh/id_ed25519 -G x` would print the key. Also matched
+  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself. Also
+  `-o UserKnownHostsFile`, in any spelling `ssh` reads (`-4oUserKnownHostsFile=x`, any case, a space
+  or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
+  `ssh` copies every line of that file, a key included when it is a link to one, to a temp file
+  beside the name, then renames the copy over the link. Logged as `word=userknownhostsfile`. And
+  `-o IdentityAgent`: with `AddKeysToAgent`, `ssh` hands each key it loads to that agent.
+  `SSH_AUTH_SOCK` names that agent too, but it is no tripwire: set to empty or an agent socket in a
+  guarded section (the catalog's "SSH agent socket", "GCR SSH agent socket", GnuPG and 1Password
+  entries; the daemon allows each one's exact path, up to 63 bytes with the name) `ssh` runs as
+  usual, and set to any other path of up to 63 bytes `ssh` still reads its keys, but its dial to
+  that path must reach a socket inside a guarded tree, so an agent in `/tmp` or at the top of
+  `/run/user/<uid>` gets nothing (`DAEMON DENIED op=CONNECT comm=ssh resource=unguarded-socket`).
+  A longer value, or the variable set twice, marks the launch (`word=SSH_AUTH_SOCK`). In those
+  sections only an agent program (`ssh-agent`, `gpg-agent`, `gcr-ssh-agent`, `1password`) may read
+  what `ssh` sends: a socket unit binding the agent's path for another program gets nothing. `ssh`
+  dialing one of those paths must reach a socket inside a guarded tree, so a mount over the runtime
+  dir can't put a listener there.
+- `ssh-keygen`: `-R` or `-H` together with `-f`, in any cluster and either order (`-Hf /tmp/k`).
+  Both rewrite the known_hosts file `-f` names and copy every line of it, a key included, to a temp
+  file beside that name: a link outside the tree to a key lands the copy there. `ssh-keygen -R host`
+  without `-f` rewrites `~/.ssh/known_hosts` in place and still works. Also `-c` and `-p` on their
+  own: they load the key, wait on a prompt, then save it to the name they were given (read from
+  stdin without `-f`), so a link swapped in the meantime receives the plaintext key.
+- `sshd`, `sshd-session`, `sshd-auth`: run by any uid but 0 (logged as `word=uid`): `sshd -t -f`
+  prints the config it names line by line, and only root runs the server.
+- `gpg`: `--export-secret-keys`, `--export-secret-subkeys`, `--export-secret-ssh-key`, `--enarmor`
+  (`--enarmour`) and `--store`, each in every abbreviation gpg accepts (`--export-se` up to the full
+  name: gpg runs any unambiguous prefix of a long option). The first three print secret keys,
+  the last two wrap any file gpg reads; the secret keys themselves are out of gpg's reach
+  ([what they miss](limitations.md#whitelisted-programs-that-disclose-on-request)).
+- `firefox` (not a Chromium runtime, so the launch scan doesn't judge it): `--headless`,
+  `--screenshot`, `--remote-debugging-port`, `--marionette`, `--start-debugger-server`,
+  `--jsdebugger` and `--MOZ_LOG`, each with one or two dashes and, but for `--MOZ_LOG`, in any
+  case (Firefox ignores a flag's case: `-HEADLESS` runs headless), and the variables `MOZ_HEADLESS`,
+  `MOZ_MARIONETTE`, `MOZ_LOG`, `MOZ_LOG_MODULES`, `NSPR_LOG_MODULES` and `SSLKEYLOGFILE`: the same
+  output, remote-control and log routes as Chromium's. Also `--xpcshell` (`firefox -xpcshell -e
+  '<js>'` runs a script with chrome privileges, which reads any file Firefox can), `--app` and
+  `XUL_APP_FILE` (start an application of the caller's in Firefox); `XUL_APP_FILE` set empty, as
+  Firefox sets it for its own child processes, passes.
+- No crash reporter is whitelisted, in any entry: Chromium's `chrome_crashpad_handler` (Chrome,
+  Chromium, Brave and every Electron app) copies the file `--attachment` names into its
+  `--database` when it dumps a process that lets it, and Firefox's `crashreporter` uploads whatever
+  it is given as a dump. A refresh drops the `chrome_crashpad_handler`, `crashhelper` and
+  `crashreporter` lines an older catalog added, or that you wrote, in any directory.
+- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` (a
+  plugin from any repository, which then runs in the IDE), `ideScript` (runs script files in the
+  IDE), `mcpServer` (serves a project's files to MCP clients, headless) and `inspect` (analyzes a
+  project of the caller's choosing into reports that quote what they flag). A running IDE takes
+  these from any program over its own socket, which no launch rule sees
+  ([Limitations](limitations.md#secrets-served-over-ipc)).
+- Apps that load code from a home-relative directory, refused `HOME`, `XDG_CONFIG_HOME` or
+  `XDG_DATA_HOME` set to anything but a login user's own (`/home/u`, `/home/u/.config`,
+  `/home/u/.local/share`, from `/etc/passwd` when the daemon loads): VS Code, Insiders, VSCodium,
+  Cursor and the Antigravity apps (extensions in `~/.vscode`, user data in `~/.config/Code`), also
+  refused `VSCODE_EXTENSIONS`, `VSCODE_PORTABLE` and `VSCODE_APPDATA`; the JetBrains launchers (the
+  user's vmoptions, which can add a `-javaagent`, and the plugins), also refused `XDG_CACHE_HOME`
+  but the user's `~/.cache` (the IDE runs the `plugins/action.script` it finds there at startup); Discord (its modules),
+  Insomnia (its plugins) and `gnome-keyring-daemon` (its keyrings: as the
+  [Secret Service](config-reference.md#secret_service) provider on a caller's dir, it would keep
+  what apps store from then on where the caller reads it; marked, it can't reach the relay). An unset variable passes; a value longer than a launch rule key (63
+  bytes with the name) is refused, and the daemon logs it at start.
+- `sublime_text` (Sublime Text, also run as `subl`): `--command`, which runs any editor command;
+  `open_file`, `select_all` and `copy` leave a file on the clipboard.
+- `steam`: `-cef-enable-debugging`, `-devtools-port` and `-opendevtools` (a DevTools port whose
+  pages reach the client's APIs) and `-dev` (the UI's JavaScript served from local files). The
+  catalog also reserves the marker `.cef-enable-remote-debugging` and `steam_dev.cfg` below
+  `~/.local/share/Steam`: only Steam's binaries may create either.
+- `wassabee` (Wasabi Wallet, a .NET app): the variables `DOTNET_STARTUP_HOOKS` (an assembly run
+  before the app), `DOTNET_ADDITIONAL_DEPS`, `DOTNET_DiagnosticPorts` and `COMPlus_DiagnosticPorts`
+  (the runtime connects to a diagnostics socket its caller listens on, which can apply a startup
+  hook) and `DOTNET_BUNDLE_EXTRACT_BASE_DIR` (a single-file bundle's assemblies from its caller's
+  folder). The code they load runs JIT-compiled, out of the trust guard's sight.
+- Every whitelisted binary (built into the daemon, not the catalog): `SSL_CERT_FILE` or `SSL_CERT_DIR` (Go, OpenSSL, GnuTLS) or
+  `NODE_EXTRA_CA_CERTS` (Node, Bun) set, which would make its TLS stack trust a certificate its
+  caller chose and send its token to that server, and `NODE_TLS_REJECT_UNAUTHORIZED`, which can turn
+  verification off. A value that is exactly a distribution's system bundle passes (`/etc/ssl/certs/ca-certificates.crt`,
+  `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem`,
+  `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`,
+  `/etc/ca-certificates/extracted/tls-ca-bundle.pem`; directories `/etc/ssl/certs`,
+  `/etc/pki/tls/certs`), as does one you add with [`allow_env`](config-reference.md#allow_env), when only root decides what the path
+  holds. For `NODE_EXTRA_CA_CERTS` only the first four bundles fit the rule's 63-byte key.
+  A match logs the variable's name only, never its value.
+
+A rule's words match in order anywhere in the arguments, with anything between them, so a flag's
+value can't split them (`gh auth --hostname x token`). Add your own with
+[`[launch_rules]`](config-reference.md#launch_rules).
+
+The rules are a tripwire. Except for `ssh`'s and `ssh-keygen`'s, they don't see combined short flags (`-th`), aliases, a script that
+feeds the CLI its arguments another way, or a token the CLI reads from the keyring rather than a
+guarded file: with keyring storage, `gh auth token` still prints it.
 
 ## The dynamic loader
 

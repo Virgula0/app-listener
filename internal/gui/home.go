@@ -50,9 +50,9 @@ func newHomePage(s *shell) *homePage {
 	return &homePage{
 		shell:  s,
 		privs:  newStatusTile("fingerprint", "Privileges"),
-		ebpfT:  newStatusTile("cpu", "eBPF"),
-		lsm:    newStatusTile("shield-check", "BPF LSM"),
-		daemon: newStatusTile("pulse", "Daemon"),
+		ebpfT:  newStatusTile(iconCPU, "eBPF"),
+		lsm:    newStatusTile(iconShieldCheck, "BPF LSM"),
+		daemon: newStatusTile(iconPulse, "Daemon"),
 	}
 }
 
@@ -75,7 +75,7 @@ func (h *homePage) view() fyne.CanvasObject {
 		h.workspaceCard("lock-simple", theme.ColorNameWarning, "Protected",
 			"Edit the daemon's protected directories, grant a binary temporary access, or edit its configuration.",
 			pageProtected),
-		h.workspaceCard("shield-check", theme.ColorNamePrimary, "Trust",
+		h.workspaceCard(iconShieldCheck, theme.ColorNamePrimary, "Trust",
 			"Confirm whitelisted binaries the daemon refused because their content changed or is new.",
 			pageTrust),
 		h.workspaceCard("arrow-clockwise", colorInfo, "Update",

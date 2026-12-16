@@ -638,3 +638,86 @@ func TestDecryptFileSwappedAfterClassification(t *testing.T) {
 		}
 	}
 }
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A ciphertext entry root can't unlink (a live agent socket) must not cost the plaintext: the swap
+// runs before any delete, and a partial delete only leaves ciphertext behind.
+func TestSwapInPlaintextSurvivesPartialCiphertextDelete(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, ".ssh")
+	tmp := path + DecryptSuffix
+	writeTree(t, path, map[string]string{"id_test": "CIPHERTEXT", "agent/s.sock": "CIPHERTEXT"})
+	plain := map[string]string{"id_test": "PLAINTEXT-KEY", "config": "Host *"}
+	writeTree(t, tmp, plain)
+
+	defer func(prev func(string) error) { removeTree = prev }(removeTree)
+	var removed []string
+	removeTree = func(root string) error {
+		removed = append(removed, root)
+		_ = os.Remove(filepath.Join(root, "id_test"))
+		return &os.PathError{Op: "unlinkat", Path: filepath.Join(root, "agent/s.sock"), Err: syscall.EPERM}
+	}
+
+	if err := swapInPlaintext(tmp, path); err != nil {
+		t.Fatalf("swapInPlaintext: %v", err)
+	}
+	for name, want := range plain {
+		if got, err := os.ReadFile(filepath.Join(path, name)); err != nil || string(got) != want {
+			t.Errorf("%s = %q (err %v), want the plaintext %q", name, got, err, want)
+		}
+	}
+	old := path + CiphertextSuffix
+	if len(removed) != 1 || removed[0] != old {
+		t.Fatalf("deleted %v, want only the swapped-out ciphertext %s", removed, old)
+	}
+	if _, err := os.Lstat(filepath.Join(old, "agent/s.sock")); err != nil {
+		t.Errorf("the undeletable ciphertext entry should be left at %s: %v", old, err)
+	}
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Errorf("%s must be gone after the swap: %v", tmp, err)
+	}
+}
+
+func TestSwapInPlaintextFailedExchangeLeavesTarget(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, ".ssh")
+	writeTree(t, path, map[string]string{"id_test": "CIPHERTEXT"})
+
+	if err := swapInPlaintext(path+DecryptSuffix, path); err == nil {
+		t.Fatal("expected an error swapping in a missing copy")
+	}
+	if got, err := os.ReadFile(filepath.Join(path, "id_test")); err != nil || string(got) != "CIPHERTEXT" {
+		t.Errorf("target modified: %q (err %v)", got, err)
+	}
+}
+
+func TestSwapInPlaintextDeletesCiphertext(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "vault")
+	writeTree(t, path, map[string]string{"a": "CIPHERTEXT"})
+	writeTree(t, path+DecryptSuffix, map[string]string{"a": "PLAINTEXT"})
+
+	if err := swapInPlaintext(path+DecryptSuffix, path); err != nil {
+		t.Fatalf("swapInPlaintext: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(path, "a")); string(got) != "PLAINTEXT" {
+		t.Errorf("a = %q, want PLAINTEXT", got)
+	}
+	for _, p := range []string{path + DecryptSuffix, path + CiphertextSuffix} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s left behind: %v", p, err)
+		}
+	}
+}

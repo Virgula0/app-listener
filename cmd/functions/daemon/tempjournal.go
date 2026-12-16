@@ -1,13 +1,14 @@
 package daemon
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 
 	log "github.com/sirupsen/logrus"
 
 	"github.com/Virgula0/app-listener/internal/guard"
+	"github.com/Virgula0/app-listener/internal/systemd"
 )
 
 // tempJournalFileProd records the allow rows of the live `edit-protected forward` grant BEFORE
@@ -15,7 +16,7 @@ import (
 // pinned whitelist, so `daemon lockdown` and the next start strip them (stripTempJournal). In the
 // self-guarded /etc/app-listener for the same integrity reason as pin-state.json; a forged journal
 // can only cause denials (StripPinnedTempAllows deletes, never adds).
-const tempJournalFileProd = "/etc/app-listener/temp-grants.json"
+const tempJournalFileProd = systemd.TempGrantJournalPath
 
 var tempJournalFile = tempJournalFileProd
 

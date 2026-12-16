@@ -405,7 +405,7 @@ func eventTypeKey(et ebpf.NetEventType) (uint32, error) {
 	if et < 0 || et >= 0x100 {
 		return 0, fmt.Errorf("event type %d out of range", et)
 	}
-	return uint32(et), nil //nolint:gosec // et is range-checked to [0, 256) above
+	return uint32(et), nil
 }
 
 func statInodeKey(path string) (*GuardNetInodeKey, error) {

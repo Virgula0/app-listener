@@ -33,7 +33,7 @@ func TestBuildGlobReservations_Steam(t *testing.T) {
 	home := t.TempDir()
 	steam := filepath.Join(home, ".local/share/Steam")
 	common := filepath.Join(steam, "steamapps/common")
-	// compatibilitytools.d is missing: its globs must fall back to the deepest existing dir.
+	// steamrt64 is missing: its globs must fall back to the deepest existing dir.
 	mkdirs(t, filepath.Join(steam, "config"), common)
 	client := filepath.Join(steam, "ubuntu12_32/steam")
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
@@ -42,18 +42,18 @@ func TestBuildGlobReservations_Steam(t *testing.T) {
 	}}
 	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
 
-	ws := bitOf(t, r, "wineserver")
-	if r.Roots[common]&ws == 0 {
-		t.Errorf("wineserver not reserved below %s: %v", common, r.Roots)
+	pv := bitOf(t, r, "pressure-vessel-*")
+	if r.Roots[common]&pv == 0 {
+		t.Errorf("pressure-vessel-* not reserved below %s: %v", common, r.Roots)
 	}
-	if r.Roots[steam]&ws == 0 {
-		t.Errorf("compatibilitytools.d/*/files/bin/wineserver must fall back to %s: %v", steam, r.Roots)
+	if r.Roots[steam]&pv == 0 {
+		t.Errorf("steamrt64/pv-runtime/*/pressure-vessel/bin/pressure-vessel-* must fall back to %s: %v", steam, r.Roots)
 	}
 	if r.Roots[steam]&bitOf(t, r, "steam") == 0 {
 		t.Errorf("*/steam not reserved below %s", steam)
 	}
-	if r.Writers[client]&ws == 0 {
-		t.Errorf("the Steam client must be a writer of wineserver: %v", r.Writers)
+	if r.Writers[client]&pv == 0 {
+		t.Errorf("the Steam client must be a writer of pressure-vessel-*: %v", r.Writers)
 	}
 	if _, ok := r.Writers["/usr/bin/ssh"]; ok {
 		t.Errorf("another entry's binary must not write Steam's reserved names")
@@ -61,7 +61,7 @@ func TestBuildGlobReservations_Steam(t *testing.T) {
 	wantChild := guard.GlobChild{Parent: filepath.Join(steam, "steamapps"), Name: "common"}
 	found := false
 	for _, c := range r.Children {
-		if c.Parent == wantChild.Parent && c.Name == wantChild.Name && c.Bits&ws != 0 {
+		if c.Parent == wantChild.Parent && c.Name == wantChild.Name && c.Bits&pv != 0 {
 			found = true
 		}
 	}
@@ -187,7 +187,7 @@ func TestBuildGlobReservations_SteamLibDirGlobs(t *testing.T) {
 	}}
 	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
 
-	for _, name := range []string{"Proton*", "SteamLinuxRuntime_*"} {
+	for _, name := range []string{"SteamLinuxRuntime_*"} {
 		bit := bitOf(t, r, name)
 		if r.Roots[common]&bit == 0 {
 			t.Errorf("%s not reserved below %s: %v", name, common, r.Roots)
@@ -299,7 +299,7 @@ func steamLibDirConfig(home string) (*daemonconfig.Config, string) {
 }
 
 // The catalog refresh adopts a wildcard-free lib dir once it exists, so a missing one must be
-// reserved as well as a present one (a non-writer creating compatibilitytools.d with a library).
+// reserved as well as a present one (a non-writer creating steamui with a script in it).
 func TestBuildGlobReservations_SteamFixedLibDirs(t *testing.T) {
 	home := t.TempDir()
 	steam := filepath.Join(home, ".local/share/Steam")
@@ -310,7 +310,7 @@ func TestBuildGlobReservations_SteamFixedLibDirs(t *testing.T) {
 	bit := bitOf(t, r, "ubuntu12_32")
 	for _, c := range [][2]string{
 		{home, ".local"}, {filepath.Join(home, ".local"), "share"}, {filepath.Join(home, ".local/share"), "Steam"},
-		{steam, "ubuntu12_64"}, {steam, "compatibilitytools.d"}, {steam, "linux64"},
+		{steam, "ubuntu12_64"}, {steam, "steamui"}, {steam, "linux64"},
 	} {
 		if !hasChild(r, c[0], c[1], bit) {
 			t.Errorf("%s/%s must be reserved for Steam's writers: %+v", c[0], c[1], r.Children)
@@ -383,34 +383,46 @@ func TestBuildGlobReservations_BunRootsListed(t *testing.T) {
 	}
 }
 
-// Only Proton* is reserved at the root: inside a match lacking files/lib (the EasyAntiCheat
-// runtime) the tail must be reserved too, or a non-writer creates it and the refresh adopts it.
+// Only the wildcard is reserved at the root: inside a match lacking the tail (files/lib) the tail
+// must be reserved too, or a non-writer creates it and the refresh adopts it.
 func TestBuildGlobReservations_WildcardLibDirTail(t *testing.T) {
 	home := t.TempDir()
-	steam := filepath.Join(home, ".local/share/Steam")
-	common := filepath.Join(steam, "steamapps/common")
-	eac := filepath.Join(common, "Proton EasyAntiCheat Runtime")
-	proton := filepath.Join(common, "Proton 9.0")
-	game := filepath.Join(common, "SomeGame")
-	mkdirs(t, filepath.Join(steam, "config"), eac, filepath.Join(proton, "files/lib"), game)
-	cfg, client := steamLibDirConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	rts := filepath.Join(home, ".tool/runtimes")
+	bare := filepath.Join(rts, "rt-bare")
+	full := filepath.Join(rts, "rt-1")
+	other := filepath.Join(rts, "notes")
+	mkdirs(t, filepath.Join(home, ".tool/config"), bare, filepath.Join(full, "files/lib"))
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := filepath.Join(home, ".tool/bin/tool")
+	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
+		{Path: filepath.Join(home, ".tool/config"), Binaries: []daemonconfig.BinaryRule{{Path: client}}},
+	}}
+	e := &install.CandidateDir{Name: "Tool", RelPaths: []string{".tool/config"},
+		Whitelist:      map[string][]string{"%HOME%/.tool/bin/tool": nil},
+		LibDirRelPaths: []string{".tool/runtimes/rt-*/files/lib"}}
+	b := globBuilder{cfg: cfg, r: guard.GlobReservations{Roots: map[string]uint64{}, Writers: map[string]uint64{}},
+		bitOf: map[string]int{}, children: map[[2]string]uint64{}}
+	b.addEntry(e, install.User{Name: "u", Home: home})
+	for k, bits := range b.children {
+		b.r.Children = append(b.r.Children, guard.GlobChild{Parent: k[0], Name: k[1], Bits: bits})
+	}
+	r := b.r
 
-	bit := bitOf(t, r, "ubuntu12_32")
-	for _, c := range [][2]string{
-		{eac, "files"}, {proton, "files"}, {filepath.Join(proton, "files"), "lib"},
-	} {
+	bit := bitOf(t, r, "lib")
+	for _, c := range [][2]string{{bare, "files"}, {full, "files"}, {filepath.Join(full, "files"), "lib"}} {
 		if !hasChild(r, c[0], c[1], bit) {
-			t.Errorf("%s/%s must be reserved for Steam's writers: %+v", c[0], c[1], r.Children)
+			t.Errorf("%s/%s must be reserved for the entry's writers: %+v", c[0], c[1], r.Children)
 		}
 	}
 	for _, c := range r.Children {
-		if c.Parent == filepath.Join(eac, "files") || c.Parent == game {
-			t.Errorf("reserved %s/%s: below a missing dir or outside every Proton* match", c.Parent, c.Name)
+		if c.Parent == filepath.Join(bare, "files") || c.Parent == other {
+			t.Errorf("reserved %s/%s: below a missing dir or outside every rt-* match", c.Parent, c.Name)
 		}
 	}
 	if r.Writers[client]&bit == 0 {
-		t.Errorf("the Steam client must be a writer of the Proton tails: %v", r.Writers)
+		t.Errorf("the entry's binary must be a writer of the tails: %v", r.Writers)
 	}
 }
 
@@ -447,6 +459,39 @@ func TestBuildGlobReservations_MissingInputRootNotWidened(t *testing.T) {
 	for root, bits := range r.Roots {
 		if bits&bit != 0 {
 			t.Errorf("settings.json reserved below %s although %s/.config/discord is missing", root, home)
+		}
+	}
+}
+
+// The IDE reaches action.script through directories the user may symlink: only the anchored bit
+// makes its launchers refuse one found outside ~/.cache/JetBrains, and a missing root keeps it.
+func TestBuildGlobReservations_JetBrainsActionScriptAnchored(t *testing.T) {
+	for _, present := range []bool{true, false} {
+		home := t.TempDir()
+		cache := filepath.Join(home, ".cache/JetBrains")
+		mkdirs(t, filepath.Join(home, ".cache"))
+		if present {
+			mkdirs(t, cache)
+		}
+		cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
+			{Path: filepath.Join(home, ".config/JetBrains"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/idea"}}},
+			{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
+		}}
+		r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+		bit := bitOf(t, r, "action.script")
+		if r.Anchored&bit == 0 {
+			t.Errorf("present=%v: action.script is not anchored: %b", present, r.Anchored)
+		}
+		if r.Writers["/usr/bin/idea"]&bit == 0 || r.Writers["/usr/bin/ssh"]&bit != 0 {
+			t.Errorf("present=%v: only the launcher writes action.script: %v", present, r.Writers)
+		}
+		if present && r.Roots[cache]&bit == 0 {
+			t.Errorf("action.script not reserved below %s: %v", cache, r.Roots)
+		}
+		for i, p := range r.Patterns {
+			if r.Anchored&(1<<uint(i)) != 0 && p != "action.script" {
+				t.Errorf("present=%v: %s is anchored", present, p)
+			}
 		}
 	}
 }

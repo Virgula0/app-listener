@@ -43,7 +43,7 @@ func (s *shell) setFloating(on bool) {
 	if nw, ok := s.win.(driver.NativeWindow); ok {
 		nw.RunNative(func(ctx any) {
 			if x, ok := ctx.(driver.X11WindowContext); ok {
-				win.XID = uint32(x.WindowHandle)
+				win.XID = uint32(x.WindowHandle) //nolint:gosec // G115: X11 XIDs are 29-bit
 			}
 		})
 	}

@@ -66,8 +66,11 @@ func ValidatePassword(pw string) error {
 	}
 	var hasLower, hasUpper, hasDigit, hasSymbol bool
 	allSame := true
+	var first rune
 	for i, r := range pw {
-		if i > 0 && byte(r) != pw[0] {
+		if i == 0 {
+			first = r
+		} else if r != first {
 			allSame = false
 		}
 		switch {

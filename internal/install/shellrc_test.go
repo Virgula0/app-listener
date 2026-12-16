@@ -35,7 +35,7 @@ func TestEnsureSSHAgentEnvAppendsOnceAndRemoveRestores(t *testing.T) {
 		}
 	}
 	got := readFile(t, rc)
-	if strings.Count(got, rcBegin) != 1 || !strings.Contains(got, "ssh-agent.socket") {
+	if strings.Count(got, rcBegin) != 1 || !strings.Contains(got, "ssh-agent/socket") {
 		t.Fatalf("expected exactly one block, got:\n%s", got)
 	}
 	if !strings.HasPrefix(got, orig+"\n") {
@@ -54,19 +54,81 @@ func TestEnsureSSHAgentEnvAppendsOnceAndRemoveRestores(t *testing.T) {
 	}
 }
 
-func TestEnsureSSHAgentEnvKeepsForeignSSHAuthSock(t *testing.T) {
-	u := rcUser(t, "/bin/bash")
-	rc := filepath.Join(u.Home, ".bashrc")
-	const orig = "export SSH_AUTH_SOCK=$HOME/.my-agent.sock\n"
-	if err := os.WriteFile(rc, []byte(orig), 0o600); err != nil {
+func TestEnsureSSHAgentEnvRewritesEarlierReleaseBlock(t *testing.T) {
+	u := rcUser(t, "/usr/bin/zsh")
+	rc := filepath.Join(u.Home, ".zshrc")
+	old := rcBlock(rcBegin, rcEnd, `export SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR:-/run/user/1000}/ssh-agent.socket}"`)
+	if err := os.WriteFile(rc, []byte("alias ll='ls -l'\n\n"+old+"export EDITOR=vim\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := EnsureSSHAgentEnv(u)
-	if err != nil || len(changed) != 0 {
+	if changed, err := EnsureSSHAgentEnv(u); err != nil || len(changed) != 1 {
 		t.Fatalf("changed=%v err=%v", changed, err)
 	}
-	if got := readFile(t, rc); got != orig {
-		t.Fatalf("foreign file modified: %q", got)
+	got := readFile(t, rc)
+	want := "alias ll='ls -l'\nexport EDITOR=vim\n\n" + rcTargets(u)[0].Block
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if changed, _ := EnsureSSHAgentEnv(u); len(changed) != 0 {
+		t.Fatalf("a current block must be left alone, changed %v", changed)
+	}
+}
+
+func TestEnsureSSHAgentEnvOverridesForeignSSHAuthSockInLoginProfile(t *testing.T) {
+	u := rcUser(t, "/bin/bash")
+	profile := filepath.Join(u.Home, ".bash_profile")
+	const orig = "[[ -f ~/.bashrc ]] && . ~/.bashrc\nexport SSH_AUTH_SOCK=\"${XDG_RUNTIME_DIR}/ssh-agent.socket\"\n" +
+		". \"$HOME/.cargo/env\"\n"
+	if err := os.WriteFile(profile, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if SSHAgentEnvCurrent(u) {
+		t.Fatal("current before any block was written")
+	}
+	changed, err := EnsureSSHAgentEnv(u)
+	if err != nil || len(changed) != 2 {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if got := readFile(t, profile); got != orig+"\n"+rcTargets(u)[0].Block {
+		t.Fatalf("block must follow the user's own SSH_AUTH_SOCK:\n%s", got)
+	}
+	if !SSHAgentEnvCurrent(u) {
+		t.Fatal("not current right after EnsureSSHAgentEnv")
+	}
+	if changed, _ := EnsureSSHAgentEnv(u); len(changed) != 0 {
+		t.Fatalf("second ensure must be a no-op, changed %v", changed)
+	}
+	if _, err := RemoveSSHAgentEnv(u); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, profile); got != orig {
+		t.Fatalf("remove did not restore the profile: %q", got)
+	}
+}
+
+func TestEnsureSSHAgentEnvMovesBlockBelowALaterUserSetting(t *testing.T) {
+	u := rcUser(t, "/bin/bash")
+	rc := filepath.Join(u.Home, ".bashrc")
+	if _, err := EnsureSSHAgentEnv(u); err != nil {
+		t.Fatal(err)
+	}
+	const later = "export SSH_AUTH_SOCK=$HOME/.my-agent.sock\n"
+	f, err := os.OpenFile(rc, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(later); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if SSHAgentEnvCurrent(u) {
+		t.Fatal("a user setting after the block must make it stale")
+	}
+	if changed, err := EnsureSSHAgentEnv(u); err != nil || len(changed) != 1 {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if got := readFile(t, rc); got != later+"\n"+rcTargets(u)[0].Block {
+		t.Fatalf("block not moved last:\n%s", got)
 	}
 }
 
@@ -254,7 +316,7 @@ func TestBunAndSSHBlocksCoexist(t *testing.T) {
 	if strings.Contains(got, bunRCBegin) {
 		t.Fatalf("bun block not removed:\n%s", got)
 	}
-	if !strings.Contains(got, "ssh-agent.socket") {
+	if !strings.Contains(got, "ssh-agent/socket") {
 		t.Fatalf("ssh-agent block must survive bun removal:\n%s", got)
 	}
 }

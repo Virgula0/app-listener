@@ -71,16 +71,23 @@ func Navigate(ta *textarea.Model, msg tea.KeyMsg) bool {
 	return true
 }
 
+const (
+	keyBackspace = "backspace"
+	keyDelete    = "delete"
+	keyEnter     = "enter"
+	keyCtrlH     = "ctrl+h"
+)
+
 // Edit is Navigate plus the editing keys: Enter keeps the line's indentation, Tab indents at the
 // cursor, Shift+Tab removes one indent level from the start of the line, and Backspace/Delete
 // inside the indentation remove a whole indent step.
 func Edit(ta *textarea.Model, msg tea.KeyMsg) bool {
 	switch msg.String() {
-	case "backspace", "ctrl+h":
+	case keyBackspace, keyCtrlH:
 		return repeatKey(ta, tea.KeyBackspace, softTabBack(lines(ta)[ta.Line()], column(ta)))
-	case "delete":
+	case keyDelete:
 		return repeatKey(ta, tea.KeyDelete, softTabForward(lines(ta)[ta.Line()], column(ta)))
-	case "enter", "ctrl+m":
+	case keyEnter, "ctrl+m":
 		ta.InsertString("\n" + leadingIndent(lines(ta)[ta.Line()], column(ta)))
 	case "tab":
 		ta.InsertString(indent)

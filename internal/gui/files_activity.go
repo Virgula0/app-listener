@@ -11,9 +11,9 @@ import (
 
 func (v *targetView) promoteActions() []feedAction {
 	return []feedAction{
-		{label: "Whitelist", icon: "shield-check", importance: widget.SuccessImportance,
+		{label: labelWhitelist, icon: iconShieldCheck, importance: widget.SuccessImportance,
 			run: func(e workbench.Exe, comm string) { v.policy.promote(e, comm, workbench.GuardWhitelist) }},
-		{label: "Blacklist", icon: "prohibit", importance: widget.DangerImportance,
+		{label: labelBlacklist, icon: iconProhibit, importance: widget.DangerImportance,
 			run: func(e workbench.Exe, comm string) { v.policy.promote(e, comm, workbench.GuardBlacklist) }},
 	}
 }
@@ -22,8 +22,8 @@ func (v *targetView) promoteActions() []feedAction {
 func newFileFeed(v *targetView) *eventFeed {
 	return newEventFeed(v.page.shell, &feedSpec{
 		cols: []column{
-			{"Time", 104}, {"Verdict", 86}, {"Operation", 104}, {"Process", 130}, {"PID", 72},
-			{"Path", 380}, {"Executable", 300},
+			{labelTime, 104}, {labelVerdict, 86}, {"Operation", 104}, {labelProcess, 130}, {labelPID, 72},
+			{"Path", 380}, {labelExecutable, 300},
 		},
 		cell: func(r *workbench.Row, col int) cell {
 			switch col {

@@ -54,7 +54,7 @@ func Pending(l *binledger.Ledger) ([]Row, error) {
 func Given(lines []string, resources string) []Row {
 	out := make([]Row, 0, len(lines))
 	for _, line := range lines {
-		r := Row{Pending: binledger.Pending{Line: line, Resolved: line, Resources: resources, SeenAt: time.Now()}}
+		r := Row{Line: line, Resolved: line, Resources: resources, SeenAt: time.Now()}
 		r.Current, r.Stat, r.ReadErr = Inspect(line)
 		r.SHA256 = r.Current
 		out = append(out, r)
