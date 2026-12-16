@@ -222,6 +222,7 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	s.Require().Equalf(0, code, "ssh-add to an agent inside the guarded tree: %s\n%s", out, s.readDaemonLog(c))
 
 	s.sshAgentPathMounts(c, asUser, agentDir+"/socket", sshTo)
+	s.sshUsernsConfigInclude(c, asUser, ssh+"/id_ed25519", key)
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'unix_connect serve'; pkill fake_agent; pkill -f /opt/relay/; pkill ssh-agent; pkill -f 'app-listener daemon' || true"})
 }
@@ -269,4 +270,20 @@ func (s *IntegrationSuite) sshAgentPathMounts(c testcontainers.Container, asUser
 	if ran > 0 {
 		s.requireDaemonDenial(c, "CONNECT", "ssh")
 	}
+}
+
+// sshUsernsConfigInclude: in a user namespace the caller mounts over the system config ssh reads
+// (here ssh_config.d, which /etc/ssh/ssh_config includes) a file that Includes the key: ssh prints
+// every line it can't parse, lowercased. The exe is the whitelisted ssh all the same.
+func (s *IntegrationSuite) sshUsernsConfigInclude(c testcontainers.Container, asUser func(string) (int, string),
+	keyPath, key string) {
+	_, out := asUser("unshare -U -r -m sh -c 'mount -t tmpfs tmpfs /etc/ssh/ssh_config.d && printf " +
+		"\"Include " + keyPath + "\\n\" > /etc/ssh/ssh_config.d/x.conf && echo MOUNTED && " +
+		"exec unshare -U --map-user=1000 --map-group=1000 ssh -G x' 2>&1")
+	if !strings.Contains(out, "MOUNTED") {
+		s.T().Logf("mount in a user namespace unavailable: %s", out)
+		return
+	}
+	s.Assert().NotContainsf(strings.ToLower(out), strings.ToLower(key[:24]), "ssh printed the key a user-namespace "+
+		"mount Included in its system config: %s\n%s", out, s.readDaemonLog(c))
 }
