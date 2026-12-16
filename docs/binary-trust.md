@@ -295,10 +295,14 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   `--database` when it dumps a process that lets it, and Firefox's `crashreporter` uploads whatever
   it is given as a dump. A refresh drops the `chrome_crashpad_handler`, `crashhelper` and
   `crashreporter` lines an older catalog added, or that you wrote, in any directory.
-- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` (a
-  plugin from any repository, which then runs in the IDE), `ideScript` (runs script files in the
-  IDE), `mcpServer` (serves a project's files to MCP clients, headless) and `inspect` (analyzes a
-  project of the caller's choosing into reports that quote what they flag). A running IDE takes
+- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` and
+  `installFrontendPlugins` (a plugin from any repository, which then runs in the IDE), `ideScript`
+  (runs script files in the IDE), `mcpServer` (serves a project's files to MCP clients, headless),
+  `inspect`, `qodana` and `duplocate` (analyze a project of the caller's choosing into reports that
+  quote what they flag), `dump-shared-index` (writes out a project's index), and the remote
+  development hosts `remoteDevHost`, `serverMode`, `splitMode`, `rdserver-headless`, `cwmHost` and
+  `cwmHostNoLobby` (they serve the IDE, editor included, to whoever holds the join link they print
+  to their caller). A running IDE takes
   these from any program over its own socket, which no launch rule sees
   ([Limitations](limitations.md#secrets-served-over-ipc)).
 - Apps that load code from a home-relative directory, refused `HOME`, `XDG_CONFIG_HOME` or

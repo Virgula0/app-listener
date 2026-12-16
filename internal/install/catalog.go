@@ -1094,13 +1094,18 @@ func jetbrainsLauncherPaths() []string {
 }
 
 // jetbrainsStarters: application starters that run the caller's code or files in a fresh IDE
-// (an internal one is only left out of --list-commands): installPlugins installs a plugin from any
-// repository, ideScript runs script files in the IDE, mcpServer serves a project's files headless,
-// inspect analyzes a caller's project, whose content roots can hold the config, into reports quoting
-// what it flags. A running IDE takes the same command lines from anyone over <system dir>/.port,
-// unauthenticated, which no launch rule sees.
+// (an internal one is only left out of --list-commands): installPlugins and installFrontendPlugins
+// install a plugin from any repository, ideScript runs script files in the IDE, mcpServer serves a
+// project's files headless, inspect, qodana and duplocate analyze a caller's project, whose content
+// roots can hold the config, into reports quoting what they flag, dump-shared-index writes out its
+// index. The remote-dev and Code With Me hosts serve the IDE, editor included, to whoever holds the
+// join link they print. A running IDE takes the same command lines from anyone over
+// <system dir>/.port, unauthenticated, which no launch rule sees.
 var jetbrainsStarters = []daemonconfig.LaunchRule{
-	deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect"),
+	deny("installPlugins"), deny("installFrontendPlugins"), deny("ideScript"), deny("mcpServer"),
+	deny("inspect"), deny("qodana"), deny("duplocate"), deny("dump-shared-index"),
+	deny("remoteDevHost"), deny("serverMode"), deny("splitMode"), deny("rdserver-headless"),
+	deny("cwmHost"), deny("cwmHostNoLobby"),
 }
 
 // jetbrainsLaunchRules: the starters, and homeRelocation: the launcher finds the user's vmoptions
