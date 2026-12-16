@@ -186,7 +186,8 @@ updater writes to stays unguarded. The code these apps run is not left writable 
 read-only `lib_dir`s that only the app's own binaries may change:
 
 - Discord's `app-*` version dirs (inside its vault, guarded once unlocked)
-- `~/.vscode`, `~/.vscode-insiders`, `~/.vscode-oss` (extensions)
+- `~/.vscode`, `~/.vscode-insiders`, `~/.vscode-oss`, `~/.antigravity` (Antigravity 1.x),
+  `~/.antigravity-ide` (extensions)
 - `~/.local/share/JetBrains` (plugins)
 - `~/.goland`, a GoLand unpacked there: its launcher loads the JARs, runtime and `.vmoptions` in it.
   GoLand's own updater runs as the bundled `java`, which is not a writer, so its patches fail while

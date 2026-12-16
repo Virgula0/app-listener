@@ -927,6 +927,8 @@ func TestCatalogGuardsAppCodeAndUpdaterInputs(t *testing.T) {
 		"VS Code config":          ".vscode",
 		"VS Code Insiders config": ".vscode-insiders",
 		"VSCodium config":         ".vscode-oss",
+		"Antigravity":             ".antigravity",
+		"Antigravity IDE":         ".antigravity-ide",
 		"JetBrains IDEs":          ".local/share/JetBrains",
 		"Steam":                   ".local/share/Steam/package",
 	}

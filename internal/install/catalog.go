@@ -511,7 +511,10 @@ var Catalog = []CandidateDir{
 			"/usr/share/antigravity/antigravity": nil,
 			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 		},
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"antigravity": vscodeRules}},
+		// The 1.x deb's extensions (product.json dataFolderName) run inside the app: see VS Code config.
+		LibDirRelPaths: []string{".antigravity"},
+		LibDirWriters:  []string{"/usr/share/antigravity/antigravity"},
+		LaunchRules:    map[string][]daemonconfig.LaunchRule{"antigravity": vscodeRules}},
 	// The IDE keeps its Google OAuth token in plain text in User/globalStorage/state.vscdb.
 	{Name: "Antigravity IDE", RelPaths: []string{".config/Antigravity IDE"},
 		Whitelist: map[string][]string{
