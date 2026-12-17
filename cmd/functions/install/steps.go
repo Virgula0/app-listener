@@ -229,6 +229,7 @@ func sectionsFromCandidates(candidates []inst.Candidate) []inst.Section {
 			Encrypt:         !c.Entry.IsRuntime(),
 			Runtime:         c.Entry.IsRuntime(),
 			ExtraWatchPaths: extra,
+			Scoped:          c.FilterExistingScoped(extra),
 			Narrows:         c.Entry.NarrowSectionsFor(c.Path, allow),
 		})
 	}

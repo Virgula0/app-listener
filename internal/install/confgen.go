@@ -25,6 +25,9 @@ type Section struct {
 	// tree sharing the whitelist, emitted as `watch: <path>`. For self-updating apps whose update
 	// workspace must stay outside the guarded set (e.g. Discord's versioned app dirs).
 	ExtraWatchPaths []string
+	// Scoped are emitted as `scoped_binary` lines: each binary whitelisted on one ExtraWatchPaths
+	// entry only.
+	Scoped []ScopedRule
 	// Narrows are emitted as `[narrow <path>]` sections right after this one.
 	Narrows []NarrowSection
 }
@@ -108,6 +111,7 @@ func GenerateSections(sections []Section) string {
 			b.WriteString("\n")
 		}
 		writeAllow(&b, s.Allow)
+		writeScoped(&b, s.Scoped)
 		b.WriteString("\n")
 		if s.Encrypt {
 			b.WriteString("need_encryption: true\n")
@@ -183,12 +187,9 @@ func SetSectionWhitelist(confText, path string, newRules []BinaryRule) (string, 
 	// every refresh.
 	var binaryIndices []int
 	for i := start + 1; i < end; i++ {
-		t := strings.TrimSpace(lines[i])
-		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "need_encryption:") ||
-			isWatchDirectiveText(t) || isPathDirectiveText(t) || isLibDirectiveText(t) {
-			continue
+		if isWhitelistLineText(strings.TrimSpace(lines[i])) {
+			binaryIndices = append(binaryIndices, i)
 		}
-		binaryIndices = append(binaryIndices, i)
 	}
 
 	newLines := make([]string, 0, len(newRules))
@@ -240,12 +241,9 @@ func AppendSectionWhitelist(confText, path string, rules []BinaryRule) (string, 
 	have := ParseSectionWhitelist(confText, path)
 	insertAt, indent := sectionTail(lines, start, end), ""
 	for i := start + 1; i < end; i++ {
-		t := strings.TrimSpace(lines[i])
-		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "need_encryption:") ||
-			isWatchDirectiveText(t) || isPathDirectiveText(t) || isLibDirectiveText(t) {
-			continue
+		if isWhitelistLineText(strings.TrimSpace(lines[i])) {
+			insertAt, indent = i+1, keepIndent(lines[i], "")
 		}
-		insertAt, indent = i+1, keepIndent(lines[i], "")
 	}
 	var add []string
 	for _, rule := range rules {
@@ -287,17 +285,26 @@ func isWatchDirectiveText(t string) bool {
 	return strings.HasPrefix(t, "watch:") || strings.HasPrefix(t, "watch ")
 }
 
-// isLibDirectiveText recognizes `allow_lib`, `lib_dir` and `lib_binary` directives (trimmed) in a
-// section body. They're section STRUCTURE, not whitelist entries: SetSectionWhitelist must leave
-// them alone, or a catalog refresh would strip an app's library permissions (or the
-// write-protection that makes its libraries trustworthy).
-func isLibDirectiveText(t string) bool {
-	for _, d := range [...]string{daemonconfig.DirectiveAllowLib, daemonconfig.DirectiveLibDir, daemonconfig.DirectiveLibBinary} {
+// isStructureDirectiveText recognizes `allow_lib`, `lib_dir`, `lib_binary` and `scoped_binary`
+// directives (trimmed) in a section body. They're section STRUCTURE, not whitelist entries:
+// SetSectionWhitelist must leave them alone, or a catalog refresh would strip an app's library
+// permissions (or the write-protection that makes its libraries trustworthy), and a scoped line
+// read as a whitelist line would reach every watch path.
+func isStructureDirectiveText(t string) bool {
+	for _, d := range [...]string{daemonconfig.DirectiveAllowLib, daemonconfig.DirectiveLibDir,
+		daemonconfig.DirectiveLibBinary, daemonconfig.DirectiveScopedBinary} {
 		if _, ok := daemonconfig.CutDirective(t, d); ok {
 			return true
 		}
 	}
 	return false
+}
+
+// isWhitelistLineText reports a trimmed section-body line that is a binary rule: not blank, a
+// comment or a directive.
+func isWhitelistLineText(t string) bool {
+	return t != "" && !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "need_encryption:") &&
+		!isWatchDirectiveText(t) && !isPathDirectiveText(t) && !isStructureDirectiveText(t)
 }
 
 // isPathDirectiveText recognizes the TUI placeholder `path = <dir>` line.

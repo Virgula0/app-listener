@@ -57,6 +57,13 @@ Re-run `install` without the flag to quiet them again. If the reader is a deskto
 legitimately needs every process's metadata (a screen-sharing portal), list it under
 [`[inspectors]`](config-reference.md#inspectors).
 
+## A crashed app left no core dump
+
+The daemon refuses core dumps of whitelisted programs and of every process that read protected
+content: the core would hold its secrets ([details](daemon.md#core-dumps)). The log has an
+`op=COREDUMP` line for each one. To debug such a crash, reproduce it on a separate profile, or with
+the daemon stopped and the app's secrets out of reach.
+
 ## Snapshots or disk backups stopped working
 
 Expected on filesystems that host a guarded resource, see

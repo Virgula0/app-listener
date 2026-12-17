@@ -53,6 +53,9 @@ var launchRules = func() []launchRule {
 		launchRule{launchEnv, "ELECTRON_RUN_AS_NODE", trustedNode, launchPresent},
 		launchRule{launchEnv, "NODE_PATH", trustedNode, launchPresent},
 		launchRule{launchEnv, "NODE_REPL_EXTERNAL_MODULE", trustedNode, launchPresent},
+		// pkg-built Node apps (the Bitwarden CLI) run as plain node with PKG_INVOKE_NODEJS, and run
+		// argv[1] as the entry script with their own path: any value.
+		launchRule{launchEnv, "PKG_EXECPATH", trustedNode, launchPresent},
 		launchRule{launchEnv, "NODE_OPTIONS", trustedNode, launchTokens},
 		launchRule{launchEnv, "JAVA_TOOL_OPTIONS", trustedJVM, launchTokens},
 		launchRule{launchEnv, "_JAVA_OPTIONS", trustedJVM, launchTokens},

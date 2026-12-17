@@ -13,8 +13,7 @@ import (
 //
 // PendingBinaries are whitelisted binaries that were unreadable at parse time. Config parsing
 // always runs with the vaults still locked, so every whitelisted binary living INSIDE an encrypted
-// watch tree lands there permanently (the Foundry catalog entry is exactly this shape: resource
-// ~/.foundry, whitelist ~/.foundry/bin/*). The guard admits them post-unlock via
+// watch tree lands there permanently (resource ~/.foundry, whitelist ~/.foundry/bin/*). The guard admits them post-unlock via
 // ResolvePendingBinaries, so the trust set must cover them too — PendingLibs already is.
 func TestBuildTrustedSetIncludesPendingBinaries(t *testing.T) {
 	cfg := &daemonconfig.Config{

@@ -431,6 +431,7 @@ func (t *TrustGuard) hooks() []trustHook {
 		{t.objs.TrustPathTruncate, "path_truncate", false},
 		{t.objs.TrustPathMknod, "path_mknod", false},
 		{t.objs.TrustPathMkdir, "path_mkdir", false},
+		{t.objs.TrustPathRmdir, "path_rmdir", false},
 		{t.objs.TrustPathSymlink, "path_symlink", false},
 		{t.objs.TrustPathLink, "path_link", false},
 		// The code-suspect lifecycle (trust_code_suspect). bprm_committed_creds and task_free clear

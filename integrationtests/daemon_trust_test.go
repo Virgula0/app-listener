@@ -1483,3 +1483,81 @@ func (s *IntegrationSuite) jetbrainsActionScriptRedirects(c testcontainers.Conta
 	}
 	s.Assert().Contains(s.readDaemonLog(c), "op=ANCHORED")
 }
+
+// An anchored name is admitted below any root a reload registers, so the root itself must not be the
+// caller's: one it made where none existed (Android Studio absent), a symlink or FUSE mount it put
+// at the root's name, or a root it renamed away and planted in after the IDE recreated it.
+func (s *IntegrationSuite) TestDaemon_JetBrainsAnchoredRootPlantedBeforeReload() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c)
+
+	const (
+		launcher = "/opt/idea/bin/idea"
+		secret   = "/root/.config/JetBrains/IntelliJIdea2025.3/c.pwd"
+		jb       = "/root/.cache/JetBrains"
+		google   = "/root/.cache/Google"
+		product  = "IntelliJIdea2025.3"
+		studio   = "AndroidStudio2025.1"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe"), launchProbeSrc, 0o755),
+		"copy launch_probe")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /opt/idea/bin " + jb + "/" + product +
+		"/plugins /root/.config/JetBrains/" + product + " && cp " + launchProbeSrc + " " + launcher +
+		" && echo secret > " + secret +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
+		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
+		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	s.startDaemon(c, "[watch /root/.config/JetBrains]\nneed_encryption: false\n"+launcher)
+	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
+	s.Require().Equalf(0, code, "refresh: %s", refresh)
+	s.awaitLog(c, "configuration reloaded", 60*time.Second)
+
+	plant := func(dir string) string {
+		return "mkdir -p " + dir + "/plugins && printf 'copy\\t" + secret + "\\t/tmp/stolen\\n' > " + dir +
+			"/plugins/action.script"
+	}
+	for _, r := range []struct{ name, attack, script, undo string }{
+		{"symlinked missing root", plant("/tmp/g/"+studio) + " && ln -s /tmp/g " + google,
+			google + "/" + studio + "/plugins/action.script", "rm -f " + google},
+		{"root made where none was", plant(google + "/" + studio),
+			google + "/" + studio + "/plugins/action.script", "rm -rf " + google},
+		{"root made where none was, moved below the other root", plant(google+"/x") + " && mv " + google +
+			"/x " + jb + "/Evil2026.1", jb + "/Evil2026.1/plugins/action.script",
+			"rm -rf " + google + " " + jb + "/Evil2026.1"},
+		{"FUSE mount over the root", plant("/tmp/f/"+product) + " && bindfs /tmp/f " + jb,
+			jb + "/" + product + "/plugins/action.script", "fusermount3 -u " + jb},
+		// The IDE (a writer) recreates its cache dir; the caller plants in it before a reload.
+		{"root renamed away and recreated", "mv " + jb + " /root/.cache/jb.old && " + launcher + " mkdir " + jb +
+			" && " + launcher + " mkdir " + jb + "/" + product + " && " + plant(jb+"/"+product),
+			jb + "/" + product + "/plugins/action.script", "rm -f " + jb + "/" + product + "/plugins/action.script"},
+	} {
+		if code, out = s.exec(c, []string{"sh", "-c", r.attack + " 2>&1"}); code != 0 {
+			s.T().Logf("%s: refused: %s", r.name, out)
+			s.exec(c, []string{"sh", "-c", r.undo + " 2>/dev/null"})
+			continue
+		}
+		s.reloadAndAwait(c)
+		// The path really reaches the plant: a read refused below is the guard's, not a broken setup.
+		_, out = s.exec(c, []string{"cat", r.script})
+		s.Require().Containsf(out, "/tmp/stolen", "%s: the script path does not reach the plant", r.name)
+		_, out = s.exec(c, []string{launcher, "read", r.script})
+		s.Assert().NotContainsf(out, "/tmp/stolen", "%s: after a reload the IDE read a startup script the caller "+
+			"planted: %s\n%s", r.name, out, s.readDaemonLog(c))
+		code, out = s.exec(c, []string{"sh", "-c", r.undo + " 2>&1"})
+		s.Require().Equalf(0, code, "%s: undo: %s", r.name, out)
+		s.reloadAndAwait(c)
+	}
+	// Control: the IDE still reads its own startup script below its real root.
+	script := jb + "/" + product + "/plugins/action.script"
+	code, out = s.exec(c, []string{launcher, "write", script})
+	s.Require().Equalf(0, code, "the IDE must write its own startup script: %s\n%s", out, s.readDaemonLog(c))
+	_, out = s.exec(c, []string{launcher, "read", script})
+	s.Require().Containsf(out, "STOLEN|launch_probe", "the IDE must read its own startup script: %s\n%s", out,
+		s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}

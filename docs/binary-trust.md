@@ -114,7 +114,8 @@ native `claude`.
 
 A launch is **risky** when it has any of:
 
-- environment: `ELECTRON_RUN_AS_NODE`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, or
+- environment: `ELECTRON_RUN_AS_NODE`, `NODE_PATH`, `NODE_REPL_EXTERNAL_MODULE`, `PKG_EXECPATH`
+  (a Node app built with pkg, like the Bitwarden CLI, runs as plain `node` with it), or
   `NODE_OPTIONS` / `JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` / `JDK_JAVA_OPTIONS` holding anything but
   a short allowlist of harmless options (heap size, warnings, TLS/CA settings, font and UI
   scaling);
@@ -246,7 +247,13 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   caller's choosing.
 - `ssh`: `-F`, in any cluster of short options (`-4F/tmp/c`): `ssh` prints every line of a
   config file it can't parse, so `ssh -F ~/.ssh/id_ed25519 -G x` would print the key. Also matched
-  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself. Also
+  in a remote command (`ssh host ls -F`); `-o Include` is refused by `ssh` itself. Also `-E`, the
+  same way: `ssh` appends its log to the file it names, its `argv[0]` first on a line, so
+  `exec -a 'Include id_ed25519 ' ssh -E ~/.ssh/config x@` would write an Include of the key into
+  the config. What `ssh` reads as config no whitelisted binary writes at all (see
+  [Catalog](catalog.md)). Also `HOME` set to anything but a login user's own home: `ssh` looks for
+  a relative or `~/` Include of `~/.ssh/config` (`Include config.d/*`) below `$HOME`, so
+  `HOME=/tmp/x ssh` would read a config of its caller's that includes a key. Also
   `-o UserKnownHostsFile`, in any spelling `ssh` reads (`-4oUserKnownHostsFile=x`, any case, a space
   or `=` before the value, padding, the keyword quoted in whole or in part): with `UpdateHostKeys`,
   `ssh` copies every line of that file, a key included when it is a link to one, to a temp file
@@ -285,15 +292,30 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   '<js>'` runs a script with chrome privileges, which reads any file Firefox can), `--app` and
   `XUL_APP_FILE` (start an application of the caller's in Firefox); `XUL_APP_FILE` set empty, as
   Firefox sets it for its own child processes, passes.
-- No crash reporter is whitelisted, in any entry: Chromium's `chrome_crashpad_handler` (Chrome,
+- No crash reporter is whitelisted on a secret tree: Chromium's `chrome_crashpad_handler` (Chrome,
   Chromium, Brave and every Electron app) copies the file `--attachment` names into its
   `--database` when it dumps a process that lets it, and Firefox's `crashreporter` uploads whatever
   it is given as a dump. A refresh drops the `chrome_crashpad_handler`, `crashhelper` and
-  `crashreporter` lines an older catalog added, or that you wrote, in any directory.
-- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` (a
-  plugin from any repository, which then runs in the IDE), `ideScript` (runs script files in the
-  IDE), `mcpServer` (serves a project's files to MCP clients, headless) and `inspect` (analyzes a
-  project of the caller's choosing into reports that quote what they flag). A running IDE takes
+  `crashreporter` lines an older catalog added, or that you wrote, in any directory. One exception:
+  Discord aborts at start when its handler can't open its own database, so the catalog whitelists
+  Discord's handler on `~/.config/discord/Crashpad` alone (a
+  [`scoped_binary`](config-reference.md#scoped_binary) line), never on Discord's token stores.
+  `chrome_crashpad_handler` is refused `--attachment`, `--trace-parent-with-exception` and
+  `--monitor-self-argument`, in every abbreviation (`--at`, `--t`, `--monitor-self-ar`). Discord
+  passes none of them. It does pass `--url` and `--database`, so any caller can point the handler
+  at a database of its own whose folders lead into `Crashpad` (a relative symlink), with uploads
+  on. So the guard confines `chrome_crashpad_handler` itself, by inode: it gets no network (no
+  `connect` or send on any socket but a unix one, logged as `op=CONNECT` with
+  `resource=network`), and it can't move or hardlink a guarded file to a place outside every
+  guarded tree. Whatever database it is given, nothing it reads in `Crashpad` leaves it.
+- JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` and
+  `installFrontendPlugins` (a plugin from any repository, which then runs in the IDE), `ideScript`
+  (runs script files in the IDE), `mcpServer` (serves a project's files to MCP clients, headless),
+  `inspect`, `qodana` and `duplocate` (analyze a project of the caller's choosing into reports that
+  quote what they flag), `dump-shared-index` (writes out a project's index), and the remote
+  development hosts `remoteDevHost`, `serverMode`, `splitMode`, `rdserver-headless`, `cwmHost` and
+  `cwmHostNoLobby` (they serve the IDE, editor included, to whoever holds the join link they print
+  to their caller). A running IDE takes
   these from any program over its own socket, which no launch rule sees
   ([Limitations](limitations.md#secrets-served-over-ipc)).
 - Apps that load code from a home-relative directory, refused `HOME`, `XDG_CONFIG_HOME` or

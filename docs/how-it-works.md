@@ -59,7 +59,7 @@ attaches at the level that fits its job:
 | Level | Modes | What it gives |
 |---|---|---|
 | **kprobes** | `monitor` | Observes all I/O regardless of the syscall path (io_uring, splice, sendfile, mmap) plus metadata ops (chmod, truncate, stat, access, readlink, mknod). |
-| **LSM hooks** | `guard`, `network guard`, `daemon` | The only kernel mechanism that can **deny**. About 30 hooks cover open, read/write, mmap, unlink/rename/symlink/link/mkdir/rmdir/mknod, attributes, stat/access/readlink, mount, btrfs copy ioctls, ptrace and exec. |
+| **LSM hooks** | `guard`, `network guard`, `daemon` | The only kernel mechanism that can **deny**. About 30 hooks cover open, read/write, mmap, unlink/rename/symlink/link/mkdir/rmdir/mknod, attributes, stat/access/readlink, mount, btrfs copy ioctls, ptrace, core dumps and exec. |
 | **tracepoints / kretprobes** | `network monitor` | TCP, UDP and DNS operations. |
 
 Because enforcement happens in the kernel, it applies to every way of reaching a file: a plain

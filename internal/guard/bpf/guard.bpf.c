@@ -66,6 +66,10 @@
 #define GUARD_REASON_CONFINED 8
 // A non-UNIX_AGENT exe's use of the server end of a UNIX_CONFINED exe's connection.
 #define GUARD_REASON_AGENT_ONLY 9
+// A core dump of a whitelisted or tainted process (guard_cred_prepare). `path`/`fd` = the task itself.
+#define GUARD_REASON_COREDUMP 10
+// A HELPER_CONFINED exe's connect (any family), addressed send, or send on a non-AF_UNIX socket.
+#define GUARD_REASON_OFFLINE 11
 // Bits 8-15: the trust_code_suspect mark (SUSPECT_*) behind a whitelist denial, logged as PRELOADED /
 // LAUNCH: an LSM chain stops at the first denial, so when the guard runs first the trust object's
 // report never does. Its own byte keeps a gate's label (RAW_DEVICE, BTRFS_IOCTL) in bits 0-7.
@@ -1159,6 +1163,29 @@ static __always_inline __u8 *code_suspect(void)
 	return bpf_map_lookup_elem(&trust_code_suspect, &tgid);
 }
 
+// guard_unix_roles: exe inodes (userspace's ConnectConfinedNames and AgentNames, held open so the
+// number is never reused). A UNIX_CONFINED exe (ssh-add hands the key it read to whatever agent
+// SSH_AUTH_SOCK names) may unix-connect only to a socket bound inside a guarded tree, and only a
+// UNIX_AGENT exe may use the server end: a whitelisted binder (systemd binding a user's socket
+// unit) is no agent, nor whatever it hands the connection to. A UNIX_AGENT_CLIENT exe (ssh hands
+// a key it loads to the agent it names, AddKeysToAgent) gets the latter only for sockets in an
+// agent_sockets resource: its other sockets (ControlMaster, X11) are served by anyone. A
+// HELPER_CONFINED exe (Discord's crash handler, which reads every report in whatever --database it
+// is given) connects no socket, sends only on the unix channels it inherited, and moves or links no
+// guarded file out of every guarded tree: its
+// tree's content can't leave it, wherever the database it was pointed at leads (a relative
+// symlink, a swapped unguarded ancestor).
+#define UNIX_CONFINED 1
+#define UNIX_AGENT 2
+#define UNIX_AGENT_CLIENT 4
+#define HELPER_CONFINED 8
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 64);
+	__type(key, struct inode_key);
+	__type(value, __u8);
+} guard_unix_roles SEC(".maps");
+
 // emit_args bundles what a decision needs. BPF passes at most 5 arguments in registers, and this
 // carries ten — but more importantly it lets check_and_emit_args be ONE shared body instead of an
 // inline expansion per call site. path_rename alone has five, and each expansion re-explores the
@@ -1167,13 +1194,15 @@ struct emit_args {
 	struct dentry *dentry;
 	struct dentry *dest_dentry;
 	const char *dest_str;
-	__u32 type;
-	__u32 reason;
+	// u16: with move_out the struct would grow by 8 bytes, path_rename's frame past the 512 cap.
+	__u16 type;
+	__u16 reason;
 	__u32 res_id;
 	bool dest_is_user;
 	bool is_exec_open;
 	bool quiet_allow;
 	bool write_intent;
+	bool move_out; // a rename/link of a guarded file to outside every guarded tree
 };
 
 static __noinline int check_and_emit_args(struct emit_args *a)
@@ -1287,6 +1316,11 @@ static __noinline int check_and_emit_args(struct emit_args *a)
 			if (!is_blocked) {
 				__u32 *mask = bpf_map_lookup_elem(&guard_exe_events, &exe_ik);
 				if (mask && type < 32 && !(*mask & (1U << type)))
+					is_blocked = 1;
+			}
+			if (!is_blocked && a->move_out) {
+				__u8 *role = bpf_map_lookup_elem(&guard_unix_roles, &exe_ik.ino);
+				if (role && (*role & HELPER_CONFINED))
 					is_blocked = 1;
 			}
 		}
@@ -1496,22 +1530,6 @@ static __always_inline int mark_conn(struct sock *sk, __u32 res, __u32 event)
 	return 0;
 }
 
-// guard_unix_roles: exe inodes (userspace's ConnectConfinedNames and AgentNames, held open so the
-// number is never reused). A UNIX_CONFINED exe (ssh-add hands the key it read to whatever agent
-// SSH_AUTH_SOCK names) may unix-connect only to a socket bound inside a guarded tree, and only a
-// UNIX_AGENT exe may use the server end: a whitelisted binder (systemd binding a user's socket
-// unit) is no agent, nor whatever it hands the connection to. A UNIX_AGENT_CLIENT exe (ssh hands
-// a key it loads to the agent it names, AddKeysToAgent) gets the latter only for sockets in an
-// agent_sockets resource: its other sockets (ControlMaster, X11) are served by anyone.
-#define UNIX_CONFINED 1
-#define UNIX_AGENT 2
-#define UNIX_AGENT_CLIENT 4
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 64);
-	__type(key, struct inode_key);
-	__type(value, __u8);
-} guard_unix_roles SEC(".maps");
 
 // guard_agent_conns: the server end of a UNIX_CONFINED exe's connection, tagged at connect, before
 // the listener can accept it.
@@ -2175,6 +2193,8 @@ int guard_path_rename(unsigned long long *ctx)
 	// cross-resource.
 	if (!dst_guarded && new_parent)
 		dst_guarded = guarded_ancestor_within_limit(new_parent, &dst_res, ANCESTOR_WALK);
+	// Read only by the source-side decisions: the others run with dst_guarded set.
+	ea->move_out = !dst_guarded;
 
 	// Source side, one rooted walk: the file and its parent are both on old_dentry's chain, so a
 	// single root check confines both map hits (two 32-step walks would exceed the verifier
@@ -2366,6 +2386,7 @@ int guard_path_link(unsigned long long *ctx)
 	// See path_rename: a guarded source returns before any later destination walk.
 	if (!dst_guarded && new_parent)
 		dst_guarded = guarded_ancestor_within_limit(new_parent, &dst_res, ANCESTOR_WALK);
+	ea->move_out = !dst_guarded; // see path_rename
 
 	if (guarded_map_hit(old_dentry, inode, 16, &res)) {
 		res = xres_judge(res, dst_guarded, dst_res);
@@ -2925,6 +2946,9 @@ int guard_socket_connect(unsigned long long *ctx)
 	struct emit_args ea_buf = {};
 	struct socket *sock = (struct socket *)ctx[0];
 	struct sock *sk = sock ? sock->sk : NULL;
+	// Any family: libcurl reaches a SOCKS proxy over a unix socket (ALL_PROXY=socks5h://localhost/path).
+	if (current_unix_role() & HELPER_CONFINED)
+		return emit_process_denial(GUARD_REASON_OFFLINE, EVENT_CONNECT, NULL, 0, 0, GUARD_RES_GLOBAL);
 	if (sk && sk->__sk_common.skc_family == AF_UNIX)
 		return note_agent_dial(sk, (struct sockaddr *)ctx[1], (int)ctx[2]);
 	__u32 res = port_connect_res(sock, sk, (struct sockaddr *)ctx[1], (int)ctx[2]);
@@ -2948,6 +2972,11 @@ int guard_socket_sendmsg(unsigned long long *ctx)
 		bpf_probe_read_kernel(&namelen, sizeof(namelen), &msg->msg_namelen);
 	}
 	struct sock *sk = sock ? sock->sk : NULL;
+	// Every inet send, connected or not (an inherited or passed socket never went through connect),
+	// and every addressed one: only the helper's inherited unix channels carry its sends.
+	if (sk && (sk->__sk_common.skc_family != AF_UNIX || (name && namelen > 0)) &&
+	    (current_unix_role() & HELPER_CONFINED))
+		return emit_process_denial(GUARD_REASON_OFFLINE, EVENT_CONNECT, NULL, 0, 0, GUARD_RES_GLOBAL);
 	__u32 res = name ? port_connect_res(sock, sk, name, namelen) : GUARD_RES_NONE;
 	if (res != GUARD_RES_NONE) {
 		struct conn_mark *c = sk ? bpf_sk_storage_get(&guard_conns, sk, 0, 0) : NULL;
@@ -3231,6 +3260,50 @@ int guard_ptrace_access_check(unsigned long long *ctx)
 		return emit_process_denial(GUARD_REASON_PTRACE, EVENT_READ, child, 0, mode, res);
 
 	return 0;
+}
+
+// include/linux/sched.h, include/linux/sched/signal.h: stable since before the 5.17 floor.
+#define PF_SIGNALED 0x00000400
+#define SIGNAL_GROUP_EXIT 0x00000004
+
+// guard_cred_prepare refuses core dumps of processes that hold, or may read, guarded content: the
+// kernel writes a dumping task's memory past every file and ptrace gate, and has no LSM hook for it.
+// vfs_coredump prepares creds before it opens any file, pipe or socket, and returns when that
+// fails. Its only caller, get_signal(), sets PF_SIGNALED first; a coredump signal (unlike every other
+// fatal one) leaves SIGNAL_GROUP_EXIT unset until zap_threads, so the pair names exactly the dumping
+// task, whatever core_pattern says. The task still dies of its signal. Identity: taint, or the real
+// exe key whitelisted on a resource that isn't read-only (a lib_dir writer holds no secret).
+SEC("lsm/cred_prepare")
+int guard_cred_prepare(unsigned long long *ctx)
+{
+	int ret = (int)ctx[3];
+	if (ret)
+		return ret;
+	struct task_struct *t = bpf_get_current_task_btf();
+	// Hot hook (every fork): bail on the first test.
+	if (!(BPF_CORE_READ(t, flags) & PF_SIGNALED))
+		return 0;
+	if (BPF_CORE_READ(t, signal, flags) & SIGNAL_GROUP_EXIT)
+		return 0;
+
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	__u32 res;
+	__u32 *taint = bpf_map_lookup_elem(&guard_tainted_pids, &tgid);
+	if (taint) {
+		res = *taint;
+	} else {
+		struct inode *exe = BPF_CORE_READ(t, mm, exe_file, f_inode);
+		if (!exe)
+			return 0;  // kernel thread: no image, no secrets
+		struct inode_key ik = {};
+		ik.ino = BPF_CORE_READ(exe, i_ino);
+		ik.dev = inode_dev((__u64)exe);
+		__u32 *u = bpf_map_lookup_elem(&guard_exe_union, &ik);
+		if (!u || is_readonly_mode(*u))
+			return 0;
+		res = *u;
+	}
+	return emit_process_denial(GUARD_REASON_COREDUMP, EVENT_READ, t, 0, 0, res);
 }
 
 SEC("lsm/bprm_check_security")

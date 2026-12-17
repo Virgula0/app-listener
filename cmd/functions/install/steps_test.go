@@ -578,3 +578,35 @@ func TestVerifyEncryptionStateSkipsPortAnchors(t *testing.T) {
 		t.Fatalf("verifyEncryptionState: %v", err)
 	}
 }
+
+// The wizard writes Discord's crash handler as a scoped_binary on Crashpad, the database it opens at
+// start: the config gives it Crashpad and none of the profile's other trees.
+func TestSectionsFromCandidatesScopesDiscordCrashpadHandler(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".config", "discord")
+	crashpad, storage := filepath.Join(root, "Crashpad"), filepath.Join(root, "Local Storage")
+	app := filepath.Join(root, "app-1.0.175")
+	for _, d := range []string{crashpad, storage, app} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	discord, handler := filepath.Join(app, "Discord"), filepath.Join(app, "chrome_crashpad_handler")
+	for _, f := range []string{discord, handler} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := inst.User{Name: "tester", Home: home}
+	sections := sectionsFromCandidates([]inst.Candidate{{User: u, Entry: discordCatalogEntry(t), Path: root}})
+	cfg, err := validateConfigText(inst.GenerateConf(sections, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range cfg.Resources {
+		hasHandler := slices.ContainsFunc(r.Binaries, func(b daemonconfig.BinaryRule) bool { return b.Path == handler })
+		if want := r.Path == crashpad; hasHandler != want {
+			t.Errorf("%s: handler whitelisted=%v, want %v", r.Path, hasHandler, want)
+		}
+	}
+}

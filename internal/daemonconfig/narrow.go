@@ -62,7 +62,8 @@ func applyNarrowLine(g *watchGroup, line string, lineNo int) error {
 	_, isLibDir := parseLibDir(line)
 	_, isLibBin := parseLibBinary(line)
 	_, isRuntime := CutDirective(line, "runtime")
-	if isEnc || isLib || isLibDir || isLibBin || isRuntime || isWatchDirective(line) {
+	_, isScoped := CutDirective(line, DirectiveScopedBinary)
+	if isEnc || isLib || isLibDir || isLibBin || isRuntime || isScoped || isWatchDirective(line) {
 		return fmt.Errorf("daemon config line %d: a [%s] section takes only binary lines (its "+
 			"encryption and libraries are its parent tree's)", lineNo, g.nestedKind())
 	}

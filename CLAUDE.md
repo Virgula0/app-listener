@@ -53,8 +53,8 @@ every change to enforcement paths as security-sensitive:
   exploit corpus): io_uring, `open_by_handle_at`, `copy_file_range`/`splice`/`sendfile`,
   `process_vm_readv`, raw block-device reads, btrfs copy ioctls (snapshot / `SEND` /
   `TREE_SEARCH`, gated superblock-wide), bind-mount / rename-over-watchroot,
-  `SCM_RIGHTS` fd passing, `ptrace`, stat/metadata leaks. Don't reintroduce a gap a past
-  commit closed.
+  `SCM_RIGHTS` fd passing, `ptrace`, core dumps (`cred_prepare`), stat/metadata leaks. Don't
+  reintroduce a gap a past commit closed.
 - **The live-edit grant is a real escalation path — keep it narrow.** `edit-protected`
   live mode (`cmd/functions/editprotected` + `cmd/functions/daemon/control.go`)
   authenticates over a `0600` root-only unix socket that *also* checks `SO_PEERCRED`

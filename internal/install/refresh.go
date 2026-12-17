@@ -74,6 +74,34 @@ func RefreshCatalog(confText string, cfg *daemonconfig.Config, users []User, opt
 	return confText, changes, nil
 }
 
+// refreshEntry is the catalog entry and user of a section (nil for a user section, kept as is), its
+// config inputs vetted.
+func refreshEntry(sectionPath string, users []User, opts RefreshOptions) (*CandidateDir, *User) {
+	entry, user := ResolveCatalogEntry(sectionPath, users)
+	if entry == nil {
+		log.Infof("keeping user section as-is: %s", sectionPath)
+		return nil, nil
+	}
+	refreshConfigInputs(entry, user, sectionPath, opts)
+	return entry, user
+}
+
+// refreshConfigInputs warns about a section whose config inputs can't be guarded (it stays guarded:
+// dropping it would be worse) and, in the daemon's own refresh, which may write the tree, makes the
+// ones missing since install.
+func refreshConfigInputs(entry *CandidateDir, user *User, sectionPath string, opts RefreshOptions) {
+	if vetErr := entry.vetConfigInputs(sectionPath); vetErr != nil {
+		log.Warnf("%s stays guarded, but %v", sectionPath, vetErr)
+		return
+	}
+	if !opts.KeepExisting {
+		return
+	}
+	if seedErr := entry.SeedNarrowed(*user, sectionPath); seedErr != nil {
+		log.Warnf("refresh: %v", seedErr)
+	}
+}
+
 // RefreshSection re-expands one resource's section if it matches a catalog entry; false for a
 // user-added section. A live re-scan that comes back EMPTY for an encrypted section that listed
 // binaries is refused (vault locked, or this binary isn't the running daemon's): persisting it
@@ -83,15 +111,13 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	// The SECTION path is what the text helpers address: the group root for grouped sections.
 	sectionPath := r.EncryptionRootOrPath()
 	change = SectionChange{Section: sectionPath}
-	entry, user := ResolveCatalogEntry(sectionPath, users)
+	entry, user := refreshEntry(sectionPath, users, opts)
 	if entry == nil {
-		log.Infof("keeping user section as-is: %s", sectionPath)
 		return confText, change, false, nil
 	}
-
 	candidate := Candidate{User: *user, Entry: *entry, Path: sectionPath}
-	old := ParseSectionWhitelist(confText, sectionPath)
-	fresh, encrypted, err := opts.Scan(r, candidate.FilterExistingWhitelist)
+	old, oldScoped := ParseSectionWhitelist(confText, sectionPath), ParseSectionScoped(confText, sectionPath)
+	fresh, scoped, encrypted, err := scanSection(confText, sectionPath, r, &candidate, opts)
 	if err != nil {
 		return "", change, false, err
 	}
@@ -108,7 +134,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 			"binary — refusing to shrink the whitelist", sectionPath)
 	}
 
-	updated, err := SetSectionWhitelist(confText, sectionPath, fresh)
+	updated, err := setSectionLines(confText, sectionPath, fresh, scoped)
 	if err != nil {
 		return "", change, false, fmt.Errorf("patching section %s: %w", sectionPath, err)
 	}
@@ -121,12 +147,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 		return "", change, false, fmt.Errorf("moving the library directives of %s: %w", sectionPath, err)
 	}
 	migrated = SyncNarrows(migrated, sectionPath, entry, fresh)
-	freshPaths := make([]string, 0, len(fresh))
-	for _, b := range fresh {
-		freshPaths = append(freshPaths, b.Path)
-	}
-	change.Admitted = missingFrom(freshPaths, old)
-	change.Dropped = missingFrom(old, freshPaths)
+	change.Admitted, change.Dropped = lineChanges(fresh, old, scoped, oldScoped)
 	text = EnsureLibraryBlock(migrated, &block)
 	// Vanished lines: live view only. A locked vault hides every lib_dir inside it, and dropping a
 	// live one would leave that code tree writable. No lib_dir found in an encrypted section looks
@@ -185,12 +206,14 @@ func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path
 // crashReporters are crash-report helpers no entry whitelists, whatever their directory: Chromium's
 // handler copies the file --attachment names into its --database for any process that lets it
 // ptrace, and Firefox's reporter uploads whatever it is given as a dump. A crash leaves no report.
+// The one exception is a ScopedWhitelist line naming the reporter's own database (retiredScoped).
 var crashReporters = []string{"chrome_crashpad_handler", "crashhelper", "crashreporter"}
 
 func (c *CandidateDir) retired(u User, path string) bool {
-	if slices.Contains(crashReporters, filepath.Base(path)) {
-		return true
-	}
+	return slices.Contains(crashReporters, filepath.Base(path)) || c.retiredPattern(u, path)
+}
+
+func (c *CandidateDir) retiredPattern(u User, path string) bool {
 	return slices.ContainsFunc(c.Retired, func(p string) bool {
 		ok, err := filepath.Match(expandPlaceholders(p, u.Name, u.Home), path)
 		return err == nil && ok
@@ -210,7 +233,7 @@ func keepExisting(fresh []BinaryRule, r *daemonconfig.Resource) []BinaryRule {
 			if b.Link != "" {
 				line = b.Link
 			}
-			if b.LibBinary || have[line] {
+			if b.LibBinary || b.Scoped || have[line] {
 				continue
 			}
 			if _, err := os.Stat(line); err != nil {
@@ -262,7 +285,7 @@ func ParseSectionWhitelist(confText, resourcePath string) []string {
 			inSection = ok && headerPath == resourcePath
 			continue
 		}
-		if !inSection || trimmed == "" || strings.HasPrefix(trimmed, "#") || isLibDirectiveText(trimmed) {
+		if !inSection || trimmed == "" || strings.HasPrefix(trimmed, "#") || isStructureDirectiveText(trimmed) {
 			continue
 		}
 		if trimmed == "need_encryption: true" || trimmed == "need_encryption: false" ||

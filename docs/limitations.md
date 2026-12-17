@@ -17,7 +17,14 @@ tripwire: a CLI has more ways to print a secret than any list names.
 
 Programs that read a configuration file can disclose too: `ssh` and `sshd` print each line of a
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
-by root, the routes to a config of the caller's choosing. With `UpdateHostKeys`, `ssh` rewrites the
+by root, the routes to a config of the caller's choosing, and `ssh -E`, which appends `ssh`'s log
+to a file of the caller's choosing. `~/.ssh/config` and the files it includes are
+[`[narrow]`](config-reference.md#narrow-path) sections only `ssh` may read: no whitelisted program
+writes them (`ssh-keygen` writes a `-C` comment, newlines kept, to a `.pub` file that can be a link
+into the tree). Edit them through `edit-protected`. A `~/.ssh` whose config is a symlink, or
+includes a file outside `~/.ssh` (OrbStack, Colima and Lima add such an Include), is not guarded
+at all: anyone could write an `Include ~/.ssh/id_ed25519` into that file. `install` says so and
+leaves it out; a catalog refresh only warns about a `~/.ssh` already guarded. With `UpdateHostKeys`, `ssh` rewrites the
 known_hosts file it was told to use by copying every line to a temp file beside the name: the
 catalog refuses `ssh -o UserKnownHostsFile` in every spelling. With `AddKeysToAgent` (which
 `install` writes to `~/.ssh/config`), `ssh` hands each key it loads to the agent `SSH_AUTH_SOCK` or
@@ -74,6 +81,10 @@ sense of protection:
   withdraw commands, the authority changes and `program` spend with it for whoever runs them: more
   commands than launch rules can name. Keep the key on a hardware wallet (`usb://ledger`), or have
   the CLI ask for the seed phrase each time (`--keypair prompt://`) instead of keeping `id.json`.
+- **Foundry** (`~/.foundry`): `forge script` and `chisel` run their caller's Solidity, and its
+  `vm.readFile` reads any file the project's `foundry.toml` allows (`fs_permissions`), a keystore
+  included. Use `cast wallet` with a hardware wallet (`--ledger`, `--trezor`), or keep keystores
+  under a strong password.
 - **LND, Core Lightning** (`~/.lnd`, `~/.lightning`): `lnd` and `lightningd` started by another
   program, once the running node is stopped, open the real data directory and serve the node over
   that program's RPC.
@@ -85,7 +96,7 @@ sense of protection:
   "Save password" is off) or in a password manager.
 
 The installer and the daemon warn about a section an older catalog wrote for `rclone`, `kubectl`,
-`oc`, `helm`, `chezmoi`, `openvpn` or `dbeaver`, which now count as general tools (see below). Remove such a
+`oc`, `helm`, `chezmoi`, `openvpn`, `dbeaver`, `forge` or `chisel`, which now count as general tools (see below). Remove such a
 section, or keep it knowing what it doesn't stop.
 
 Python- and Node-launched tools are the opposite case: because a `#!` script runs as its
@@ -280,6 +291,10 @@ least-privilege hint.
   process that read protected content. Screen-sharing portals are allowed by default through
   [`[inspectors]`](config-reference.md#inspectors); other tools may break silently (see
   [Troubleshooting](troubleshooting.md#an-app-breaks-and-nothing-is-logged)).
+- **No core dumps.** A whitelisted program, or any process that read protected content, dies of
+  its crash signal without a core file, and `systemd-coredump` gets nothing
+  ([details](daemon.md#core-dumps)). A secret-free program still dumps. The daemon itself never
+  dumps either.
 - **Bun apps from desktop menus** still use `/tmp` and are denied their native library
   ([details](installation.md#bun-based-apps-opencode)).
 - **Refused launches.** Some commands of whitelisted programs run without their secrets, so they
@@ -296,6 +311,8 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | Program | What stops working | Why it is refused | Do instead |
 |---|---|---|---|
 | `ssh` | `-F <any file>`, in any option cluster (`-4F/tmp/c`), also in a remote command (`ssh host ls -F`) and through `GIT_SSH_COMMAND="ssh -F ..."` | `ssh` prints each line of a config it can't parse, a private key included | Put the settings in `~/.ssh/config`, or pass them as `-o Option=value` |
+| `ssh` | `-E <any file>`, in any option cluster | `ssh` appends its log to that file, its `argv[0]` first on a line: an `Include` of a key in `~/.ssh/config` | `-v` to stderr (`ssh -v host 2>log`) |
+| `ssh` | `HOME` set to anything but a login user's own home | `ssh` finds the relative Includes of `~/.ssh/config` below `$HOME`, so another `HOME` reads a config of the caller's that includes a key | Leave `HOME` alone, or pass settings as `-o Option=value` |
 | `ssh` | `-o UserKnownHostsFile=<any file>`, in any spelling (`-oUserKnownHostsFile`, `-o 'userknownhostsfile /dev/null'`), also `/dev/null`, which `vagrant ssh` passes | With `UpdateHostKeys`, `ssh` copies every line of that file, a key included when it is a link to one, to a temp file beside the name | Set `UserKnownHostsFile` in a `Host` block of `~/.ssh/config` (through `edit-protected`) |
 | `ssh` | `-o IdentityAgent`; `SSH_AUTH_SOCK` longer than 63 bytes, or set twice | With `AddKeysToAgent`, `ssh` hands each key it loads, private half included, to that agent | Set `IdentityAgent` in `~/.ssh/config` (through `edit-protected`); use the catalog's agent (`$XDG_RUNTIME_DIR/ssh-agent/socket`) |
 | `sshd` | Any run by a user other than root (`sshd -t -f <file>`) | `sshd -t -f` prints the file it names line by line | Run it as root |
@@ -311,7 +328,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | Firefox, Chrome, Chromium, Brave | Any profile outside the guarded tree: `--profile`, `--user-data-dir`, `-P` naming one elsewhere, another `HOME` or `XDG_CONFIG_HOME` | The profile's `user.js` or extensions would run in the whitelisted browser | Nothing to change: a test or automation profile runs, only without the real profile's secrets |
 | Browsers | `--log-net-log`, `--net-log-capture-mode`, `--ssl-key-log-file`, `SSLKEYLOGFILE`, Firefox's `MOZ_LOG` / `-MOZ_LOG`, `MOZ_LOG_MODULES`, `NSPR_LOG_MODULES` | The log holds cookies or the TLS keys | Debug on a separate profile |
 | Firefox | `-xpcshell`, `-app`, `XUL_APP_FILE` | Firefox would run its caller's script or application with chrome privileges, which read any file | Run XPCShell tests from a separate Firefox build or install |
-| Browsers and Electron apps (VS Code, Discord, Signal, Antigravity) | Crash reports: `chrome_crashpad_handler` and Firefox's crash reporter can't open their database in the guarded tree, so a crash leaves no report and the attempt logs a denial | The handler copies any file its caller names (`--attachment`) into its database; Firefox's reporter uploads any file it is given as a dump | Reproduce the crash on a separate profile with the daemon stopped |
+| Browsers and Electron apps (VS Code, Signal, Antigravity) | Crash reports: `chrome_crashpad_handler` and Firefox's crash reporter can't open their database in the guarded tree, so a crash leaves no report and the attempt logs a denial. Discord's handler opens only its own `Crashpad` database, refused `--attachment`, `--trace-parent-with-exception` and `--monitor-self-argument`, and gets no network: it can't upload a report or move one out. It can't read the memory of a Discord process that read a token, so its reports are mostly empty | The handler copies any file its caller names (`--attachment`) into its database; Firefox's reporter uploads any file it is given as a dump | Reproduce the crash on a separate profile with the daemon stopped |
 | Browsers, Electron apps | `--proxy-server`, `--proxy-pac-url`, `--ignore-certificate-errors*` | The app would send its cookies and tokens to the caller's server | Use the desktop's proxy settings |
 | Browsers, Electron apps | `--load-extension`, `--disable-extensions-except`, `--pack-extension`, `--remote-debugging-*`, `--inspect*` | They run code of the caller's choosing in the app | Install extensions from the store; debug on a separate profile |
 | Steam | `-cef-enable-debugging`, `-devtools-port`, `-opendevtools`, `-dev`; creating `.cef-enable-remote-debugging` or `steam_dev.cfg` in `~/.local/share/Steam` | They open the client's UI to a debugger, or serve its JavaScript from local files | Client mods that need the debugger (Millennium) don't work; nothing else changes |
@@ -324,7 +341,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `opencode` | `debug`, `db`, `export`, `serve`, `web`, `acp`, `--port`, `--hostname`, `--mdns`, `--cors`: an editor's ACP integration (Zed) and IDE plugins talking to `opencode serve` | They print files, the config, the database or sessions, or start a server that serves any file to any local client | Use the TUI or `opencode run`; run the server only with the daemon stopped |
 | `codex` | Run as `apply_patch` or `applypatch`, `--codex-run-as-apply-patch`, `--codex-run-as-fs-helper`, `app-server`, `exec-server`, `remote-control`: the Codex IDE extension and desktop app, which drive `codex app-server` | `codex` is also its own patch tool and a file helper, which copy or print any file it reads; its servers serve any file to their client | Use the TUI or `codex exec`; run the app server only with the daemon stopped |
 | VS Code (and forks), JetBrains IDEs, Discord, Insomnia, `gnome-keyring-daemon` | `HOME`, `XDG_CONFIG_HOME` or `XDG_DATA_HOME` set to another directory than the user's own; JetBrains' `XDG_CACHE_HOME`; VS Code's `VSCODE_EXTENSIONS`, `VSCODE_PORTABLE`, `VSCODE_APPDATA` | The app would load extensions, plugins, vmoptions, a startup script or modules from its caller's directory; the keyring would keep new secrets there | Keep the defaults; a user added after the daemon started needs `systemctl reload app-listener-daemon` |
-| JetBrains IDEs, Sublime Text, `pi`, `opencode`, `codex` | `installPlugins`, `ideScript`, `mcpServer`, `inspect`; `subl --command`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE, run commands from Sublime's palette; keep these in the app's own config |
+| JetBrains IDEs, Sublime Text, `pi`, `opencode`, `codex` | `installPlugins`, `installFrontendPlugins`, `ideScript`, `mcpServer`, `inspect`, `qodana`, `duplocate`, `dump-shared-index`, the remote development hosts (`remoteDevHost`, `serverMode`, `splitMode`, `cwmHost`); `subl --command`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE, run commands from Sublime's palette; keep these in the app's own config |
 | Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
 
 ## Project status

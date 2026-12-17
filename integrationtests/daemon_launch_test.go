@@ -89,6 +89,8 @@ func (s *IntegrationSuite) TestDaemon_LaunchScan_RiskyLaunchRefusedSecretAndCode
 		{"a risky NODE_OPTIONS token after an allowed one", "NODE_OPTIONS='--max-old-space-size=4096 --import=/tmp/x.mjs'",
 			launchProbe, nil},
 		{"NODE_PATH", "NODE_PATH=/tmp/mods", launchProbe, nil},
+		// A pkg-built Node (the Bitwarden CLI) runs as plain node with it: `bw -e <script>`.
+		{"PKG_EXECPATH", "PKG_EXECPATH=PKG_INVOKE_NODEJS", launchProbe, nil},
 		{"--inspect", "", launchProbe, []string{"--inspect=9229"}},
 		{"--inspect-brk", "", launchProbe, []string{"--inspect-brk"}},
 		{"--remote-debugging-port", "", launchProbe, []string{"--remote-debugging-port=9222"}},

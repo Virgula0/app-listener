@@ -63,6 +63,10 @@ type CandidateDir struct {
 	// set. Empty = plain per-RelPath watch. Only valid with exactly one RelPaths entry;
 	// home-relative, same %HOME% expansion as whitelist entries.
 	WatchRelPaths []string
+	// ScopedWhitelist whitelists binaries on ONE WatchRelPaths entry each (`scoped_binary` lines): that
+	// rel path -> binary pattern -> events, as Whitelist. For a helper that must open one guarded tree
+	// and has no business in the others (Discord's crash handler and its Crashpad database).
+	ScopedWhitelist map[string]map[string][]string
 	// SeedWatchPaths are WatchRelPaths entries the app loads code or trust decisions from, made as the
 	// user when missing ("" = a 0700 directory, else a 0600 file holding the value) so they are guarded
 	// from the start: one made after install would sit outside every watch.
@@ -78,6 +82,11 @@ type CandidateDir struct {
 	// made: one missing is left out until a refresh finds it, its files staying under the location's
 	// list.
 	Readable map[string]map[string][]string
+	// ConfigInputs lists what of a location the app parses as configuration and no whitelisted
+	// binary may write (location-relative path -> directory?), each a [narrow] granting ConfigReaders,
+	// made when missing (a 0700 directory, a file holding a newline). An error refuses the location.
+	ConfigInputs  func(location string) (map[string]bool, error)
+	ConfigReaders map[string][]string
 	// Libs are extra libraries the entry's whitelisted binaries may load (`allow_lib`). Only needed
 	// for user-writable libraries at FIXED paths an app dlopen()s: root-owned system libs are
 	// auto-trusted and in-tree ones trusted by location. %HOME%/%USER% expand. Per-launch ephemeral
@@ -177,6 +186,15 @@ var homeRelocation = []daemonconfig.LaunchRule{{Env: "HOME"}, {Env: "XDG_CONFIG_
 var vscodeRules = slices.Concat(homeRelocation, []daemonconfig.LaunchRule{
 	{Env: "VSCODE_EXTENSIONS"}, {Env: "VSCODE_PORTABLE"}, {Env: "VSCODE_APPDATA"},
 })
+
+// crashpadHandlerRules: Crashpad's handler copies the file --attachment names into its --database
+// with every report, dumps the process --trace-parent-with-exception names, and passes
+// --monitor-self-argument to the handler watching it. getopt_long takes any unique prefix (--at,
+// --t, --monitor-self-ar). Not --url or --database: Discord passes both (uploads stay off in
+// settings.dat, which only the handler and Discord write).
+var crashpadHandlerRules = []daemonconfig.LaunchRule{
+	deny("--at[tachment]"), deny("--t[race-parent-with-exception]"), deny("--monitor-self-ar[gument]"),
+}
 
 // sshdRootOnly: sshd prints every line of the config -f names (`sshd -t -f ~/.ssh/id_ed25519`); only
 // root runs the server and its session and auth helpers.
@@ -316,14 +334,22 @@ var Catalog = []CandidateDir{
 			"/usr/lib/ssh/ssh-pkcs11-helper":       nil,
 			"/usr/lib/openssh/ssh-session-cleanup": nil,
 		},
+		// ssh prints every line of a config it can't parse (a key it Includes too): only ssh reads the
+		// config and what it Includes, and nothing writes them (see sshConfigInputs).
+		ConfigInputs:  sshConfigInputs,
+		ConfigReaders: map[string][]string{"ssh": {"READ"}},
 		LaunchRules: map[string][]daemonconfig.LaunchRule{
 			// -F: a config file of the caller's choosing, whose every line a parse error prints (a key).
 			// UserKnownHostsFile: with UpdateHostKeys, ssh copies every line of that file (a link to a
 			// key) to a temp file beside the name, then renames it over the link. IdentityAgent: with
 			// AddKeysToAgent, ssh hands each key it loads to that agent. So with SSH_AUTH_SOCK naming
 			// no guarded agent socket (the daemon's allowedEnv) its dial there must reach one (Dial).
-			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "F", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
-				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true}},
+			// -E appends ssh's log, its argv[0] first on a line, to the file it names: an Include there.
+			// HOME: ssh globs a relative or ~/ Include of the user's config against it, not the passwd
+			// home sshConfigInputs guards (only a login user's own passes, homeEnv).
+			"ssh": {{Short: &daemonconfig.ShortOpts{Deny: "EF", Args: "BbcDEeFIiJLlmOoPpQRSWw", Line: "o"}},
+				{Keyword: "UserKnownHostsFile"}, {Keyword: "IdentityAgent"}, {Env: "SSH_AUTH_SOCK", Dial: true},
+				{Env: "HOME"}},
 			// -R/-H rewrite the known_hosts file -f names, copying every line (a key's too) to a temp file
 			// beside that name: a link outside the tree lands the copy there. Without -f it's ~/.ssh's own.
 			// -c/-p save the key to its name after a prompt (from stdin without -f): a link swapped
@@ -795,9 +821,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/geth": nil}},
 	// No LND or Core Lightning: lnd and lightningd started by anyone run on the real datadir for
 	// their caller, the macaroons and hsm_secret included (docs/limitations.md).
-	// Binaries live inside the guarded dir next to the keystores: glob needed.
-	{Name: "Foundry", RelPaths: []string{".foundry"},
-		Whitelist: map[string][]string{"%HOME%/.foundry/bin/*": nil}},
+	// No ~/.foundry entry: forge script and chisel run their caller's Solidity, whose vm.readFile
+	// reads any file a foundry.toml of the caller's (fs_permissions) allows, the keystores included.
 	{Name: "KDE Wallet", RelPaths: []string{".local/share/kwalletd"},
 		Whitelist: map[string][]string{"/usr/bin/kwalletd5": nil, "/usr/bin/kwalletd6": nil, "/usr/bin/kwalletmanager5": nil, "/usr/bin/kwalletmanager6": nil}},
 
@@ -872,6 +897,11 @@ var Catalog = []CandidateDir{
 			// Versioned app dir; the wildcard covers every release.
 			"%HOME%/.config/discord/*/chrome-sandbox": nil,
 		},
+		// Discord aborts (SIGTRAP) when its crash handler can't open its --database. Crashpad only:
+		// on the other trees --attachment would copy Cookies or Local Storage into a report.
+		ScopedWhitelist: map[string]map[string][]string{
+			".config/discord/Crashpad": {"%HOME%/.config/discord/*/chrome_crashpad_handler": nil},
+		},
 		// The versioned app dirs hold code the whitelisted Discord runs (resources/app.asar, modules/,
 		// V8 snapshots): read-only to everything but Discord, and only Discord may create one (the
 		// app-* name is reserved). Inside the vault, so deferred until it is unlocked.
@@ -881,7 +911,8 @@ var Catalog = []CandidateDir{
 		// installer.db): a writer only, never a reader of the secrets.
 		LibDirWriters: []string{"%HOME%/.config/discord/*/Discord",
 			"/usr/share/discord/updater_bootstrap", "/opt/discord/updater_bootstrap"},
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"Discord": homeRelocation},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"Discord": homeRelocation,
+			"chrome_crashpad_handler": crashpadHandlerRules},
 		// The updater's inputs (settings.json names the update endpoint, installer.db what is
 		// installed): steering them makes the real updater install chosen code with genuine
 		// provenance. Readable, but only Discord's binaries may write them.
@@ -1085,13 +1116,18 @@ func jetbrainsLauncherPaths() []string {
 }
 
 // jetbrainsStarters: application starters that run the caller's code or files in a fresh IDE
-// (an internal one is only left out of --list-commands): installPlugins installs a plugin from any
-// repository, ideScript runs script files in the IDE, mcpServer serves a project's files headless,
-// inspect analyzes a caller's project, whose content roots can hold the config, into reports quoting
-// what it flags. A running IDE takes the same command lines from anyone over <system dir>/.port,
-// unauthenticated, which no launch rule sees.
+// (an internal one is only left out of --list-commands): installPlugins and installFrontendPlugins
+// install a plugin from any repository, ideScript runs script files in the IDE, mcpServer serves a
+// project's files headless, inspect, qodana and duplocate analyze a caller's project, whose content
+// roots can hold the config, into reports quoting what they flag, dump-shared-index writes out its
+// index. The remote-dev and Code With Me hosts serve the IDE, editor included, to whoever holds the
+// join link they print. A running IDE takes the same command lines from anyone over
+// <system dir>/.port, unauthenticated, which no launch rule sees.
 var jetbrainsStarters = []daemonconfig.LaunchRule{
-	deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect"),
+	deny("installPlugins"), deny("installFrontendPlugins"), deny("ideScript"), deny("mcpServer"),
+	deny("inspect"), deny("qodana"), deny("duplocate"), deny("dump-shared-index"),
+	deny("remoteDevHost"), deny("serverMode"), deny("splitMode"), deny("rdserver-headless"),
+	deny("cwmHost"), deny("cwmHostNoLobby"),
 }
 
 // jetbrainsLaunchRules: the starters, and homeRelocation: the launcher finds the user's vmoptions
@@ -1401,9 +1437,14 @@ func Discover(user User) []Candidate {
 			continue
 		}
 		for _, path := range entry.PathsFor(home, user.Name) {
-			if _, err := os.Lstat(path); err == nil {
-				out = append(out, Candidate{User: user, Entry: *entry, Path: path})
+			if _, err := os.Lstat(path); err != nil {
+				continue
 			}
+			if err := entry.vetConfigInputs(path); err != nil {
+				log.Warnf("not guarding %s: %v", path, err)
+				continue
+			}
+			out = append(out, Candidate{User: user, Entry: *entry, Path: path})
 		}
 	}
 	return out
@@ -1584,6 +1625,34 @@ func (c *Candidate) FilterExistingWhitelist() []BinaryRule {
 	return slices.DeleteFunc(c.existingWhitelist(), func(r BinaryRule) bool {
 		return ebpf.IsScript(r.Path)
 	})
+}
+
+// ScopedRule is one `scoped_binary` line: the rule whitelisted on the Watch path alone.
+type ScopedRule struct {
+	Watch string
+	BinaryRule
+}
+
+// FilterExistingScoped expands the entry's ScopedWhitelist as FilterExistingWhitelist does, for the
+// watch paths among watchPaths only: a scope its section doesn't declare would not parse.
+func (c *Candidate) FilterExistingScoped(watchPaths []string) []ScopedRule {
+	rels := make([]string, 0, len(c.Entry.ScopedWhitelist))
+	for rel := range c.Entry.ScopedWhitelist {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	var out []ScopedRule
+	for _, rel := range rels {
+		watch := filepath.Join(c.User.Home, expandPlaceholders(rel, c.User.Name, c.User.Home))
+		if !slices.Contains(watchPaths, watch) {
+			continue
+		}
+		one := Candidate{User: c.User, Entry: CandidateDir{Name: c.Entry.Name, Whitelist: c.Entry.ScopedWhitelist[rel]}}
+		for _, r := range one.FilterExistingWhitelist() {
+			out = append(out, ScopedRule{Watch: watch, BinaryRule: r})
+		}
+	}
+	return out
 }
 
 // existingWhitelist drops missing entries and expands globs (*, ?, [) to existing matches,

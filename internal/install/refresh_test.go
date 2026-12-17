@@ -488,3 +488,130 @@ func TestRefreshCatalogDropsCrashReporters(t *testing.T) {
 		}
 	}
 }
+
+// discordVault is a Discord profile whose Crashpad and Local Storage are guarded watch paths of one
+// section listing Discord and its crash handler: the handler line an older catalog wrote.
+func discordVault(t *testing.T, scopedLines string) (home, conf, discord, handler, crashpad, storage string) {
+	t.Helper()
+	home = t.TempDir()
+	prof := filepath.Join(home, ".config/discord")
+	app := filepath.Join(prof, "app-1.0.175")
+	crashpad, storage = filepath.Join(prof, "Crashpad"), filepath.Join(prof, "Local Storage")
+	for _, d := range []string{app, crashpad, storage} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	discord, handler = filepath.Join(app, "Discord"), filepath.Join(app, "chrome_crashpad_handler")
+	for _, f := range []string{discord, handler} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf = "[watch \"" + prof + "\"]\nwatch: \"" + storage + "\"\nwatch: \"" + crashpad + "\"\n\"" + discord +
+		"\"\n\"" + handler + "\"\n" + scopedLines + "need_encryption: false\n"
+	return home, conf, discord, handler, crashpad, storage
+}
+
+func parsedAt(t *testing.T, text, path string) []string {
+	t.Helper()
+	cfg, err := daemonconfig.Parse([]byte(text))
+	if err != nil {
+		t.Fatalf("refreshed config does not parse: %v\n%s", err, text)
+	}
+	for i := range cfg.Resources {
+		if r := &cfg.Resources[i]; r.Path == path {
+			var out []string
+			for _, b := range append(r.Binaries, r.PendingBinaries...) {
+				out = append(out, b.Path)
+			}
+			return out
+		}
+	}
+	t.Fatalf("no resource %s:\n%s", path, text)
+	return nil
+}
+
+// Discord's crash handler opens its own --database (Crashpad) at start and Discord aborts (SIGTRAP)
+// when it can't: the refresh whitelists it on Crashpad alone, never on the section's other trees,
+// and still drops a crash reporter scoped anywhere else.
+func TestRefreshCatalogScopesDiscordCrashpadHandler(t *testing.T) {
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, tc := range []struct {
+		legacy bool
+		keep   bool
+	}{{true, true}, {true, false}, {false, true}, {false, false}} {
+		keep := tc.keep
+		home, conf, discord, handler, crashpad, storage := discordVault(t, "")
+		if !tc.legacy {
+			// A hand-written crash reporter scoped to a token store goes like any crash reporter line.
+			conf = strings.Replace(conf, "\""+handler+"\"\n", "scoped_binary \""+storage+"\" \""+handler+"\"\n", 1)
+		}
+		cfg, err := daemonconfig.Parse([]byte(conf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil {
+			t.Fatalf("KeepExisting=%v: %v", keep, err)
+		}
+		if got := parsedAt(t, text, crashpad); !reflect.DeepEqual(got, []string{discord, handler}) {
+			t.Errorf("KeepExisting=%v: Crashpad whitelists %v, want Discord and its handler:\n%s", keep, got, text)
+		}
+		if got := parsedAt(t, text, storage); !reflect.DeepEqual(got, []string{discord}) {
+			t.Errorf("KeepExisting=%v: Local Storage whitelists %v, want Discord alone:\n%s", keep, got, text)
+		}
+		if n := strings.Count(text, handler); n != 1 {
+			t.Errorf("KeepExisting=%v: %s on %d lines, want one scoped line:\n%s", keep, handler, n, text)
+		}
+		// Idempotent: a second refresh of the result changes nothing.
+		cfg2, err := daemonconfig.Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, _, err := RefreshCatalog(text, cfg2, []User{{Name: "u", Home: home}},
+			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
+		if err != nil || again != text {
+			t.Errorf("KeepExisting=%v: second refresh err=%v changed\n%s\ninto\n%s", keep, err, text, again)
+		}
+	}
+}
+
+// A scoped line is written only for a watch path the section declares (else the config would not
+// parse), and a refused admission keeps it out like any new whitelist line.
+func TestRefreshCatalogScopedLineNeedsWatchPathAndAdmission(t *testing.T) {
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	home, conf, _, handler, crashpad, _ := discordVault(t, "")
+	unscoped := strings.Replace(conf, "watch: \""+crashpad+"\"\n", "", 1)
+	cfg, err := daemonconfig.Parse([]byte(unscoped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, err := RefreshCatalog(unscoped, cfg, []User{{Name: "u", Home: home}},
+		RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, handler) {
+		t.Errorf("handler written with no Crashpad watch path:\n%s", text)
+	}
+
+	cfg, err = daemonconfig.Parse([]byte(conf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(_ User, b BinaryRule) bool { return filepath.Base(b.Path) != "chrome_crashpad_handler" }
+	text, _, err = RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		RefreshOptions{Live: true, KeepExisting: true, Scan: plain, Admit: refuse})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, handler) {
+		t.Errorf("refused admission still scoped the handler:\n%s", text)
+	}
+}

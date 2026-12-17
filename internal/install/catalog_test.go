@@ -1082,12 +1082,16 @@ func TestRuntimeServersGateTheOffer(t *testing.T) {
 	}
 }
 
-// A rule sits beside the binary it judges: its key is the basename of one of the entry's lines.
+// A rule sits beside the binary it judges: its key is the basename of one of the entry's lines
+// (whitelist or scoped).
 func TestCatalogLaunchRulesKeyedByWhitelistBasename(t *testing.T) {
 	for _, entry := range Catalog {
+		lines := slices.Collect(maps.Keys(entry.Whitelist))
+		for _, scoped := range entry.ScopedWhitelist {
+			lines = slices.AppendSeq(lines, maps.Keys(scoped))
+		}
 		for name, rules := range entry.LaunchRules {
-			if len(rules) == 0 || !slices.ContainsFunc(slices.Collect(maps.Keys(entry.Whitelist)),
-				func(p string) bool { return filepath.Base(p) == name }) {
+			if len(rules) == 0 || !slices.ContainsFunc(lines, func(p string) bool { return filepath.Base(p) == name }) {
 				t.Errorf("%s: launch rules for %q, no whitelisted binary of that name (or no rule)", entry.Name, name)
 			}
 			for _, r := range rules {
@@ -1121,7 +1125,11 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		"solana", "solana-keygen",
 		// dbeaver's picocli expands @argfiles, so `-translate-sql-script dialect,<file>` (prints the
 		// file) hides from every argv rule; its OSGi configuration area sits in unguarded ~/.eclipse.
-		"dbeaver"}
+		"dbeaver",
+		// forge script and chisel run their caller's Solidity: vm.readFile reads what its foundry.toml allows.
+		"forge", "chisel"}
+	// Foundry whitelisted its tools through a bin/* glob, which names none of them.
+	dirOut := []string{".foundry"}
 	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
 	// the client of its own port.
 	fileOut := []string{"adb"}
@@ -1130,6 +1138,11 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		for p := range c.Whitelist {
 			if slices.Contains(out, filepath.Base(p)) || len(c.Ports) == 0 && slices.Contains(fileOut, filepath.Base(p)) {
 				t.Errorf("%s whitelists %s", c.Name, p)
+			}
+		}
+		for _, rel := range c.RelPaths {
+			if slices.Contains(dirOut, rel) {
+				t.Errorf("%s guards %s", c.Name, rel)
 			}
 		}
 	}
@@ -1179,6 +1192,12 @@ func TestCatalogRetiredPatternsAreNotProduced(t *testing.T) {
 // Extension loaders, env and config flags that redirect an agent's token or load a config of its
 // caller's choosing, a multicall's embedded tools, and a browser's headless and remote-control switches.
 func TestCatalogAgentLaunchRules(t *testing.T) {
+	// The remote-dev and Code With Me hosts serve the IDE, editor included, to whoever holds the join
+	// link they print; qodana, duplocate and dump-shared-index write out what they read of a project.
+	jetbrainsWant := []daemonconfig.LaunchRule{deny("installPlugins"), deny("ideScript"), deny("mcpServer"),
+		deny("inspect"), deny("installFrontendPlugins"), deny("remoteDevHost"), deny("serverMode"),
+		deny("splitMode"), deny("rdserver-headless"), deny("cwmHost"), deny("cwmHostNoLobby"), deny("qodana"),
+		deny("duplocate"), deny("dump-shared-index")}
 	has := func(name string, want daemonconfig.LaunchRule) bool {
 		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool {
 			return r.Env == want.Env && r.Argv0 == want.Argv0 && slices.Equal(r.Words, want.Words) && !r.Warn &&
@@ -1191,10 +1210,12 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 			deny("debug"), deny("db"), deny("export"), deny("serve"), deny("web"), deny("acp"),
 			deny("--port"), deny("--hostname"), deny("--mdns"), deny("--cors")},
 		"codex": {{Env: "OPENAI_BASE_URL"}},
+		// ssh globs the user config's relative Includes against HOME.
+		"ssh": {{Env: "HOME"}},
 		"claude": {{Argv0: "rg"}, {Argv0: "ugrep"}, {Argv0: "ug"}, {Argv0: "bfs"}, {Env: "ARGV0"},
 			{Env: "ANTHROPIC_BASE_URL"}, {Env: "CLAUDE_CODE_ARGS_FROM_ENV"}, deny("--settings"), deny("--args-from-env")},
-		"idea":   {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
-		"studio": {deny("installPlugins"), deny("ideScript"), deny("mcpServer"), deny("inspect")},
+		"idea":   jetbrainsWant,
+		"studio": jetbrainsWant,
 		// --command runs an editor command (open_file, select_all, copy: the file on the clipboard).
 		"sublime_text": flagRules(false, "--command"),
 		// .NET host and runtime knobs that load the caller's code into the process.
@@ -1430,6 +1451,23 @@ func TestCatalogBitwardenCLI(t *testing.T) {
 	for p := range bw.Whitelist {
 		if strings.HasPrefix(p, "/snap/") {
 			t.Errorf("Bitwarden CLI whitelists %s: snap runs every snap", p)
+		}
+	}
+}
+
+// A scope is one of the entry's watch paths and its binary no whitelist line: the daemon refuses
+// the config otherwise.
+func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
+	for _, entry := range Catalog {
+		for rel, bins := range entry.ScopedWhitelist {
+			if !slices.Contains(entry.WatchRelPaths, rel) {
+				t.Errorf("%s: scoped to %s, not one of its WatchRelPaths", entry.Name, rel)
+			}
+			for bin := range bins {
+				if _, dup := entry.Whitelist[bin]; dup {
+					t.Errorf("%s: %s is scoped to %s and whitelisted everywhere", entry.Name, bin, rel)
+				}
+			}
 		}
 	}
 }

@@ -12,7 +12,8 @@ install wizard writes the file for you from the [catalog](catalog.md).
 - [Sections at a glance](#sections-at-a-glance)
 - [Binary lines and events](#binary-lines-and-events)
 - [`[watch <path>]`](#watch-path): a protected directory or file
-  ([`need_encryption`](#need_encryption), [`watch:`](#watch), [`runtime:`](#runtime))
+  ([`need_encryption`](#need_encryption), [`watch:`](#watch), [`scoped_binary`](#scoped_binary),
+  [`runtime:`](#runtime))
 - [`[port tcp/<n>]`](#port-tcpn): a loopback TCP service
 - [`[secret_service]`](#secret_service) and [`[secret <name>]`](#secret-name): keyring items
 - [`[libraries "<name>"]`](#libraries-name): library trust
@@ -56,7 +57,7 @@ need_encryption: true
 
 | Header | Guards | Takes |
 |---|---|---|
-| [`[watch <path>]`](#watch-path) | a directory (recursively) or one file | binary lines, `need_encryption`, `watch:`, `runtime:` |
+| [`[watch <path>]`](#watch-path) | a directory (recursively) or one file | binary lines, `need_encryption`, `watch:`, `scoped_binary`, `runtime:` |
 | [`[narrow <path>]`](#narrow-path) | a subtree of a `[watch]` tree, by a narrower whitelist | binary lines |
 | [`[readable <path>]`](#readable-path) | a file or subtree of a `[watch]` tree every process may read | binary lines |
 | [`[port tcp/<n>]`](#port-tcpn) | a TCP port on loopback | binary lines (`CONNECT`, `MKNOD`) |
@@ -170,6 +171,34 @@ without guarding the whole directory.
   section path and `<path>` is refused.
 - A `watch:` path hidden by a locked vault is checked again after the daemon unlocks it.
 - Each path once per section.
+
+### `scoped_binary`
+
+```ini
+[watch /home/alice/.config/discord]
+need_encryption: true
+watch: "/home/alice/.config/discord/Local Storage"
+watch: /home/alice/.config/discord/Crashpad
+/home/alice/.config/discord/app-1.0.175/Discord
+scoped_binary /home/alice/.config/discord/Crashpad /home/alice/.config/discord/app-1.0.175/chrome_crashpad_handler
+```
+
+`scoped_binary <watch path> <binary> [EVENTS]` whitelists `<binary>` on one `watch:` path of the
+section only. A binary line reaches every `watch:` path. Use this for a helper that must open
+one of the trees and nothing else in the section. The catalog writes one for Discord's crash
+handler: Discord aborts when the handler can't open its own database (`Crashpad`), and on the
+other trees the handler's `--attachment` option would copy cookies or tokens into a crash report.
+The handler itself also gets no network and can't move or link a file out of the tree it reads
+([details](binary-trust.md#launch-rules)).
+
+- `<watch path>` is one clean absolute path, exactly one of the section's `watch:` paths (in any
+  order in the section). A section without `watch:` lines refuses the directive.
+- `<binary>` and its events are read like a [binary line](#binary-lines-and-events). An unreadable
+  binary is checked again after the vault unlocks, on that path only.
+- The binary may not also be a binary line of the section, and each pair once per section.
+- Refused in `[narrow]`, `[readable]`, `[port]`, `[secret]`, `runtime:` and `[libraries]` sections.
+- A daemon older than this directive refuses the whole config, so going back to an older version
+  needs the lines removed first.
 
 ### `runtime:`
 

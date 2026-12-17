@@ -24,18 +24,22 @@ type inodeID [2]uint64
 // reserved before may hold a plant that predates its reservation: openBunTmp replaces it first. The
 // root goes to SetGlobReservations as /proc/self/fd/N, so the inode reserved is the one vetted, not
 // whatever a rename put at the path meanwhile. A dir that can't be vetted stays unreserved (its
-// .bun-* libraries untrusted, the Bun app denied).
-func (m *trustManager) reserveGlobs(r guard.GlobReservations, bun []install.User) error {
+// .bun-* libraries untrusted, the Bun app denied). Anchored roots are pinned too (pinAnchored).
+func (m *trustManager) reserveGlobs(r guard.GlobReservations, pin pinnedRoots) error {
 	pinned := r
 	pinned.Roots = maps.Clone(r.Roots)
 	vetted := make(map[inodeID]bool)
 	var open []*bunTmp
+	anchored := pinAnchored(&pinned, pin.anchored)
 	defer func() {
 		for _, t := range open {
 			t.f.Close()
 		}
+		for _, p := range anchored {
+			p.close()
+		}
 	}()
-	for _, u := range bun {
+	for _, u := range pin.bun {
 		path := install.BunTmpDir(u.Home)
 		bits := pinned.Roots[path]
 		delete(pinned.Roots, path)
@@ -54,6 +58,9 @@ func (m *trustManager) reserveGlobs(r guard.GlobReservations, bun []install.User
 		return err
 	}
 	m.bunRoots = vetted
+	for _, p := range anchored {
+		p.handOver()
+	}
 	for _, t := range open {
 		if !t.renewed {
 			continue

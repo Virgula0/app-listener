@@ -117,6 +117,10 @@ func planFrom(spec *Spec, root string, st *stage) (*Plan, error) {
 			return nil, fmt.Errorf("refusing the run's changes to %s: %w", p.libs[i].dir, err)
 		}
 	}
+	// After every check: the whole run is judged, only what it would change is committed.
+	if err := p.dropSettled(); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 

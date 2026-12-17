@@ -363,8 +363,8 @@ func (m *trustManager) applyTrustSet(cfg *daemonconfig.Config, binaries, libs []
 	if err != nil {
 		return fmt.Errorf("listing users for reserved glob names: %w", err)
 	}
-	reservations, bun := buildGlobReservations(cfg, users)
-	if err := m.reserveGlobs(reservations, bun); err != nil {
+	reservations, pin := buildGlobReservations(cfg, users)
+	if err := m.reserveGlobs(reservations, pin); err != nil {
 		return fmt.Errorf("reserving glob names: %w", err)
 	}
 	warnUntrustedLibs(rejected, dirs, reservations)

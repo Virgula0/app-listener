@@ -14,11 +14,12 @@ import (
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
-// guard_unix_roles values (guard.bpf.c UNIX_CONFINED / UNIX_AGENT / UNIX_AGENT_CLIENT).
+// guard_unix_roles values (guard.bpf.c UNIX_CONFINED / UNIX_AGENT / UNIX_AGENT_CLIENT / HELPER_CONFINED).
 const (
 	unixConfined    uint8 = 1
 	unixAgent       uint8 = 2
 	unixAgentClient uint8 = 4
+	helperConfined  uint8 = 8
 )
 
 // ConnectConfinedNames are whitelisted binaries that may unix-connect only to a socket bound inside
@@ -37,6 +38,12 @@ var AgentClientNames = []string{"ssh"}
 // match (never another file) only lets that inode read what the confined client sends.
 var AgentNames = []string{"ssh-agent", "gpg-agent", "gcr-ssh-agent", "1password"}
 
+// HelperConfinedNames are whitelisted helpers that connect no socket (a unix one included: libcurl
+// reaches a SOCKS proxy over one), send only on inherited unix channels, and move or link no guarded
+// file out of every guarded tree: Discord's crash handler reads every report of whatever --database
+// it is given, a fake one leading into Crashpad included, and would upload or move them out.
+var HelperConfinedNames = []string{"chrome_crashpad_handler"}
+
 // maxUnixRoles mirrors guard_unix_roles's max_entries in guard.bpf.c.
 const maxUnixRoles = 64
 
@@ -50,7 +57,7 @@ type heldRole struct {
 }
 
 // confineConnect lists key in guard_unix_roles when path, or the file it resolves to, has a
-// ConnectConfinedNames, AgentClientNames or AgentNames name. Called before the allow row is written, so no moment
+// ConnectConfinedNames, AgentClientNames, AgentNames or HelperConfinedNames name. Called before the allow row is written, so no moment
 // admits a confined binary unconfined.
 func confineConnect(key GuardInodeKey, path string) error {
 	role := unixRole(path) | unixRole(canonicalBinaryPath(path))
@@ -108,6 +115,9 @@ func unixRole(path string) uint8 {
 	}
 	if slices.Contains(AgentClientNames, filepath.Base(path)) {
 		r |= unixAgentClient
+	}
+	if slices.Contains(HelperConfinedNames, filepath.Base(path)) {
+		r |= helperConfined
 	}
 	return r
 }

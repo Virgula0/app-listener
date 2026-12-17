@@ -157,6 +157,8 @@ func TestLaunchRulesJudgeRuntimes(t *testing.T) {
 		{"vscode install extension", electron, []string{"code", "--install-extension", "/tmp/e.vsix"}, nil, true},
 		{"node env file", electron, []string{"node", "--env-file=/tmp/.env"}, nil, true},
 		{"node repl module", electron, []string{"node"}, []string{"NODE_REPL_EXTERNAL_MODULE=/tmp/m.js"}, true},
+		{"pkg as node", electron, []string{"bw", "-e", "x"}, []string{"PKG_EXECPATH=PKG_INVOKE_NODEJS"}, true},
+		{"pkg fork entry", electron, []string{"bw", "/tmp/x.js"}, []string{"PKG_EXECPATH=/usr/bin/bw"}, true},
 		{"logging to a file", electron, []string{"code", "--enable-logging=file", "--log-file=/tmp/l"}, nil, false},
 		{"bun app, plain", bunApp, []string{"opencode", "--print", "-e", "x"}, []string{"HOME=/h"}, false},
 		{"bun app, be bun", bunApp, []string{"opencode", "-e", "x"}, []string{"BUN_BE_BUN=1"}, true},
