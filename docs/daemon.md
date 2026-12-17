@@ -171,6 +171,11 @@ same list is in `/run/app-listener-daemon.lockdown` (root-only, removed when the
 which `install`, `install catalog refresh` and the GUI's Daemon page relay while they wait for the
 stop. Close the app and the stop finishes.
 
+The daemon itself never counts: it lets go of what it holds inside a vault (the confined
+`chrome_crashpad_handler` Discord keeps in its own profile) before locking it, still guarded. A
+holder named `the app-listener daemon itself` is a bug to report; killing the daemon is safe (see
+below).
+
 A hard `SIGKILL` can't be caught, but the guards' LSM links are pinned under `/sys/fs/bpf`, so the
 trees stay enforced until `ExecStopPost` (`daemon lockdown`) locks the vaults.
 

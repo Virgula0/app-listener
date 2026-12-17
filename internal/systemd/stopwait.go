@@ -42,6 +42,7 @@ func lockdownNotice(st *protected.LockdownStatus) string {
 		return ""
 	}
 	parts := make([]string, 0, len(st.Vaults))
+	self := false
 	for _, v := range st.Vaults {
 		if len(v.Holders) == 0 {
 			parts = append(parts, fmt.Sprintf("%s (files open in it, no process found holding them)",
@@ -51,9 +52,15 @@ func lockdownNotice(st *protected.LockdownStatus) string {
 		names := make([]string, 0, len(v.Holders))
 		for _, h := range v.Holders {
 			names = append(names, logging.SanitizeText(h.String()))
+			self = self || h.Self
 		}
 		parts = append(parts, fmt.Sprintf("%s (held by %s)", logging.SanitizeText(v.Path), strings.Join(names, ", ")))
 	}
-	return "the daemon is locking its vaults and waits for apps to close their files in " + strings.Join(parts, "; ") +
+	msg := "the daemon is locking its vaults and waits for apps to close their files in " + strings.Join(parts, "; ") +
 		": close them to let the stop finish (every vault stays guarded meanwhile)"
+	if self {
+		msg += "; the daemon holding a vault itself is a bug and won't end on its own: please report it (killing " +
+			"the daemon is safe: its pinned guards keep denying until the unit's stop step locks the vaults)"
+	}
+	return msg
 }

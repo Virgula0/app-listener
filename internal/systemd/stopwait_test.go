@@ -38,3 +38,16 @@ func TestWaitDaemonStoppedFailed(t *testing.T) {
 	waitDaemonStopped(func() string { return "failed" },
 		func() (*protected.LockdownStatus, error) { return nil, nil }, func(string) {}, func() {})
 }
+
+// A vault the daemon holds itself is named as the daemon, not as an app to close.
+func TestLockdownNoticeSelf(t *testing.T) {
+	msg := lockdownNotice(&protected.LockdownStatus{Vaults: []protected.BlockedVault{{Path: "/home/u/.config/discord",
+		Holders: []protected.Holder{{PID: 7, Comm: "app-listener", Exe: "/usr/local/sbin/app-listener", Self: true}}}}})
+	if !strings.Contains(msg, "the app-listener daemon itself (pid 7") || !strings.Contains(msg, "please report it") {
+		t.Errorf("notice %q does not name the daemon's own hold as a bug", msg)
+	}
+	if strings.Contains(lockdownNotice(&protected.LockdownStatus{Vaults: []protected.BlockedVault{{Path: "/v",
+		Holders: []protected.Holder{{PID: 8, Comm: "Discord", Exe: "/x"}}}}}), "report it") {
+		t.Error("an app's hold is reported as a bug")
+	}
+}

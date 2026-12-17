@@ -73,6 +73,11 @@ go, and it can't lock one in use. The log names the app (`is still unlocked: wai
 (pid 1234, ...)`), and the installer and the GUI repeat it. Close that app and the stop finishes.
 To refresh the catalog without stopping, use `install catalog refresh --live`.
 
+If the holder named is `the app-listener daemon itself`, nothing you close will help: that is a bug,
+please report it. Killing the daemon (`systemctl kill -s KILL app-listener-daemon`) is safe: its
+guards stay pinned and enforcing until the unit's `ExecStopPost` (`daemon lockdown`) locks every
+vault, which it can once the daemon is gone.
+
 ## A crashed app left no core dump
 
 The daemon refuses core dumps of whitelisted programs and of every process that read protected

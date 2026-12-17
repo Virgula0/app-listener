@@ -713,7 +713,7 @@ func startGuardedDaemon(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinC
 	}
 
 	d, ucErr := usecase.NewDaemonUseCase(cfg.Resources, vault, guards,
-		usecase.WithLockdownReporter(newLockdownReporter()))
+		usecase.WithLockdownReporter(newLockdownReporter()), usecase.WithVaultHoldRelease(guard.ReleaseUnixRolesWithin))
 	if ucErr != nil {
 		for _, g := range guards {
 			g.Stop()

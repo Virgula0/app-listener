@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1557,5 +1558,35 @@ func TestDaemonUseCaseStopNamesWhatHoldsAVault(t *testing.T) {
 	}
 	if _, done := rep.snapshot(); done != 1 {
 		t.Errorf("Done reported %d times, want once", done)
+	}
+}
+
+// Stop lets go of the daemon's own holds on each vault before its first Lock: one it kept would
+// leave the key busy and the lockdown waiting on the daemon itself.
+func TestDaemonStopReleasesHoldsBeforeLocking(t *testing.T) {
+	vault := newFakeVault("/a", "/b")
+	var released []string
+	locksAtRelease := -1
+	d, err := NewDaemonUseCase([]daemonconfig.Resource{resource("/a"), resource("/b")}, vault,
+		[]repository.GuardRepository{newFakeGuardRepo(), newFakeGuardRepo()},
+		WithVaultHoldRelease(func(root string) {
+			released = append(released, root)
+			if locksAtRelease < 0 {
+				locksAtRelease = vault.lockCallCount()
+			}
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	before := vault.lockCallCount()
+	d.Stop()
+	if !slices.Equal(released, []string{"/a", "/b"}) {
+		t.Errorf("released %v, want every root once: [/a /b]", released)
+	}
+	if locksAtRelease != before {
+		t.Errorf("%d Lock call(s) ran before the release", locksAtRelease-before)
 	}
 }

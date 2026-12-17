@@ -311,7 +311,9 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   on. So the guard confines `chrome_crashpad_handler` itself, by inode: it gets no network (no
   `connect` or send on any socket but a unix one, logged as `op=CONNECT` with
   `resource=network`), and it can't move or hardlink a guarded file to a place outside every
-  guarded tree. Whatever database it is given, nothing it reads in `Crashpad` leaves it.
+  guarded tree. Whatever database it is given, nothing it reads in `Crashpad` leaves it. The daemon
+  holds a confined handler open while it runs; a stop lets go of one inside a vault before
+  locking it (Discord's), keeping it confined.
 - JetBrains launchers (`idea`, `pycharm`, ..., Android Studio's `studio`): `installPlugins` and
   `installFrontendPlugins` (a plugin from any repository, which then runs in the IDE), `ideScript`
   (runs script files in the IDE), `mcpServer` (serves a project's files to MCP clients, headless),

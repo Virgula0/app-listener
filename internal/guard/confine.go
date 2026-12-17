@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	cilium "github.com/cilium/ebpf"
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
@@ -51,6 +53,10 @@ const maxUnixRoles = 64
 // freed and its number reused by another program while the row names it.
 var unixRoles = map[GuardInodeKey]heldRole{}
 
+// releasedRoots are the vault roots ReleaseUnixRolesWithin let go of (under sharedEngine.mu):
+// confineConnect refuses to hold a binary there again.
+var releasedRoots []string
+
 type heldRole struct {
 	f    *os.File
 	role uint8
@@ -81,6 +87,10 @@ func confineConnect(key GuardInodeKey, path string) error {
 	if err != nil {
 		return fmt.Errorf("confining %s: %w", path, err)
 	}
+	if root := releasedRootOf(f); root != "" {
+		f.Close()
+		return fmt.Errorf("confining %s: %s is locking, its binaries are no longer held", path, root)
+	}
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
 		f.Close()
@@ -97,12 +107,72 @@ func confineConnect(key GuardInodeKey, path string) error {
 		f.Close()
 		return fmt.Errorf("confining %s: %w", path, err)
 	}
-	if ok {
+	if ok && held.f != nil {
 		f.Close()
 		f = held.f
 	}
 	unixRoles[got] = heldRole{f: f, role: role}
 	return nil
+}
+
+// ReleaseUnixRolesWithin closes the held fd of every unix-role binary at or below root, before the
+// daemon's lockdown removes root's key: an open file is a busy one, and the lock would wait on the
+// daemon itself forever. Restriction bits stay listed (a reused number only gains denials); the
+// UNIX_AGENT grant goes. A kill needs none of this: the kernel closes the fds, the pinned rows stay.
+func ReleaseUnixRolesWithin(root string) {
+	roots := []string{filepath.Clean(root)}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != roots[0] {
+		roots = append(roots, resolved)
+	}
+	e := &sharedEngine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	releasedRoots = append(releasedRoots, roots...)
+	for k, h := range unixRoles {
+		if h.f == nil || releasedRootOf(h.f) == "" {
+			continue
+		}
+		h.f.Close()
+		h.f = nil
+		if h.role&unixAgent != 0 {
+			h.role &^= unixAgent
+			dropAgentRole(e, k, h.role)
+		}
+		unixRoles[k] = h
+	}
+}
+
+func dropAgentRole(e *engine, k GuardInodeKey, role uint8) {
+	if e.objs.GuardUnixRoles == nil {
+		return
+	}
+	var err error
+	if role == 0 {
+		err = e.objs.GuardUnixRoles.Delete(k)
+	} else {
+		err = e.objs.GuardUnixRoles.Put(k, role)
+	}
+	if err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
+		log.Errorf("guard: dropping the agent role of exe inode %d: %v", k.Ino, err)
+	}
+}
+
+// releasedRootOf is the released root f's inode sits at or below (kernel d_path), "" when none.
+func releasedRootOf(f *os.File) string {
+	if len(releasedRoots) == 0 {
+		return ""
+	}
+	at, err := os.Readlink(procFDDir + strconv.Itoa(int(f.Fd())))
+	if err != nil {
+		return ""
+	}
+	at = strings.TrimSuffix(at, " (deleted)")
+	for _, r := range releasedRoots {
+		if pathWithin(at, r) {
+			return r
+		}
+	}
+	return ""
 }
 
 func unixRole(path string) uint8 {

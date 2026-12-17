@@ -18,14 +18,19 @@ import (
 const LockdownStatusPath = "/run/app-listener-daemon.lockdown"
 
 // Holder is a process keeping a vault's key busy: a file of it open, mapped, or its cwd or root.
-// Comm and Exe are the process's own claims: for display, never a policy input.
+// Comm and Exe are the process's own claims: for display, never a policy input. Self: the daemon
+// reporting it, which must never hold a vault it locks.
 type Holder struct {
 	PID  int    `json:"pid"`
 	Comm string `json:"comm"`
 	Exe  string `json:"exe"`
+	Self bool   `json:"self,omitempty"`
 }
 
 func (h Holder) String() string {
+	if h.Self {
+		return fmt.Sprintf("the app-listener daemon itself (pid %d: a bug, please report it)", h.PID)
+	}
 	return fmt.Sprintf("%s (pid %d, %s)", h.Comm, h.PID, h.Exe)
 }
 

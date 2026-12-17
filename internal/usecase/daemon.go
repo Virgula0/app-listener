@@ -117,6 +117,8 @@ type daemonUseCase struct {
 	editGrantActive bool
 	// lockdown names what keeps Stop waiting (WithLockdownReporter); nil: nobody.
 	lockdown LockdownReporter
+	// releaseHolds: WithVaultHoldRelease.
+	releaseHolds func(root string)
 }
 
 // LockdownReporter is told what keeps Stop's lockdown waiting. Display only: the lockdown waits
@@ -135,6 +137,12 @@ type DaemonOption func(*daemonUseCase)
 // WithLockdownReporter names what a blocked Stop waits for through r.
 func WithLockdownReporter(r LockdownReporter) DaemonOption {
 	return func(d *daemonUseCase) { d.lockdown = r }
+}
+
+// WithVaultHoldRelease has Stop call release for each encryption root before locking it: files the
+// daemon itself holds there would keep the key busy and the lockdown waiting on itself.
+func WithVaultHoldRelease(release func(root string)) DaemonOption {
+	return func(d *daemonUseCase) { d.releaseHolds = release }
 }
 
 func NewDaemonUseCase(resources []daemonconfig.Resource, vault repository.Vault, guards []repository.GuardRepository,
@@ -853,6 +861,11 @@ func (d *daemonUseCase) Stop() {
 		// Grouped watch paths share one encryption root: lock each unique
 		// vault once (the lock is vault-wide by fscrypt semantics).
 		roots := uniqueEncryptionRoots(resources)
+		if d.releaseHolds != nil {
+			for _, root := range roots {
+				d.releaseHolds(root)
+			}
+		}
 
 		// First pass: remove the key where possible.
 		for _, root := range roots {
