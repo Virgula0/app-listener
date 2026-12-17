@@ -134,3 +134,108 @@ need_encryption: false
 		}
 	}
 }
+
+// In a section guarding its whole tree, a scoped_binary subdirectory is its own nested resource
+// (the innermost owns its inodes): the section's lines plus the scoped one. The section itself never
+// lists the scoped binary.
+func TestScopedBinaryWholeTreeSubtree(t *testing.T) {
+	dir, app, handler := scopedFixture(t)
+	crashpad := filepath.Join(dir, "Crashpad")
+	cfg, err := Parse([]byte(`[watch "` + dir + `"]
+"` + app + `"
+scoped_binary "` + crashpad + `" "` + handler + `" OPEN,READ,STAT
+need_encryption: false
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rulePaths(resourceAt(t, cfg, dir).Binaries); !slices.Equal(got, []string{app}) {
+		t.Errorf("%s whitelists %v, want only %s", dir, got, app)
+	}
+	cp := resourceAt(t, cfg, crashpad)
+	if cp.NarrowOf != dir || !cp.Scope || cp.Readable || cp.ReadOnly {
+		t.Errorf("%s: NarrowOf %q Scope %v Readable %v ReadOnly %v, want a scope of %s", crashpad, cp.NarrowOf,
+			cp.Scope, cp.Readable, cp.ReadOnly, dir)
+	}
+	if cp.EncryptionRootOrPath() != dir {
+		t.Errorf("%s: encryption root %s, want its section's %s", crashpad, cp.EncryptionRootOrPath(), dir)
+	}
+	if got := rulePaths(cp.Binaries); !slices.Equal(got, []string{app, handler}) {
+		t.Fatalf("%s whitelists %v, want %s and %s", crashpad, got, app, handler)
+	}
+	if cp.Binaries[0].Scoped || !cp.Binaries[1].Scoped {
+		t.Errorf("Scoped = %v, %v; want false, true", cp.Binaries[0].Scoped, cp.Binaries[1].Scoped)
+	}
+	if got := len(cfg.EncryptionGroups()); got != 1 {
+		t.Errorf("%d encryption groups, want the section's one", got)
+	}
+}
+
+// A missing scope is dropped with a warning: its files follow the section's stricter whitelist.
+func TestScopedBinaryWholeTreeMissingScope(t *testing.T) {
+	dir, app, handler := scopedFixture(t)
+	missing := filepath.Join(dir, "gone")
+	cfg, err := Parse([]byte(`[watch "` + dir + `"]
+"` + app + `"
+scoped_binary "` + missing + `" "` + handler + `"
+need_encryption: false
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range cfg.Resources {
+		if r.Path == missing || slices.Contains(rulePaths(r.Binaries), handler) {
+			t.Errorf("%s: %+v, want no resource whitelisting the handler", r.Path, r)
+		}
+	}
+}
+
+// A scope invisible in a locked vault is deferred, and dropped (never fatal) if it still doesn't
+// validate after unlock.
+func TestScopedBinaryWholeTreePendingScope(t *testing.T) {
+	dir, app, handler := scopedFixture(t)
+	missing := filepath.Join(dir, "Crashpad-locked")
+	cfg, err := Parse([]byte(`[watch "` + dir + `"]
+"` + app + `"
+scoped_binary "` + missing + `" "` + handler + `"
+need_encryption: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := resourceAt(t, cfg, missing); !r.PathPending || !r.Scope {
+		t.Fatalf("%s: PathPending %v Scope %v, want a deferred scope", missing, r.PathPending, r.Scope)
+	}
+	if err := ResolvePendingPaths(cfg); err != nil {
+		t.Fatalf("a scope missing after unlock must be dropped, not fatal: %v", err)
+	}
+	for _, r := range cfg.Resources {
+		if r.Path == missing {
+			t.Errorf("%s kept after unlock", missing)
+		}
+	}
+}
+
+// Scopes of a whole-tree section that would widen anything but one subtree, or nest a level deeper
+// than one, are refused.
+func TestScopedBinaryWholeTreeRefused(t *testing.T) {
+	dir, app, handler := scopedFixture(t)
+	crashpad := filepath.Join(dir, "Crashpad")
+	head := `[watch "` + dir + `"]` + "\n\"" + app + "\"\nneed_encryption: false\n"
+	for name, conf := range map[string]string{
+		"the section itself":    head + `scoped_binary "` + dir + `" "` + handler + `"`,
+		"outside the section":   head + `scoped_binary "/elsewhere" "` + handler + `"`,
+		"also in the whitelist": head + `scoped_binary "` + crashpad + `" "` + app + `"`,
+		"duplicate":             head + strings.Repeat(`scoped_binary "`+crashpad+`" "`+handler+"\"\n", 2),
+		"inside a narrow": head + `scoped_binary "` + crashpad + `/sub" "` + handler + `"` + "\n" +
+			`[narrow "` + crashpad + `"]` + "\n\"" + app + "\"",
+		"a narrow inside it": head + `scoped_binary "` + crashpad + `" "` + handler + `"` + "\n" +
+			`[narrow "` + crashpad + `/sub"]` + "\n\"" + app + "\"",
+		"same path as a narrow": head + `scoped_binary "` + crashpad + `" "` + handler + `"` + "\n" +
+			`[narrow "` + crashpad + `"]` + "\n\"" + app + "\"",
+	} {
+		if _, err := Parse([]byte(conf + "\n")); err == nil {
+			t.Errorf("%s: parsed, want an error:\n%s", name, conf)
+		}
+	}
+}

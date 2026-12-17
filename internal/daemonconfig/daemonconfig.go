@@ -118,11 +118,14 @@ type Resource struct {
 	// SecretRelay is the gatekeeper's relay dir (SecretRelayDir), added for [secret_service].
 	SecretRelay bool
 	// NarrowOf is a [narrow] section's parent tree (ParseNarrowSection): Path lies inside it and its
-	// whitelist is a subset of the parent's. EncryptionRoot is the parent's group root.
+	// whitelist is a subset of the parent's, but for a Scope. EncryptionRoot is the parent's group root.
 	NarrowOf string
 	// Readable marks a [readable] NarrowOf (ParseReadableSection): guarded in guard.ModeReadOnly,
 	// with none of a lib_dir's other powers (move peers, chmod drop-write, runtime access).
 	Readable bool
+	// Scope marks a NarrowOf made by a whole-tree section's scoped_binary lines (scoped.go): the
+	// parent's lines plus those, so it is the one nested tree wider than its parent.
+	Scope bool
 }
 
 // MovePeer is a lib_dir's move-peer class: lib_dirs with the same configured writers (paths, links,
@@ -707,6 +710,9 @@ func materializeWatchGroup(cfg *Config, g *watchGroup) {
 		res.AllowLibs = append(res.AllowLibs, g.libs...)
 		res.PendingLibs = append(res.PendingLibs, g.pendingLibs...)
 	}
+	if !grouped {
+		materializeScopes(cfg, g)
+	}
 	materializeLibDirs(cfg, g)
 }
 
@@ -844,8 +850,9 @@ func ResolvePendingPaths(cfg *Config) error {
 		r := cfg.Resources[i]
 		if r.PathPending {
 			if err := validateWatchTarget(r.Path, r.EncryptionRoot); err != nil {
-				// A lib_dir or [readable] dropped leaves its files to a stricter guard (or none: no secret).
-				if !r.ReadOnly && !r.Readable {
+				// A lib_dir, [readable] or scope dropped leaves its files to a stricter guard (or none:
+				// no secret).
+				if !r.ReadOnly && !r.Readable && !r.Scope {
 					return fmt.Errorf("grouped watch path %s (encryption root %s): %w", r.Path, r.EncryptionRoot, err)
 				}
 				log.Warnf("daemon config: %s (encryption root %s) not usable after unlock, ignoring: %v",

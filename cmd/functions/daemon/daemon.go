@@ -712,7 +712,8 @@ func startGuardedDaemon(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinC
 		return nil, buildErr
 	}
 
-	d, ucErr := usecase.NewDaemonUseCase(cfg.Resources, vault, guards)
+	d, ucErr := usecase.NewDaemonUseCase(cfg.Resources, vault, guards,
+		usecase.WithLockdownReporter(newLockdownReporter()))
 	if ucErr != nil {
 		for _, g := range guards {
 			g.Stop()
@@ -1254,7 +1255,8 @@ func buildGuards(resources []daemonconfig.Resource, pin pinCfg, vet *binaryVette
 // systemPatterns returns, per resource, its catalog entry's absolute whitelist patterns with the
 // events they grant: a new system binary matching one is admitted by the re-sync, no reload
 // (guard.WithSystemPatterns). A pattern naming an unknown event is dropped rather than widened. A
-// [narrow] gets none: its parent's patterns would widen it.
+// [narrow] gets none: its parent's patterns would widen it. A scope gets its parent's (it holds its
+// parent's lines), never its scoped ones: those are no section line's.
 func systemPatterns(resources []daemonconfig.Resource) [][]daemonconfig.BinaryRule {
 	out := make([][]daemonconfig.BinaryRule, len(resources))
 	users, err := install.ListUsers()
@@ -1264,7 +1266,7 @@ func systemPatterns(resources []daemonconfig.Resource) [][]daemonconfig.BinaryRu
 	}
 	for i := range resources {
 		entry, _ := install.ResolveCatalogEntry(resources[i].EncryptionRootOrPath(), users)
-		if entry == nil || resources[i].ReadOnly || resources[i].NarrowOf != "" {
+		if entry == nil || resources[i].ReadOnly || resources[i].NarrowOf != "" && !resources[i].Scope {
 			continue
 		}
 		for _, r := range entry.SystemWhitelist() {

@@ -150,3 +150,133 @@ need_encryption: false`)
 	s.Require().Containsf(log, "DENIED  op=OPEN  comm=chrome_crashpad", "the out-of-scope read must be denied:\n%s", log)
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
+
+// VS Code guards its whole profile, Crashpad included, and aborts when its crash handler can't stat
+// its --database (Crashpad). A scoped_binary subtree of that one tree whitelists the handler there
+// alone: it stats, lists and fills its database, but reads nothing else of the profile, moves no
+// report into it, and can't attach to a running Code process (a minidump of its memory), which a
+// whitelisted Code can.
+func (s *IntegrationSuite) TestDaemon_CrashpadHandlerScopedInWholeTree() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const (
+		vault    = "/vault/Code"
+		crashpad = vault + "/Crashpad"
+		state    = vault + "/User/state.vscdb"
+		app      = "/opt/code/code"
+		handler  = "/opt/code/chrome_crashpad_handler"
+		dbMark   = "CRASHPAD-SETTINGS-77B2"
+		tokMark  = "TOP-SECRET-VSCODE-TOKEN-4F19"
+	)
+	s.exec(c, []string{"mkdir", "-p", "/opt/code", crashpad + "/completed", vault + "/User", "/etc/app-listener"})
+	for _, bin := range []string{app, handler} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), bin, 0o755),
+			"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	}
+	code, out := s.exec(c, []string{"sh", "-c", "printf '" + dbMark + "' > " + crashpad + "/settings.dat && printf '" +
+		tokMark + "' > " + state + " && printf '" + dbMark + "' > " + crashpad + "/completed/r.dmp 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, `[watch "`+vault+`"]
+"`+app+`"
+scoped_binary "`+crashpad+`" "`+handler+`"
+need_encryption: false`)
+
+	codeArgs := "--no-rate-limit --database=" + crashpad + " --url=https://f.a.k/e --annotation=_productName=VSCode " +
+		"--annotation=plat=Linux --annotation=prod=Electron --initial-client-fd=33 --shared-client-connection"
+	sh := func(cmd string) string {
+		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
+		return out
+	}
+	s.Require().Containsf(sh(app+" read "+state), "STOLEN|"+tokMark, "Code must read its profile:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(sh(app+" read "+crashpad+"/settings.dat"), "STOLEN|"+dbMark, "Code must read Crashpad")
+	s.Require().Containsf(sh(handler+" stat "+crashpad+" "+codeArgs), "STAT|"+crashpad,
+		"the handler must stat its database (Code aborts otherwise):\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(sh(handler+" ls "+crashpad+" "+codeArgs), "ENTRY|settings.dat", "the handler must list its database")
+	s.Require().Containsf(sh(handler+" read "+crashpad+"/settings.dat "+codeArgs), "STOLEN|"+dbMark,
+		"the handler must read its database:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(sh(handler+" mkdir "+crashpad+"/pending "+codeArgs), "MADE|", "the handler must make its database dirs")
+	s.Require().Containsf(sh(handler+" move "+crashpad+"/completed/r.dmp "+crashpad+"/pending/r.dmp "+codeArgs), "MOVED|",
+		"the handler must move a report inside its database:\n%s", s.readDaemonLog(c))
+
+	s.Require().NotContainsf(sh(handler+" read "+state+" "+codeArgs), tokMark,
+		"the handler read the profile outside Crashpad:\n%s", s.readDaemonLog(c))
+	s.Require().NotContainsf(sh(handler+" stat "+state+" "+codeArgs), "STAT|", "the handler stat'ed the profile")
+	s.Require().NotContainsf(sh(handler+" mkdir "+vault+"/x "+codeArgs), "MADE|", "the handler wrote the profile")
+	s.Require().Containsf(sh(handler+" move "+crashpad+"/pending/r.dmp "+vault+"/User/r.dmp "+codeArgs), "MOVE|EPERM",
+		"the handler moved a report into the profile")
+	s.Require().NotContainsf(sh(handler+" read "+crashpad+"/settings.dat "+codeArgs+" --attachment="+state), dbMark,
+		"the handler started with --attachment read its database:\n%s", s.readDaemonLog(c))
+
+	// A Code process holding its token: the handler must not attach (its minidump would carry the
+	// token wherever --database points), a whitelisted Code may, and an untainted process is the
+	// handler's to attach.
+	s.exec(c, []string{"sh", "-c", app + " hold " + state + " >/tmp/victim.out 2>&1 & echo $! > /tmp/vpid; sleep 1"})
+	s.Require().Containsf(sh("cat /tmp/victim.out"), "STOLEN|"+tokMark, "the victim must hold the token")
+	s.Require().Containsf(sh(handler+" attach $(cat /tmp/vpid) "+codeArgs), "ATTACH|EPERM",
+		"the handler attached to a Code process holding its token:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(sh(app+" attach $(cat /tmp/vpid)"), "ATTACH|ok", "a whitelisted Code must attach")
+	s.Require().Containsf(sh("sleep 30 & "+handler+" attach $! "+codeArgs), "ATTACH|ok",
+		"the handler must attach to an untainted process")
+
+	log := s.readDaemonLog(c)
+	s.Require().Containsf(log, "DENIED  op=OPEN  comm=chrome_crashpad", "the out-of-scope read must be denied:\n%s", log)
+	s.Require().Containsf(log, "op=PTRACE", "the refused attach must be logged:\n%s", log)
+	s.exec(c, []string{"sh", "-c", "pkill -f 'hold " + state + "'; pkill -f 'app-listener daemon' || true"})
+}
+
+// The same scope in an encrypted profile: Crashpad is hidden while the vault is locked, so the scope
+// is deferred, guarded once the vault unlocks (its guard attached before the unlock, as every
+// deferred tree's), and the vault re-locks at stop.
+func (s *IntegrationSuite) TestDaemon_CrashpadHandlerScopedInLockedWholeTree() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.copyFscryptHarness(c)
+	const (
+		mnt     = "/mnt/fscrypt-scope"
+		app     = "/opt/code/code"
+		handler = "/opt/code/chrome_crashpad_handler"
+		dbMark  = "CRASHPAD-SETTINGS-0D5E"
+		tokMark = "TOP-SECRET-VSCODE-TOKEN-A83C"
+	)
+	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
+	root := mnt + "/Code"
+	crashpad, state := root+"/Crashpad", root+"/User/state.vscdb"
+	s.exec(c, []string{"mkdir", "-p", "/opt/code", crashpad, root + "/User", "/etc/app-listener"})
+	for _, bin := range []string{app, handler} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), bin, 0o755),
+			"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	}
+	code, out := s.exec(c, []string{"sh", "-c", "printf '" + dbMark + "' > " + crashpad + "/settings.dat && printf '" +
+		tokMark + "' > " + state + " && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && " +
+		"chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.harnessMigrate(c, root)
+	s.Require().True(s.harnessIsEncrypted(c, root), "setup: the profile must be encrypted before the daemon starts")
+
+	config := `[watch "` + root + `"]
+"` + app + `"
+scoped_binary "` + crashpad + `" "` + handler + `"
+need_encryption: true`
+	s.exec(c, []string{"sh", "-c", "cat > /etc/app-listener/daemon.conf <<'EOF'\n" + config + "\nEOF"})
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, "")
+
+	sh := func(cmd string) string {
+		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
+		return out
+	}
+	s.Require().Containsf(sh(app+" read "+state), "STOLEN|"+tokMark, "Code must read its unlocked profile:\n%s",
+		s.readDaemonLog(c))
+	s.Require().Containsf(sh(handler+" stat "+crashpad+" --database="+crashpad), "STAT|"+crashpad,
+		"the handler must stat its database once the vault unlocks:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(sh(handler+" read "+crashpad+"/settings.dat --database="+crashpad), "STOLEN|"+dbMark,
+		"the handler must read its database")
+	s.Require().NotContainsf(sh(handler+" read "+state+" --database="+crashpad), tokMark,
+		"the handler read the profile outside Crashpad:\n%s", s.readDaemonLog(c))
+	s.Require().NotContainsf(sh("cat "+crashpad+"/settings.dat"), dbMark, "an unlisted reader read Crashpad")
+
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+	s.Require().Truef(s.harnessIsEncrypted(c, root), "a graceful stop must re-lock the profile")
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+}

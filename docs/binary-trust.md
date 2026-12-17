@@ -297,9 +297,13 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   `--database` when it dumps a process that lets it, and Firefox's `crashreporter` uploads whatever
   it is given as a dump. A refresh drops the `chrome_crashpad_handler`, `crashhelper` and
   `crashreporter` lines an older catalog added, or that you wrote, in any directory. One exception:
-  Discord aborts at start when its handler can't open its own database, so the catalog whitelists
-  Discord's handler on `~/.config/discord/Crashpad` alone (a
-  [`scoped_binary`](config-reference.md#scoped_binary) line), never on Discord's token stores.
+  Discord, VS Code (and Insiders, VSCodium) and Antigravity (and its IDE) abort at start when their
+  handler can't open its own database, so the catalog whitelists each app's handler on its
+  `Crashpad` alone (`~/.config/discord/Crashpad`, `~/.config/Code/Crashpad`, ...; a
+  [`scoped_binary`](config-reference.md#scoped_binary) line), never on the rest of the profile.
+  Nor can the handler attach (ptrace, `process_vm_readv`) to an app process that holds what it read
+  from the profile: a minidump would write that memory wherever `--database` points. A crash of
+  such a process leaves an empty report.
   `chrome_crashpad_handler` is refused `--attachment`, `--trace-parent-with-exception` and
   `--monitor-self-argument`, in every abbreviation (`--at`, `--t`, `--monitor-self-ar`). Discord
   passes none of them. It does pass `--url` and `--database`, so any caller can point the handler

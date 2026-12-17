@@ -191,8 +191,27 @@ other trees the handler's `--attachment` option would copy cookies or tokens int
 The handler itself also gets no network and can't move or link a file out of the tree it reads
 ([details](binary-trust.md#launch-rules)).
 
-- `<watch path>` is one clean absolute path, exactly one of the section's `watch:` paths (in any
-  order in the section). A section without `watch:` lines refuses the directive.
+In a section without `watch:` lines, which guards its whole tree, `<watch path>` is a directory
+inside that tree instead. That directory becomes its own guarded tree, like a
+[`[narrow]`](#narrow-path): its files follow the section's binary lines plus the scoped ones, and
+the rest of the section's tree stays off limits to the scoped binary. The catalog writes one for
+the crash handler of VS Code, VSCodium and Antigravity, on the profile's `Crashpad`:
+
+```ini
+[watch /home/alice/.config/Code]
+need_encryption: true
+/opt/visual-studio-code/code
+scoped_binary /home/alice/.config/Code/Crashpad /opt/visual-studio-code/chrome_crashpad_handler
+```
+
+- `<watch path>` is one clean absolute path: exactly one of the section's `watch:` paths (in any
+  order in the section), or, in a section without `watch:` lines, a path strictly inside the
+  section path.
+- In a section without `watch:` lines, a missing directory, or one reached through a symlink, is
+  skipped with a warning (one hidden by a locked vault is checked again after the unlock): its
+  files follow the section's own lines. The scoped directory can't hold a `[narrow]` or
+  `[readable]` section, nor sit inside one. `edit-protected config record` refuses the section:
+  edit it by hand.
 - `<binary>` and its events are read like a [binary line](#binary-lines-and-events). An unreadable
   binary is checked again after the vault unlocks, on that path only.
 - The binary may not also be a binary line of the section, and each pair once per section.

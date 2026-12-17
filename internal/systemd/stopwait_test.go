@@ -1,0 +1,40 @@
+package systemd
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Virgula0/app-listener/internal/protected"
+)
+
+// While the unit stops, each change in what blocks the lockdown is told once, naming the holders;
+// the wait ends when the unit is inactive, whatever the status says.
+func TestWaitDaemonStopped(t *testing.T) {
+	discord := &protected.LockdownStatus{Vaults: []protected.BlockedVault{{Path: "/home/u/.config/discord",
+		Holders: []protected.Holder{{PID: 100, Comm: "Discord", Exe: "/x/Discord"}}}}}
+	states := []string{"deactivating", "deactivating", "deactivating", "deactivating", "inactive"}
+	statuses := []*protected.LockdownStatus{nil, discord, discord, {Vaults: []protected.BlockedVault{{
+		Path: "/home/u/.config/discord"}}}, nil}
+	i := 0
+	var told []string
+	waitDaemonStopped(func() string { return states[i] }, func() (*protected.LockdownStatus, error) {
+		st := statuses[i]
+		i++
+		return st, nil
+	}, func(msg string) { told = append(told, msg) }, func() {})
+	if len(told) != 2 {
+		t.Fatalf("told %d times, want each change once: %q", len(told), told)
+	}
+	if !strings.Contains(told[0], "Discord (pid 100, /x/Discord)") || !strings.Contains(told[0], "/home/u/.config/discord") {
+		t.Errorf("first notice %q names neither the holder nor the vault", told[0])
+	}
+	if !strings.Contains(told[1], "/home/u/.config/discord") {
+		t.Errorf("second notice %q does not name the vault", told[1])
+	}
+}
+
+// A unit that fails while stopping still ends the wait: the caller verifies the vaults locked.
+func TestWaitDaemonStoppedFailed(t *testing.T) {
+	waitDaemonStopped(func() string { return "failed" },
+		func() (*protected.LockdownStatus, error) { return nil, nil }, func(string) {}, func() {})
+}

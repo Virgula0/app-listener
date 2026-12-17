@@ -1455,13 +1455,17 @@ func TestCatalogBitwardenCLI(t *testing.T) {
 	}
 }
 
-// A scope is one of the entry's watch paths and its binary no whitelist line: the daemon refuses
-// the config otherwise.
+// A scope is one of the entry's watch paths, or a subtree of one of its locations when it guards
+// them whole, and its binary no whitelist line: the daemon refuses the config otherwise.
 func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
 	for _, entry := range Catalog {
 		for rel, bins := range entry.ScopedWhitelist {
-			if !slices.Contains(entry.WatchRelPaths, rel) {
-				t.Errorf("%s: scoped to %s, not one of its WatchRelPaths", entry.Name, rel)
+			grouped := len(entry.WatchRelPaths) > 0
+			inside := slices.ContainsFunc(entry.RelPaths, func(loc string) bool {
+				return strings.HasPrefix(rel, loc+"/")
+			})
+			if grouped && !slices.Contains(entry.WatchRelPaths, rel) || !grouped && !inside {
+				t.Errorf("%s: scoped to %s, not one of its WatchRelPaths or inside a location", entry.Name, rel)
 			}
 			for bin := range bins {
 				if _, dup := entry.Whitelist[bin]; dup {
@@ -1469,5 +1473,50 @@ func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Electron apps abort when their crash handler can't open its --database (<userData>/Crashpad):
+// each VS Code family entry scopes its handler to that subtree alone, never its whole location.
+func TestCatalogVSCodeFamilyScopesCrashpadHandler(t *testing.T) {
+	want := map[string][]string{
+		"VS Code config":          {".config/Code/Crashpad"},
+		"VS Code Insiders config": {".config/Code - Insiders/Crashpad"},
+		"VSCodium config":         {".config/VSCodium/Crashpad"},
+		"Antigravity":             {".config/Antigravity/Crashpad", ".config/antigravity/Crashpad"},
+		"Antigravity IDE":         {".config/Antigravity IDE/Crashpad"},
+	}
+	for _, entry := range Catalog {
+		rels, ok := want[entry.Name]
+		if !ok {
+			continue
+		}
+		delete(want, entry.Name)
+		if got := slices.Sorted(maps.Keys(entry.ScopedWhitelist)); !slices.Equal(got, rels) {
+			t.Errorf("%s: scopes %v, want %v", entry.Name, got, rels)
+		}
+		for _, rel := range rels {
+			bins := entry.ScopedWhitelist[rel]
+			if len(bins) == 0 {
+				continue
+			}
+			for bin := range bins {
+				if filepath.Base(bin) != "chrome_crashpad_handler" {
+					t.Errorf("%s: %s scoped to %s, want only crash handlers", entry.Name, bin, rel)
+				}
+			}
+		}
+		for bin := range entry.Whitelist {
+			if filepath.Base(bin) == "chrome_crashpad_handler" {
+				t.Errorf("%s: %s whitelisted on the whole location", entry.Name, bin)
+			}
+		}
+	}
+	for name := range want {
+		t.Errorf("no catalog entry %q", name)
+	}
+	// Discord's rules judge every whitelisted handler by basename.
+	if rules := CatalogLaunchRules("chrome_crashpad_handler"); len(rules) == 0 {
+		t.Error("no launch rules for chrome_crashpad_handler")
 	}
 }

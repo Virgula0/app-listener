@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -104,9 +105,14 @@ const (
 func StopDaemonIfRunning() error {
 	if strings.TrimSpace(SystemctlOutput("is-active", DaemonServiceName)) == daemonActiveState {
 		log.Infof("daemon is running under systemd: stopping it ...")
-		if err := RunCmd("systemctl", "stop", DaemonServiceName); err != nil {
+		if err := RunCmd("systemctl", "stop", "--no-block", DaemonServiceName); err != nil {
 			return fmt.Errorf("stopping %s: %w", DaemonServiceName, err)
 		}
+		waitDaemonStopped(func() string { active, _ := DaemonUnitState(); return active },
+			func() (*protected.LockdownStatus, error) {
+				return protected.ReadLockdownStatus(protected.LockdownStatusPath)
+			},
+			func(msg string) { log.Warn(msg) }, func() { time.Sleep(stopPollInterval) })
 		log.Infof("daemon stopped")
 		return VerifyInstalledResourcesLocked()
 	}

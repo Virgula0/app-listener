@@ -63,9 +63,11 @@ type CandidateDir struct {
 	// set. Empty = plain per-RelPath watch. Only valid with exactly one RelPaths entry;
 	// home-relative, same %HOME% expansion as whitelist entries.
 	WatchRelPaths []string
-	// ScopedWhitelist whitelists binaries on ONE WatchRelPaths entry each (`scoped_binary` lines): that
-	// rel path -> binary pattern -> events, as Whitelist. For a helper that must open one guarded tree
-	// and has no business in the others (Discord's crash handler and its Crashpad database).
+	// ScopedWhitelist whitelists binaries on ONE tree each (`scoped_binary` lines): home-relative path
+	// -> binary pattern -> events, as Whitelist. The path is a WatchRelPaths entry, or with none a
+	// subtree of a location (made at install when missing, as Narrowed). For a helper that must open
+	// one guarded tree and has no business in the rest (an Electron crash handler and its Crashpad
+	// database: the app aborts when the handler can't open it).
 	ScopedWhitelist map[string]map[string][]string
 	// SeedWatchPaths are WatchRelPaths entries the app loads code or trust decisions from, made as the
 	// user when missing ("" = a 0700 directory, else a 0600 file holding the value) so they are guarded
@@ -194,6 +196,21 @@ var vscodeRules = slices.Concat(homeRelocation, []daemonconfig.LaunchRule{
 // settings.dat, which only the handler and Discord write).
 var crashpadHandlerRules = []daemonconfig.LaunchRule{
 	deny("--at[tachment]"), deny("--t[race-parent-with-exception]"), deny("--monitor-self-ar[gument]"),
+}
+
+// crashpadScopes scopes an Electron app's crash handlers to each of its Crashpad databases
+// (<userData>/Crashpad), inside a location guarded whole: the app aborts when the handler can't
+// open it. There alone, as its own nested resource, the handler can't attach to the app (a minidump
+// of its memory), read the rest of the profile or take a report out (HELPER_CONFINED).
+func crashpadScopes(rels []string, handlers ...string) map[string]map[string][]string {
+	out := make(map[string]map[string][]string, len(rels))
+	for _, rel := range rels {
+		out[rel] = make(map[string][]string, len(handlers))
+		for _, h := range handlers {
+			out[rel][h] = nil
+		}
+	}
+	return out
 }
 
 // sshdRootOnly: sshd prints every line of the config -f names (`sshd -t -f ~/.ssh/id_ed25519`); only
@@ -541,6 +558,9 @@ var Catalog = []CandidateDir{
 			"/usr/share/antigravity/antigravity": nil,
 			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 		},
+		ScopedWhitelist: crashpadScopes(
+			[]string{".config/Antigravity/Crashpad", ".config/antigravity/Crashpad"},
+			"/opt/Antigravity/chrome_crashpad_handler", "/usr/share/antigravity/chrome_crashpad_handler"),
 		// The 1.x deb's extensions (product.json dataFolderName) run inside the app: see VS Code config.
 		LibDirRelPaths: []string{".antigravity"},
 		LibDirWriters:  []string{"/usr/share/antigravity/antigravity"},
@@ -550,6 +570,8 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{
 			"/opt/antigravity-ide/antigravity-ide": nil,
 		},
+		ScopedWhitelist: crashpadScopes([]string{".config/Antigravity IDE/Crashpad"},
+			"/opt/antigravity-ide/chrome_crashpad_handler"),
 		LibDirRelPaths: []string{".antigravity-ide"},
 		LibDirWriters:  []string{"/opt/antigravity-ide/antigravity-ide"},
 		LaunchRules:    map[string][]daemonconfig.LaunchRule{"antigravity-ide": vscodeRules}},
@@ -616,6 +638,9 @@ var Catalog = []CandidateDir{
 			"/opt/visual-studio-code/resources/app/node_modules/@vscode/vsce-sign/bin/vsce-sign": nil,
 			"/usr/share/code/resources/app/node_modules/@vscode/vsce-sign/bin/vsce-sign":         nil,
 		},
+		// Code aborts when its crash handler can't stat its --database (Crashpad): see crashpadScopes.
+		ScopedWhitelist: crashpadScopes([]string{".config/Code/Crashpad"},
+			"/opt/visual-studio-code/chrome_crashpad_handler", "/usr/share/code/chrome_crashpad_handler"),
 		// Extensions (and argv.json) run inside the whitelisted Code process: read-only to everything
 		// but Code, or a same-user process edits an extension and reads the config through it. A
 		// [libraries] lib_dir inherits no whitelist: Code's own ELF binaries are its writers.
@@ -628,6 +653,9 @@ var Catalog = []CandidateDir{
 			"/usr/bin/code-insiders": nil, "/usr/local/bin/code-insiders": nil,
 			"%HOME%/.local/bin/code-insiders": nil, "/opt/visual-studio-code/bin/code": nil,
 		},
+		ScopedWhitelist: crashpadScopes([]string{".config/Code - Insiders/Crashpad"},
+			"/opt/visual-studio-code-insiders/chrome_crashpad_handler",
+			"/usr/share/code-insiders/chrome_crashpad_handler"),
 		LibDirRelPaths: []string{".vscode-insiders"},
 		LibDirWriters: []string{"/opt/visual-studio-code-insiders/code-insiders", "/usr/share/code-insiders/code-insiders",
 			"/usr/local/bin/code-insiders", "%HOME%/.local/bin/code-insiders"},
@@ -639,7 +667,9 @@ var Catalog = []CandidateDir{
 			"/opt/visual-studio-code/code": nil, "/usr/share/code/code": nil,
 		}},
 	{Name: "VSCodium config", RelPaths: []string{".config/VSCodium"},
-		Whitelist:      map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil},
+		Whitelist: map[string][]string{"/usr/bin/codium": nil, "/usr/local/bin/codium": nil},
+		ScopedWhitelist: crashpadScopes([]string{".config/VSCodium/Crashpad"},
+			"/opt/vscodium/chrome_crashpad_handler", "/usr/share/vscodium/chrome_crashpad_handler"),
 		LibDirRelPaths: []string{".vscode-oss"},
 		LibDirWriters:  []string{"/opt/vscodium/codium", "/usr/share/vscodium/codium", "/usr/local/bin/codium"},
 		LaunchRules:    map[string][]daemonconfig.LaunchRule{"codium": vscodeRules}},
@@ -1634,7 +1664,8 @@ type ScopedRule struct {
 }
 
 // FilterExistingScoped expands the entry's ScopedWhitelist as FilterExistingWhitelist does, for the
-// watch paths among watchPaths only: a scope its section doesn't declare would not parse.
+// watch paths among watchPaths only, or with none the directories inside c.Path: a scope its
+// section doesn't declare would not parse.
 func (c *Candidate) FilterExistingScoped(watchPaths []string) []ScopedRule {
 	rels := make([]string, 0, len(c.Entry.ScopedWhitelist))
 	for rel := range c.Entry.ScopedWhitelist {
@@ -1644,7 +1675,7 @@ func (c *Candidate) FilterExistingScoped(watchPaths []string) []ScopedRule {
 	var out []ScopedRule
 	for _, rel := range rels {
 		watch := filepath.Join(c.User.Home, expandPlaceholders(rel, c.User.Name, c.User.Home))
-		if !slices.Contains(watchPaths, watch) {
+		if !scopeFits(watch, c.Path, watchPaths) || len(watchPaths) == 0 && !scopeDir(watch) {
 			continue
 		}
 		one := Candidate{User: c.User, Entry: CandidateDir{Name: c.Entry.Name, Whitelist: c.Entry.ScopedWhitelist[rel]}}

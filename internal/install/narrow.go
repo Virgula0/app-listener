@@ -77,12 +77,15 @@ func readableTarget(p string) bool {
 	return fi.Mode().IsRegular() && ok && st.Nlink == 1
 }
 
-// SeedNarrowed makes c's missing Narrowed directories and ConfigInputs of location (inside u's home)
-// as u. One made later, by the app, would sit under the location's wider whitelist until a catalog
+// SeedNarrowed makes c's missing Narrowed directories, whole-tree scopes and ConfigInputs of location
+// (inside u's home) as u. One made later, by the app, would sit under the location's wider whitelist until a catalog
 // refresh; a config input made by a whitelisted binary would carry what that binary wrote.
 func (c *CandidateDir) SeedNarrowed(u User, location string) error {
 	seeds := map[string]string{}
 	for rel := range c.Narrowed {
+		seeds[rel] = ""
+	}
+	for rel := range c.wholeTreeScopes(u, location) {
 		seeds[rel] = ""
 	}
 	inputs, _ := c.configInputs(location)
@@ -289,4 +292,22 @@ func trimTrailingBlank(lines []string) []string {
 		lines = lines[:len(lines)-1]
 	}
 	return lines
+}
+
+// wholeTreeScopes are c's ScopedWhitelist paths inside location, relative to it, when c guards its
+// locations whole (no WatchRelPaths): each a directory its scoped binary needs to exist up front, as
+// that binary can't make it in the guarded parent.
+func (c *CandidateDir) wholeTreeScopes(u User, location string) map[string]bool {
+	if len(c.WatchRelPaths) > 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	for rel := range c.ScopedWhitelist {
+		scope := filepath.Join(u.Home, expandPlaceholders(rel, u.Name, u.Home))
+		if in, err := filepath.Rel(location, scope); err == nil && in != "." && in != ".." &&
+			!strings.HasPrefix(in, "../") {
+			out[in] = true
+		}
+	}
+	return out
 }

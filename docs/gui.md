@@ -68,7 +68,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
-| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal. |
+| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
 
 ## Files
 

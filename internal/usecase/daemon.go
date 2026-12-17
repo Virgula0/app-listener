@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -114,19 +115,44 @@ type daemonUseCase struct {
 	// editGrantActive is set while a live edit-protected session holds a grant (GrantEditAccess or
 	// GrantTemporaryAccess); one at a time.
 	editGrantActive bool
+	// lockdown names what keeps Stop waiting (WithLockdownReporter); nil: nobody.
+	lockdown LockdownReporter
 }
 
-func NewDaemonUseCase(resources []daemonconfig.Resource, vault repository.Vault, guards []repository.GuardRepository) (DaemonUseCase, error) {
+// LockdownReporter is told what keeps Stop's lockdown waiting. Display only: the lockdown waits
+// for every root whatever it says.
+type LockdownReporter interface {
+	// Waiting returns, per root still holding its key, the processes keeping it busy; called each
+	// pass the lockdown waits.
+	Waiting(roots []string) map[string][]string
+	// Done: the lockdown no longer waits on any root.
+	Done()
+}
+
+// DaemonOption configures NewDaemonUseCase.
+type DaemonOption func(*daemonUseCase)
+
+// WithLockdownReporter names what a blocked Stop waits for through r.
+func WithLockdownReporter(r LockdownReporter) DaemonOption {
+	return func(d *daemonUseCase) { d.lockdown = r }
+}
+
+func NewDaemonUseCase(resources []daemonconfig.Resource, vault repository.Vault, guards []repository.GuardRepository,
+	opts ...DaemonOption) (DaemonUseCase, error) {
 	if len(resources) != len(guards) {
 		return nil, fmt.Errorf("daemon: %d resources but %d guard engines", len(resources), len(guards))
 	}
-	return &daemonUseCase{
+	d := &daemonUseCase{
 		resources: resources,
 		vault:     vault,
 		guards:    guards,
 		events:    make(chan DaemonEvent, 1024),
 		done:      make(chan struct{}),
-	}, nil
+	}
+	for _, o := range opts {
+		o(d)
+	}
+	return d, nil
 }
 
 // ConcurrencyLimit bounds a resource-indexed fan-out to core count and never more than the work
@@ -869,8 +895,10 @@ func (d *daemonUseCase) Stop() {
 // where this one is unguarded while others remain protected. rollbackReload, which detaches
 // guards per-resource, must not reuse this leniency (see lockWithRetry).
 func (d *daemonUseCase) lockUntilAllKeyless(resources []daemonconfig.Resource, guards []repository.GuardRepository, pending []string) {
+	waited := false
 	for len(pending) > 0 {
 		var still []string
+		errs := map[string]error{}
 		for _, path := range pending {
 			err := d.lockWithRetry(resources, guards, path)
 			if err == nil {
@@ -880,17 +908,39 @@ func (d *daemonUseCase) lockUntilAllKeyless(resources []daemonconfig.Resource, g
 				log.Errorf("daemon: %s has no fscrypt policy — it was decrypted, restored from a backup, or otherwise modified outside the daemon while the config still expects it encrypted; nothing left to lock, but this resource needs investigation before it is trusted again: %v", path, err)
 				continue
 			}
-			log.Errorf("daemon: %s is still unlocked: a process holds open files in it (investigate with: lsof +D %s, fuser -v %s): %v",
-				path, path, path, err)
+			errs[path] = err
 			still = append(still, path)
 		}
 		if len(still) == 0 {
 			break
 		}
-		log.Errorf("daemon: shutdown blocked on %d resource(s) still unlocked — guards stay attached and deny all access until they lock", len(still))
+		waited = true
+		d.logBlocked(still, errs)
 		pending = still
 		time.Sleep(time.Second)
 	}
+	if waited && d.lockdown != nil {
+		d.lockdown.Done()
+	}
+}
+
+// logBlocked names the processes keeping each root busy: root's lsof can't see a guarded app's
+// files, the daemon can.
+func (d *daemonUseCase) logBlocked(still []string, errs map[string]error) {
+	var holders map[string][]string
+	if d.lockdown != nil {
+		holders = d.lockdown.Waiting(still)
+	}
+	for _, path := range still {
+		if names := holders[path]; len(names) > 0 {
+			log.Errorf("daemon: %s is still unlocked: waiting for %s to close its files there (closing the "+
+				"app lets the stop finish): %v", path, strings.Join(names, ", "), errs[path])
+			continue
+		}
+		log.Errorf("daemon: %s is still unlocked: a process holds open files in it, none found in /proc "+
+			"(a mount or a kernel reference?): %v", path, errs[path])
+	}
+	log.Errorf("daemon: shutdown blocked on %d resource(s) still unlocked — guards stay attached and deny all access until they lock", len(still))
 }
 
 // lockWithRetry retries Lock until it succeeds, the key is confirmed already gone

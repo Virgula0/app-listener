@@ -296,6 +296,25 @@ func TestValidateTargetsRefusesNarrowedTrees(t *testing.T) {
 	}
 }
 
+// A recording of a tree with a scoped_binary subtree would see the scoped helper there and propose
+// it for the whole tree.
+func TestValidateTargetsRefusesScopedSubtrees(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".config", "Code")
+	crashpad := filepath.Join(root, "Crashpad")
+	if err := os.MkdirAll(crashpad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := mustParse(t, "[watch "+root+"]\n/usr/bin/cat\nscoped_binary "+crashpad+" /usr/bin/tac\n"+
+		"need_encryption: false\n")
+	for _, p := range []string{root, crashpad} {
+		if _, err := ValidateTargets([]string{p}, base, []string{home}); err == nil ||
+			!strings.Contains(err.Error(), "scoped_binary") {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+}
+
 func TestPlanExtendsAnExistingSection(t *testing.T) {
 	rec, a, b := testRecording(t)
 	rec.Targets[0].Existing = &Existing{Section: a, Allow: []ExistingRule{{Line: "/usr/bin/ssh"}}}

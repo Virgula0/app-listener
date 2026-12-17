@@ -57,6 +57,22 @@ Re-run `install` without the flag to quiet them again. If the reader is a deskto
 legitimately needs every process's metadata (a screen-sharing portal), list it under
 [`[inspectors]`](config-reference.md#inspectors).
 
+## An Electron app won't start: `op=STAT comm=chrome_crashpad ... path=.../Crashpad`
+
+VS Code, VSCodium and Antigravity abort when their crash handler can't open its database,
+`Crashpad` inside the guarded profile. The catalog whitelists the handler there alone
+([`scoped_binary`](config-reference.md#scoped_binary)). A section an older installer wrote lacks
+the line: run `sudo app-listener install catalog refresh` (`--live` with the daemon running), which
+adds it when `Crashpad` exists and the handler is installed at one of the catalog's paths.
+
+## Stopping the daemon never finishes
+
+`systemctl stop`, `install`, `install catalog refresh` (without `--live`) or the GUI's Stop wait
+while an app keeps files open in an encrypted folder: the daemon locks every vault before it lets
+go, and it can't lock one in use. The log names the app (`is still unlocked: waiting for Discord
+(pid 1234, ...)`), and the installer and the GUI repeat it. Close that app and the stop finishes.
+To refresh the catalog without stopping, use `install catalog refresh --live`.
+
 ## A crashed app left no core dump
 
 The daemon refuses core dumps of whitelisted programs and of every process that read protected
