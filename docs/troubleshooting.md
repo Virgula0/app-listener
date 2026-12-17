@@ -78,6 +78,11 @@ please report it. Killing the daemon (`systemctl kill -s KILL app-listener-daemo
 guards stay pinned and enforcing until the unit's `ExecStopPost` (`daemon lockdown`) locks every
 vault, which it can once the daemon is gone.
 
+If `install`, `update` or `catalog refresh` stop with `could not read the daemon unit's state while
+it stops` or `daemon process(es) ... still run`, they couldn't confirm the stop finished. A vault
+whose key was removed while an app still had files open looks locked, so they never go on without
+that confirmation. Check `systemctl status app-listener-daemon` and re-run once it is inactive.
+
 ## A crashed app left no core dump
 
 The daemon refuses core dumps of whitelisted programs and of every process that read protected

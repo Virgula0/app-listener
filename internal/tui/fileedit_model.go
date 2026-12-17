@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -995,12 +996,17 @@ func (m *fileEditModel) applyChown() {
 		m.mode = modeNav
 		return
 	}
-	if err := m.vault.Chown(m.chownPath, u.uid, u.gid); err != nil {
+	note := ""
+	err := m.vault.Chown(m.chownPath, u.uid, u.gid)
+	if errors.Is(err, vaultfs.ErrPrivBitsCleared) {
+		note, err = " ("+err.Error()+")", nil
+	}
+	if err != nil {
 		m.status = err.Error()
 		m.mode = modeNav
 		return
 	}
-	m.status = "chown " + m.chownPath + " → " + u.label
+	m.status = "chown " + m.chownPath + " → " + u.label + note
 	m.mode = modeNav
 }
 

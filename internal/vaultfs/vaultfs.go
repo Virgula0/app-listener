@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -365,8 +366,14 @@ func (v *Vault) Chmod(path string, mode uint32) error {
 	})
 }
 
+// ErrPrivBitsCleared is Chown's result when the owner or group changed and the kernel cleared
+// setuid/setgid: the chown itself succeeded.
+var ErrPrivBitsCleared = errors.New("setuid/setgid cleared by the owner change: chmod again if intended")
+
 // Chown sets path's owner on an O_PATH|O_NOFOLLOW descriptor; a symlink is refused. The kernel
-// clears setuid/setgid on chown: they are put back, so an earlier chmod survives either order.
+// clears setuid/setgid on every chown: a chown to the current owner puts them back (an earlier
+// chmod survives); across a real change they stay cleared (ErrPrivBitsCleared), or a file the old
+// owner wrote would run as the new one.
 func (v *Vault) Chown(path string, uid, gid int) error {
 	return v.WithFile(path, unix.O_PATH, func(f *os.File) error {
 		info, statErr := f.Stat()
@@ -383,9 +390,18 @@ func (v *Vault) Chown(path string, uid, gid int) error {
 		if after.Mode() == info.Mode() {
 			return nil
 		}
+		if !sameOwner(info, uid, gid) {
+			return ErrPrivBitsCleared
+		}
 		mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 		return os.Chmod(fmt.Sprintf("/proc/self/fd/%d", f.Fd()), mode)
 	})
+}
+
+// sameOwner: uid and gid (-1 = unchanged) are info's own.
+func sameOwner(info os.FileInfo, uid, gid int) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && (uid == -1 || int64(uid) == int64(st.Uid)) && (gid == -1 || int64(gid) == int64(st.Gid))
 }
 
 // Remove deletes path (recursively for a directory) beneath the vault; the root is refused.

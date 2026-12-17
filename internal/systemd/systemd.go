@@ -108,11 +108,20 @@ func StopDaemonIfRunning() error {
 		if err := RunCmd("systemctl", "stop", "--no-block", DaemonServiceName); err != nil {
 			return fmt.Errorf("stopping %s: %w", DaemonServiceName, err)
 		}
-		waitDaemonStopped(func() string { active, _ := DaemonUnitState(); return active },
+		if err := waitDaemonStopped(func() string { active, _ := DaemonUnitState(); return active },
 			func() (*protected.LockdownStatus, error) {
 				return protected.ReadLockdownStatus(protected.LockdownStatusPath)
 			},
-			func(msg string) { log.Warn(msg) }, func() { time.Sleep(stopPollInterval) })
+			func(msg string) { log.Warn(msg) }, func() { time.Sleep(stopPollInterval) }); err != nil {
+			return fmt.Errorf("stopping %s: %w", DaemonServiceName, err)
+		}
+		// The lock check reads a key removed with files still open as locked: no daemon may remain.
+		if pids, err := protected.FindDaemonProcesses("/proc"); err != nil {
+			return fmt.Errorf("scanning for a running daemon process: %w", err)
+		} else if len(pids) > 0 {
+			return fmt.Errorf("fatal: %s is inactive but daemon process(es) %v still run: wait for them to "+
+				"exit, then re-run", DaemonServiceName, pids)
+		}
 		log.Infof("daemon stopped")
 		return VerifyInstalledResourcesLocked()
 	}

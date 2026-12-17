@@ -629,11 +629,17 @@ func (v *editView) closeFile() {
 
 // apply runs one change and re-lists the parent of uid.
 func (v *editView) apply(req *editbackend.Request, done, uid string) {
-	var err error
-	v.p.s.background(func() { _, err = v.link.Call(req) }, func() {
-		if err != nil {
+	var (
+		msg editbackend.Message
+		err error
+	)
+	v.p.s.background(func() { msg, err = v.link.Call(req) }, func() {
+		switch {
+		case err != nil:
 			v.setStatus(err.Error())
-		} else {
+		case len(msg.Notes) > 0:
+			v.setStatus(done + " (" + strings.Join(msg.Notes, "; ") + ")")
+		default:
 			v.setStatus(done)
 		}
 		if v.single {

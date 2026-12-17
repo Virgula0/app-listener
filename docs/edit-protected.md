@@ -34,8 +34,10 @@ underlined. The open file stays in the editor while you browse the tree, and `Es
 A click selects a tree row and a second click opens it; a click in the editor places the cursor.
 In the tree, `m` changes the selected entry's mode and `c` its owner (a login user). The mode
 prompt starts with the current mode (setuid, setgid and sticky included): typing replaces it, and
-an invalid mode keeps the prompt open with the error. A chown keeps the mode as it was, setuid and
-setgid included, though the kernel clears those on every chown.
+an invalid mode keeps the prompt open with the error. The kernel clears setuid and setgid on every chown. A
+chown to the entry's current owner puts them back, so a chmod done before it is kept. A chown to
+another user leaves them cleared and says so: a file one user wrote must not run as another. Chmod
+again after the chown if you mean it.
 
 The desktop window's Protected workspace offers the same actions; see [gui.md](gui.md#protected).
 It drives this binary through `edit-protected --backend`, a flag that speaks JSON lines on

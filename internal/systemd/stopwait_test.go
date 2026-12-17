@@ -1,6 +1,7 @@
 package systemd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,11 +18,13 @@ func TestWaitDaemonStopped(t *testing.T) {
 		Path: "/home/u/.config/discord"}}}, nil}
 	i := 0
 	var told []string
-	waitDaemonStopped(func() string { return states[i] }, func() (*protected.LockdownStatus, error) {
+	if err := waitDaemonStopped(func() string { return states[i] }, func() (*protected.LockdownStatus, error) {
 		st := statuses[i]
 		i++
 		return st, nil
-	}, func(msg string) { told = append(told, msg) }, func() {})
+	}, func(msg string) { told = append(told, msg) }, func() {}); err != nil {
+		t.Fatal(err)
+	}
 	if len(told) != 2 {
 		t.Fatalf("told %d times, want each change once: %q", len(told), told)
 	}
@@ -35,8 +38,32 @@ func TestWaitDaemonStopped(t *testing.T) {
 
 // A unit that fails while stopping still ends the wait: the caller verifies the vaults locked.
 func TestWaitDaemonStoppedFailed(t *testing.T) {
-	waitDaemonStopped(func() string { return "failed" },
-		func() (*protected.LockdownStatus, error) { return nil, nil }, func(string) {}, func() {})
+	if err := waitDaemonStopped(func() string { return "failed" },
+		func() (*protected.LockdownStatus, error) { return nil, nil }, func(string) {}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A state that can't be read is never a stopped daemon: a vault keyless but with files open reads
+// as locked. A few misses between readable states are tolerated; stopUnknownMax in a row is an error.
+func TestWaitDaemonStoppedUnknownState(t *testing.T) {
+	noStatus := func() (*protected.LockdownStatus, error) { return nil, nil }
+	polls := 0
+	err := waitDaemonStopped(func() string { polls++; return "" }, noStatus, func(string) {}, func() {})
+	if err == nil || polls != stopUnknownMax {
+		t.Fatalf("unreadable state: err %v after %d polls, want an error after %d", err, polls, stopUnknownMax)
+	}
+	var states []string
+	for range 3 {
+		states = append(states, slices.Repeat([]string{""}, stopUnknownMax-1)...)
+		states = append(states, "deactivating")
+	}
+	states = append(states, "inactive")
+	i := 0
+	if err := waitDaemonStopped(func() string { i++; return states[i-1] }, noStatus, func(string) {},
+		func() {}); err != nil {
+		t.Fatalf("misses between readable states: %v", err)
+	}
 }
 
 // A vault the daemon holds itself is named as the daemon, not as an app to close.

@@ -1,6 +1,7 @@
 package systemd
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,17 +14,31 @@ import (
 
 const stopPollInterval = 500 * time.Millisecond
 
-// waitDaemonStopped polls the stopping unit's ActiveState until it is inactive or failed ("" =
-// unknown: the caller's lock check decides), telling each change in what its lockdown waits for
-// once. The lockdown never gives up on a busy vault, so a stop with an app holding one open waits
-// for that app: say which.
+// stopUnknownMax is how many polls in a row may fail to read the unit's state before the wait gives
+// up: an unknown state is never taken for a stopped daemon.
+const stopUnknownMax = 10
+
+// waitDaemonStopped polls the stopping unit's ActiveState until it is inactive or failed, telling
+// each change in what its lockdown waits for once. The lockdown never gives up on a busy vault, so a
+// stop with an app holding one open waits for that app: say which. A state it can't read
+// stopUnknownMax times in a row is an error: a vault whose key was removed with files still open
+// reads as locked, so the caller's lock check alone can't tell the lockdown finished.
 func waitDaemonStopped(state func() string, status func() (*protected.LockdownStatus, error), tell func(string),
-	sleep func()) {
+	sleep func()) error {
 	last := ""
+	unknown := 0
 	for {
 		switch state() {
-		case "inactive", "failed", "":
-			return
+		case "inactive", "failed":
+			return nil
+		case "":
+			unknown++
+			if unknown >= stopUnknownMax {
+				return errors.New("could not read the daemon unit's state while it stops: check it with " +
+					"systemctl status " + DaemonServiceName + " and re-run once it is inactive")
+			}
+		default:
+			unknown = 0
 		}
 		st, err := status()
 		if err != nil {

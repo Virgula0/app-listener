@@ -268,3 +268,26 @@ func TestChownKeepsChmod(t *testing.T) {
 		t.Fatalf("mode after chmod 6750 + chown = %04o", got)
 	}
 }
+
+// Setuid/setgid come back only on a chown to the current owner: across a real change the kernel's
+// clear stands, or the old owner's file would run as the new one.
+func TestSameOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, gid := os.Getuid(), os.Getgid()
+	for _, c := range []struct {
+		uid, gid int
+		want     bool
+	}{{uid, gid, true}, {-1, -1, true}, {uid, -1, true}, {-1, gid, true},
+		{uid + 1, gid, false}, {uid, gid + 1, false}, {-1, gid + 1, false}} {
+		if got := sameOwner(info, c.uid, c.gid); got != c.want {
+			t.Errorf("sameOwner(%d, %d) = %v, want %v (file %d:%d)", c.uid, c.gid, got, c.want, uid, gid)
+		}
+	}
+}
