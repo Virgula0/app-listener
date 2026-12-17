@@ -67,6 +67,7 @@ func (s *IntegrationSuite) TestDaemon_CoredumpRefusedForWhitelisted() {
 // (SIGTRAP) when it can't. A scoped_binary line whitelists it on that watch path alone: it reads its
 // database with the arguments Discord passes, never the vault's other trees, and the options that copy
 // a file into a report (--attachment, in any getopt_long spelling) or dump another process mark it.
+// Whatever database it is pointed at, no report leaves Crashpad: no move or link out, no network.
 func (s *IntegrationSuite) TestDaemon_CrashpadHandlerScopedToItsDatabase() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
@@ -85,7 +86,8 @@ func (s *IntegrationSuite) TestDaemon_CrashpadHandlerScopedToItsDatabase() {
 			"copy launch_probe_plain (run make -C integrationtests/exploits)")
 	}
 	code, out := s.exec(c, []string{"sh", "-c", "printf '" + dbMark + "' > " + crashpad + "/settings.dat && printf '" +
-		tokMark + "' > '" + storage + "/leveldb' 2>&1"})
+		tokMark + "' > '" + storage + "/leveldb' && mkdir " + crashpad + "/completed " + crashpad + "/pending" +
+		" && printf '" + dbMark + "' > " + crashpad + "/completed/r.dmp && mkdir -m 1777 /tmp/out 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.startDaemon(c, `[watch "`+vault+`"]
 watch: "`+storage+`"
@@ -114,7 +116,37 @@ need_encryption: false`)
 		s.Require().NotContainsf(run(handler, crashpad+"/settings.dat", discordArgs+" "+flags), dbMark,
 			"the handler started with %s read its database:\n%s", flags, s.readDaemonLog(c))
 	}
-	s.Require().Containsf(s.readDaemonLog(c), "op=LAUNCH  comm=chrome_crashpad", "the risky handler launches must "+
-		"be marked:\n%s", s.readDaemonLog(c))
+	// A --database of the caller's choosing (its pending/ a relative symlink into Crashpad) has the
+	// handler upload or move out every report it holds: nothing it reads leaves the tree.
+	sh := func(cmd string) string {
+		_, out := s.exec(c, []string{"sh", "-c", cmd + " 2>&1"})
+		return out
+	}
+	s.Require().Containsf(sh(handler+" move "+crashpad+"/completed/r.dmp "+crashpad+"/pending/r.dmp "+discordArgs),
+		"MOVED|", "the handler must move a report inside its database:\n%s", s.readDaemonLog(c))
+	for _, verb := range []string{"move", "link"} {
+		out := sh(handler + " " + verb + " " + crashpad + "/pending/r.dmp /tmp/out/r-" + verb + " " + discordArgs)
+		s.Require().Containsf(out, "MOVE|EPERM", "the handler's %s of a report out of the tree: %s\n%s", verb, out,
+			s.readDaemonLog(c))
+	}
+	s.Require().Emptyf(strings.TrimSpace(sh("ls /tmp/out")), "a report left the tree")
+	out = sh(handler + " net 9 " + discordArgs)
+	s.Require().Containsf(out, "CONNECT|EPERM", "the handler reached the network: %s", out)
+	s.Require().Containsf(out, "\nSENDTO|EPERM", "the handler sent a datagram: %s", out)
+	// libcurl dials a SOCKS proxy over a unix socket (ALL_PROXY=socks5h://localhost/path).
+	s.Require().Containsf(out, "UNIX_CONNECT|EPERM", "the handler connected a unix socket: %s", out)
+	s.Require().Containsf(out, "UNIX_SENDTO|EPERM", "the handler sent an addressed unix datagram: %s", out)
+	out = sh(app + " net 9")
+	s.Require().Containsf(out, "CONNECT|ECONNREFUSED", "Discord itself keeps the network: %s", out)
+	s.Require().Containsf(out, "\nSENDTO|ok", "Discord itself keeps the network: %s", out)
+	s.Require().Containsf(out, "UNIX_CONNECT|ENOENT", "Discord itself keeps unix sockets: %s", out)
+	s.Require().Containsf(out, "UNIX_SENDTO|ENOENT", "Discord itself keeps unix sockets: %s", out)
+
+	// Whichever LSM object judges first reports the mark: the trust guard (TRUST DENIED) or the guard.
+	log := s.readDaemonLog(c)
+	s.Require().Containsf(log, "op=CONNECT  comm=chrome_crashpad", "the handler's network denial must be logged:\n%s", log)
+	s.Require().Containsf(log, "resource=network", "the network denial must name no resource:\n%s", log)
+	s.Require().Containsf(log, "op=ARGV  comm=chrome_crashpad", "the risky handler launches must be marked:\n%s", log)
+	s.Require().Containsf(log, "DENIED  op=OPEN  comm=chrome_crashpad", "the out-of-scope read must be denied:\n%s", log)
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
