@@ -207,3 +207,56 @@ func TestApplyRefusesAStageChangedAfterValidation(t *testing.T) {
 }
 
 func sum(s string) [32]byte { return sha256.Sum256([]byte(s)) }
+
+// steam.sh re-creates every pin each run: overlayfs copies up each entry it touches, so a run
+// repeated over a committed lib_dir stages the same tree again.
+func TestPlanDropsWhatTheLibDirHolds(t *testing.T) {
+	lib, up := fixture(t)
+	write(t, filepath.Join(up, "rt", "member.so"), strings.Repeat("M", 7000), 0o755)
+	write(t, filepath.Join(up, "rt", "pins", "done"), "", 0o644)
+	write(t, filepath.Join(up, "rt", "pins", "system_libc.so.6"), "/usr/lib/libc.so.6\n", 0o644)
+	pin := filepath.Join(up, "rt", "pins", "libc.so.6")
+	if err := os.Symlink("/usr/lib/libc.so.6", pin); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // test ids
+	plan := func() *Plan {
+		t.Helper()
+		ops, err := scanLib(filepath.Dir(up), "lib")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validate(lib, ops); err != nil {
+			t.Fatal(err)
+		}
+		for i := range ops {
+			ops[i].opaque = ops[i].rel == "rt"
+		}
+		p := &Plan{uid: uid, gid: gid, libs: []libPlan{{dir: lib, ops: ops}}}
+		if err := p.dropSettled(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first := plan()
+	if n := first.Changes(); n != 6 {
+		t.Fatalf("a fresh lib_dir takes every staged entry, got %d changes", n)
+	}
+	if err := first.Apply(func(_ string, fn func() error) error { return fn() }); err != nil {
+		t.Fatal(err)
+	}
+	if n := plan().Changes(); n != 0 {
+		t.Errorf("a run repeated over its own commit changes nothing, got %d changes", n)
+	}
+	if err := os.Remove(pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/lib/libc.so.7", pin); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(lib, "rt", "extra"), "x", 0o644)
+	p := plan()
+	if n := p.Changes(); n != 2 {
+		t.Errorf("a re-pointed pin and a replaced directory's stray entry are the changes, got %d: %+v", n, p.libs)
+	}
+}
