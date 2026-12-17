@@ -241,3 +241,30 @@ func TestWriteFileKeepMetaRefusesPlantedTempSibling(t *testing.T) {
 		}
 	}
 }
+
+// The kernel clears setuid/setgid on every chown of a regular file, even to its current owner.
+func TestChownKeepsChmod(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tool")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	if err := v.Chmod(path, 0o6750); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Chown(path, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FileModeToUnixMode(info.Mode()); got != 0o6750 {
+		t.Fatalf("mode after chmod 6750 + chown = %04o", got)
+	}
+}

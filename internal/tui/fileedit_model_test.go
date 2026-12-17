@@ -411,15 +411,20 @@ func TestFileChmod(t *testing.T) {
 		t.Errorf("mode after chmod = %v, want 0640", info.Mode().Perm())
 	}
 
-	// Invalid input cancels without touching the file.
+	// Invalid input keeps the prompt open with the error (closing it let the next action's status
+	// hide a chmod that never happened) and leaves the file alone.
 	updateKey(m, "m")
 	m.chmodInput.SetValue("99")
 	updateKey(m, "enter")
-	if m.mode != modeNav {
-		t.Fatalf("mode after invalid chmod = %v, want modeNav", m.mode)
+	if m.mode != modeChmod {
+		t.Fatalf("mode after invalid chmod = %v, want modeChmod", m.mode)
 	}
 	if !strings.Contains(m.status, "invalid") {
 		t.Errorf("invalid mode was not rejected (status = %q)", m.status)
+	}
+	updateKey(m, "esc")
+	if m.mode != modeNav {
+		t.Fatalf("mode after esc = %v, want modeNav", m.mode)
 	}
 	info, err = os.Lstat(filepath.Join(root, "alpha.txt"))
 	if err != nil {
@@ -427,6 +432,37 @@ func TestFileChmod(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o640 {
 		t.Errorf("file mutated by invalid chmod: %o", info.Mode().Perm())
+	}
+}
+
+// Typing replaces the prefilled mode instead of appending to it ("0640" + "0600" was invalid), and
+// a chown afterwards keeps it.
+func TestFileChmodTypedThenChown(t *testing.T) {
+	root := testTree(t)
+	m := newFileEditModel(root)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	selectNamed(t, m, "alpha.txt")
+	updateKey(m, "m")
+	for _, k := range []string{"0", "9", "6", "0", "0", "7"} {
+		updateKey(m, k)
+	}
+	if got := m.chmodInput.Value(); got != "0600" {
+		t.Fatalf("typed mode = %q, want 0600 (9 ignored, capped at 4 digits)", got)
+	}
+	updateKey(m, "enter")
+	updateKey(m, "c")
+	for i, u := range m.chownUsers {
+		if u.uid == os.Getuid() {
+			m.chownCur = i
+		}
+	}
+	updateKey(m, "enter")
+	info, err := os.Lstat(filepath.Join(root, "alpha.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode after chmod 0600 + chown = %o (status %q)", info.Mode().Perm(), m.status)
 	}
 }
 

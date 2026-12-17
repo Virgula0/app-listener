@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/internal/safeio"
+	"github.com/Virgula0/app-listener/internal/usersession"
 )
 
 var exportFormats = []string{"CSV", "JSON"}
@@ -56,7 +57,7 @@ func encodeTable(format string, headers []string, rows [][]string) ([]byte, erro
 // invokingIDs is the uid/gid sudo or pkexec ran us for, (-1, -1) when none: exports are handed to
 // that user, not left root-owned in their home.
 func invokingIDs() (uid, gid int) {
-	u, ok := invokingUID()
+	u, ok := usersession.InvokingUID()
 	if !ok {
 		return -1, -1
 	}

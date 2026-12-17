@@ -365,13 +365,26 @@ func (v *Vault) Chmod(path string, mode uint32) error {
 	})
 }
 
-// Chown sets path's owner on an O_PATH|O_NOFOLLOW descriptor; a symlink is refused.
+// Chown sets path's owner on an O_PATH|O_NOFOLLOW descriptor; a symlink is refused. The kernel
+// clears setuid/setgid on chown: they are put back, so an earlier chmod survives either order.
 func (v *Vault) Chown(path string, uid, gid int) error {
 	return v.WithFile(path, unix.O_PATH, func(f *os.File) error {
-		if info, statErr := f.Stat(); statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+		info, statErr := f.Stat()
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink — chown is refused", path)
 		}
-		return unix.Fchownat(int(f.Fd()), "", uid, gid, unix.AT_EMPTY_PATH)
+		if err := unix.Fchownat(int(f.Fd()), "", uid, gid, unix.AT_EMPTY_PATH); err != nil {
+			return err
+		}
+		after, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if after.Mode() == info.Mode() {
+			return nil
+		}
+		mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+		return os.Chmod(fmt.Sprintf("/proc/self/fd/%d", f.Fd()), mode)
 	})
 }
 

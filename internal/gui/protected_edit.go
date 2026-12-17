@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Virgula0/app-listener/internal/editbackend"
+	"github.com/Virgula0/app-listener/internal/vaultfs"
 )
 
 // startEdit is `edit-protected` without flags: live when the daemon has a password, else offline.
@@ -534,6 +535,11 @@ func (v *editView) chmod() {
 	entry := widget.NewEntry()
 	// The full mode, setuid/setgid/sticky included: confirming it untouched must not strip them.
 	entry.SetText(fmt.Sprintf("%04o", e.Mode))
+	// Apply stays disabled on a bad mode: a refused chmod's status is lost under the next action's.
+	entry.Validator = func(s string) error {
+		_, err := vaultfs.ParseMode(s)
+		return err
+	}
 	d := dialog.NewForm("Permissions", "Apply", "Cancel", []*widget.FormItem{
 		widget.NewFormItem("Entry", selectable(path.Join(v.resource, uid))),
 		widget.NewFormItem("Mode", entry),
@@ -547,6 +553,9 @@ func (v *editView) chmod() {
 	}, v.p.s.win)
 	entry.OnSubmitted = func(string) { d.Submit() }
 	v.p.s.showSized(d, fyne.NewSize(560, 260))
+	// Selected, so typing a mode replaces the prefilled one instead of extending it.
+	v.p.s.win.Canvas().Focus(entry)
+	entry.TypedShortcut(&fyne.ShortcutSelectAll{})
 }
 
 func (v *editView) chown() {

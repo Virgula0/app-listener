@@ -4,20 +4,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
+	"github.com/aymanbagabas/go-osc52/v2"
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	rw "github.com/mattn/go-runewidth"
-	"github.com/muesli/termenv"
 	"github.com/rivo/uniseg"
+
+	"github.com/Virgula0/app-listener/internal/usersession"
 )
 
 // Selection is a codeedit textarea's text selection, from an anchor to the cursor. Shift (or
-// Ctrl+Shift) with the movement keys, Ctrl+A or a mouse drag make one; Ctrl+C copies it, Esc drops
-// it, and in an editor Ctrl+X cuts it while typing, Backspace, Delete or a paste replace it. The
-// zero value selects nothing.
+// Ctrl+Shift / Alt+Shift) with the movement keys, Ctrl+A or a mouse drag make one; Ctrl+C copies
+// it, Esc drops it, and in an editor Ctrl+X cuts it while typing, Backspace, Delete or a paste
+// replace it. The zero value selects nothing.
 type Selection struct {
 	anchor   pos
 	active   bool
@@ -31,7 +34,8 @@ func (a pos) before(b pos) bool { return a.line < b.line || a.line == b.line && 
 
 func cursorPos(ta *textarea.Model) pos { return pos{ta.Line(), column(ta)} }
 
-// selectMoves maps a selecting key to the movement it extends the selection with.
+// selectMoves maps a selecting key to the movement it extends the selection with. Alt+Shift
+// doubles Ctrl+Shift, which terminals often keep for themselves (kitty: tab switching on ←/→).
 var selectMoves = map[string]tea.KeyType{
 	"shift+left":       tea.KeyLeft,
 	"shift+right":      tea.KeyRight,
@@ -45,6 +49,12 @@ var selectMoves = map[string]tea.KeyType{
 	"ctrl+shift+down":  tea.KeyDown,
 	"ctrl+shift+home":  tea.KeyCtrlHome,
 	"ctrl+shift+end":   tea.KeyCtrlEnd,
+	"alt+shift+left":   tea.KeyCtrlLeft,
+	"alt+shift+right":  tea.KeyCtrlRight,
+	"alt+shift+up":     tea.KeyUp,
+	"alt+shift+down":   tea.KeyDown,
+	"alt+shift+home":   tea.KeyCtrlHome,
+	"alt+shift+end":    tea.KeyCtrlEnd,
 }
 
 // Clear drops the selection.
@@ -171,10 +181,30 @@ func (s *Selection) copy(ta *textarea.Model) tea.Cmd {
 	setClipboard(text)
 	s.note = fmt.Sprintf("copied %d characters", len([]rune(text)))
 	return func() tea.Msg {
-		termenv.NewOutput(clipboardOut).Copy(text)
+		_, _ = io.WriteString(clipboardOut, osc52Copy(text, os.Getenv))
+		_ = desktopCopy(text)
 		return nil
 	}
 }
+
+// osc52Copy is the OSC 52 copy for this terminal. TERM=screen* is usually tmux, which can't parse
+// screen's wrapping: it takes the plain sequence with set-clipboard on, the passthrough-wrapped one
+// with allow-passthrough on. Only real GNU screen (STY) gets screen's.
+func osc52Copy(text string, env func(string) string) string {
+	seq := osc52.New(text)
+	term := env("TERM")
+	switch {
+	case env("STY") != "":
+		return seq.Screen().String()
+	case env("TMUX") != "" || strings.HasPrefix(term, "tmux") || strings.HasPrefix(term, "screen"):
+		return seq.String() + seq.Tmux().String()
+	}
+	return seq.String()
+}
+
+// desktopCopy also hands the text to the session's clipboard tool, for a terminal or a tmux
+// that drops OSC 52 (tmux's default set-clipboard external does).
+var desktopCopy = usersession.CopyToClipboard
 
 // deleteKeysMax bounds deleting a selection key by key, which keeps the view where it is; a larger
 // one is cut out of the value, which scrolls the view to bring the cursor back.
@@ -202,7 +232,7 @@ func (s *Selection) delete(ta *textarea.Model) {
 }
 
 // clipboardOut receives the OSC 52 sequence that puts copied text on the terminal's clipboard:
-// it reaches the user's clipboard through sudo, ssh and tmux, where no clipboard tool would.
+// it reaches the user's clipboard through sudo, ssh and tmux, where no desktop tool would.
 var clipboardOut io.Writer = os.Stdout
 
 var (
