@@ -184,6 +184,22 @@ sealed like the key: no other process, root included, can read them. If the fscr
 ledger can't be sealed, the daemon refuses to start (exit status 78) before unlocking anything. The `/etc/app-listener` directory guard alone is best effort: if it
 fails to attach, the daemon logs a `CRITICAL` line and keeps running.
 
+## Core dumps
+
+A core dump holds the whole memory of the process that crashed, and the kernel writes it past every
+file and ptrace check: any program running as you could `kill -SEGV` a whitelisted app and read its
+token from the core. The guard refuses the dump of every process whose executable a whitelist names
+(on a tree that isn't a read-only `lib_dir`) and of every process that read protected content.
+
+- It works whatever `kernel.core_pattern` says: a core file, a pipe to `systemd-coredump`, a socket.
+  No file, pipe or socket is opened.
+- The process still dies of its signal; its exit status reports no core. Each refusal is logged as
+  `op=COREDUMP`, naming the process in `path=pid=<pid> comm=<name>`.
+- A dump that `ulimit -c 0` would have skipped may still log a refusal.
+- The hook is required: a kernel where it can't attach refuses to start the daemon. Like every
+  hook, it stays after a SIGKILL and goes with a clean stop.
+- The daemon makes itself non-dumpable before it loads its key or password hash.
+
 ## Quiet metadata denials
 
 Some desktop components routinely look at other processes: a compositor or audio server reading

@@ -21,6 +21,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/cmd/common"
 	"github.com/Virgula0/app-listener/cmd/printers"
@@ -237,7 +238,16 @@ func runOneShotMode() (bool, error) {
 	return false, nil
 }
 
+// runDaemon makes the process non-dumpable before any secret is loaded (--genkey and --lockdown
+// included): a core of it would hold the fscrypt key and the password hash.
 func runDaemon(cmd *cobra.Command, args []string) error {
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return fmt.Errorf("making the daemon non-dumpable: %w", err)
+	}
+	return runDaemonUndumpable(cmd, args)
+}
+
+func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
 	serve, err := common.ParseServeFlags(cmd)
 	if err != nil {
 		return err

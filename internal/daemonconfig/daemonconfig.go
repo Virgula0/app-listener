@@ -198,6 +198,9 @@ type BinaryRule struct {
 	Events []ebpf.EventType
 	// LibBinary marks a `lib_binary` directive: a writer of its section's lib_dirs only.
 	LibBinary bool
+	// Scoped marks a `scoped_binary` line: whitelisted on this resource only, never its section's
+	// other watch paths, so no refresh may turn it into a section whitelist line.
+	Scoped bool
 }
 
 // watchGroup is the parse state of one [watch <root>] section: the section path is the ENCRYPTION
@@ -219,6 +222,8 @@ type watchGroup struct {
 	// directory in the same section.
 	libBinaries []BinaryRule
 	libPending  []BinaryRule
+	// scoped: `scoped_binary` lines, each whitelisting its binary on one of watchPaths only.
+	scoped []scopedRule
 	// libraryBlock marks a [libraries <name>] block: no watch root, only library directives; its
 	// lib_dirs are writable by its own lib_binary rules alone.
 	libraryBlock bool
@@ -509,6 +514,9 @@ func finalizeGroup(cfg *Config, group *watchGroup) error {
 		group.settingsBlock || group.secretServiceBlock {
 		return nil
 	}
+	if err := scopedErr(group); err != nil {
+		return err
+	}
 	if group.port != 0 {
 		return materializePortGroup(cfg, group)
 	}
@@ -693,8 +701,9 @@ func materializeWatchGroup(cfg *Config, g *watchGroup) {
 		if grouped {
 			res.EncryptionRoot = g.root
 		}
-		res.Binaries = append(res.Binaries, g.binaries...)
-		res.PendingBinaries = append(res.PendingBinaries, g.pending...)
+		scoped, scopedPending := g.scopedFor(watchPath)
+		res.Binaries = slices.Concat(res.Binaries, g.binaries, scoped)
+		res.PendingBinaries = slices.Concat(res.PendingBinaries, g.pending, scopedPending)
 		res.AllowLibs = append(res.AllowLibs, g.libs...)
 		res.PendingLibs = append(res.PendingLibs, g.pendingLibs...)
 	}
@@ -1012,6 +1021,10 @@ func applyDirective(group *watchGroup, line string, lineNo int) error {
 
 	if value, ok := parseLibBinary(line); ok {
 		return applyLibBinary(group, value, lineNo)
+	}
+
+	if value, ok := CutDirective(line, DirectiveScopedBinary); ok {
+		return applyScopedBinary(group, value, lineNo)
 	}
 	return applyBinaryLine(group, line, lineNo)
 }

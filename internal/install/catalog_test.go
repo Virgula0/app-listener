@@ -1082,12 +1082,16 @@ func TestRuntimeServersGateTheOffer(t *testing.T) {
 	}
 }
 
-// A rule sits beside the binary it judges: its key is the basename of one of the entry's lines.
+// A rule sits beside the binary it judges: its key is the basename of one of the entry's lines
+// (whitelist or scoped).
 func TestCatalogLaunchRulesKeyedByWhitelistBasename(t *testing.T) {
 	for _, entry := range Catalog {
+		lines := slices.Collect(maps.Keys(entry.Whitelist))
+		for _, scoped := range entry.ScopedWhitelist {
+			lines = slices.AppendSeq(lines, maps.Keys(scoped))
+		}
 		for name, rules := range entry.LaunchRules {
-			if len(rules) == 0 || !slices.ContainsFunc(slices.Collect(maps.Keys(entry.Whitelist)),
-				func(p string) bool { return filepath.Base(p) == name }) {
+			if len(rules) == 0 || !slices.ContainsFunc(lines, func(p string) bool { return filepath.Base(p) == name }) {
 				t.Errorf("%s: launch rules for %q, no whitelisted binary of that name (or no rule)", entry.Name, name)
 			}
 			for _, r := range rules {
@@ -1447,6 +1451,23 @@ func TestCatalogBitwardenCLI(t *testing.T) {
 	for p := range bw.Whitelist {
 		if strings.HasPrefix(p, "/snap/") {
 			t.Errorf("Bitwarden CLI whitelists %s: snap runs every snap", p)
+		}
+	}
+}
+
+// A scope is one of the entry's watch paths and its binary no whitelist line: the daemon refuses
+// the config otherwise.
+func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
+	for _, entry := range Catalog {
+		for rel, bins := range entry.ScopedWhitelist {
+			if !slices.Contains(entry.WatchRelPaths, rel) {
+				t.Errorf("%s: scoped to %s, not one of its WatchRelPaths", entry.Name, rel)
+			}
+			for bin := range bins {
+				if _, dup := entry.Whitelist[bin]; dup {
+					t.Errorf("%s: %s is scoped to %s and whitelisted everywhere", entry.Name, bin, rel)
+				}
+			}
 		}
 	}
 }

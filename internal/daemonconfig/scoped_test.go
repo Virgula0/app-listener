@@ -75,6 +75,10 @@ need_encryption: false
 	if got := cp.Binaries[1].Events; !slices.Equal(got, want) {
 		t.Errorf("scoped events = %v, want %v", got, want)
 	}
+	// The marker keeps a catalog refresh from promoting the line to the section's whitelist.
+	if cp.Binaries[0].Scoped || !cp.Binaries[1].Scoped {
+		t.Errorf("Scoped = %v, %v; want false, true", cp.Binaries[0].Scoped, cp.Binaries[1].Scoped)
+	}
 }
 
 // An unreadable scoped binary is deferred on its own watch path only (fail closed until it resolves).

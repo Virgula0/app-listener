@@ -193,7 +193,9 @@ The daemon follows them:
   the next reload reserves as the app's own.
 
 Only the sensitive subtrees are guarded (Discord's `Local Storage/`, `Cookies`, ...); the root the
-updater writes to stays unguarded. The code these apps run is not left writable either. These are
+updater writes to stays unguarded. Discord's crash handler is whitelisted on `Crashpad`, its own
+database, and none of the others ([`scoped_binary`](config-reference.md#scoped_binary)): Discord
+won't start without it. The code these apps run is not left writable either. These are
 read-only `lib_dir`s that only the app's own binaries may change:
 
 - Discord's `app-*` version dirs (inside its vault, guarded once unlocked)

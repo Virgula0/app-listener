@@ -113,6 +113,8 @@ const (
 	guardReasonPortSMC    = 7
 	guardReasonConfined   = 8
 	guardReasonAgentOnly  = 9
+	guardReasonCoredump   = 10
+	guardReasonOffline    = 11
 
 	guardReasonGateMask     = 0xff
 	guardReasonSuspectShift = 8
@@ -150,6 +152,8 @@ func processGateLabel(reason uint32) string {
 		return "TRACED_EXEC"
 	case guardReasonProcMem:
 		return "PROC_MEM"
+	case guardReasonCoredump:
+		return "COREDUMP"
 	default:
 		return ""
 	}
@@ -170,6 +174,8 @@ const (
 	ConfinedConnectResourceLabel = "unguarded-socket"
 	// A non-AgentNames binary's use of the server end of a ConnectConfinedNames connection.
 	AgentOnlyResourceLabel = "agent-only-connection"
+	// A HelperConfinedNames binary's connect, addressed send, or send on a non-AF_UNIX socket.
+	OfflineResourceLabel = "network"
 )
 
 // fsGateLabel maps a filesystem-wide gate reason to its label; "" for every other event.
@@ -183,6 +189,8 @@ func fsGateLabel(reason uint32) string {
 		return ConfinedConnectResourceLabel
 	case guardReasonAgentOnly:
 		return AgentOnlyResourceLabel
+	case guardReasonOffline:
+		return OfflineResourceLabel
 	default:
 		return ""
 	}
@@ -743,7 +751,8 @@ func (g *Guard) PinDegraded() bool { return SharedPinDegraded() }
 // (exe_supersede.h); without the ioctl ones, a btrfs snapshot copies a guarded tree unguarded;
 // without task_prctl, a process repoints mm->exe_file at a whitelisted inode (prctl PR_SET_MM) and
 // borrows its identity, so the guard's inode-keyed policy is bypassable; without the socket ones,
-// anyone can talk to an agent socket bound inside a guarded tree or a guarded loopback port.
+// anyone can talk to an agent socket bound inside a guarded tree or a guarded loopback port;
+// without cred_prepare, any same-uid process SIGSEGVs a whitelisted app and reads its core dump.
 // LSM hook names shared by the guard and trust attach tables.
 const (
 	hookFileOpen      = "file_open"
@@ -760,6 +769,7 @@ var requiredHooks = map[string]bool{
 	"task_prctl": true, "unix_stream_connect": true, "unix_may_send": true,
 	"socket_sendmsg": true, "socket_recvmsg": true, "socket_connect": true, "socket_listen": true,
 	"socket_bind": true, "socket_accept": true, "sock_graft": true, "socket_getsockopt": true, hookMmapFile: true,
+	"cred_prepare": true,
 }
 
 // ExeActionsPinName/ExeEventsPinName are the pin suffixes of guard_exe_actions/guard_exe_events
@@ -852,6 +862,7 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardSbMount, "sb_mount"},
 		{o.GuardTaskPrctl, "task_prctl"},
 		{o.GuardPtraceAccessCheck, "ptrace_access_check"},
+		{o.GuardCredPrepare, "cred_prepare"},
 		{o.GuardBprmCheckSecurity, "bprm_check_security"},
 		{o.GuardTaskFree, "task_free"},
 		{o.GuardInodeFree, "inode_free_security"},

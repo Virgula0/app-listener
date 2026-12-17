@@ -63,6 +63,10 @@ type CandidateDir struct {
 	// set. Empty = plain per-RelPath watch. Only valid with exactly one RelPaths entry;
 	// home-relative, same %HOME% expansion as whitelist entries.
 	WatchRelPaths []string
+	// ScopedWhitelist whitelists binaries on ONE WatchRelPaths entry each (`scoped_binary` lines): that
+	// rel path -> binary pattern -> events, as Whitelist. For a helper that must open one guarded tree
+	// and has no business in the others (Discord's crash handler and its Crashpad database).
+	ScopedWhitelist map[string]map[string][]string
 	// SeedWatchPaths are WatchRelPaths entries the app loads code or trust decisions from, made as the
 	// user when missing ("" = a 0700 directory, else a 0600 file holding the value) so they are guarded
 	// from the start: one made after install would sit outside every watch.
@@ -182,6 +186,15 @@ var homeRelocation = []daemonconfig.LaunchRule{{Env: "HOME"}, {Env: "XDG_CONFIG_
 var vscodeRules = slices.Concat(homeRelocation, []daemonconfig.LaunchRule{
 	{Env: "VSCODE_EXTENSIONS"}, {Env: "VSCODE_PORTABLE"}, {Env: "VSCODE_APPDATA"},
 })
+
+// crashpadHandlerRules: Crashpad's handler copies the file --attachment names into its --database
+// with every report, dumps the process --trace-parent-with-exception names, and passes
+// --monitor-self-argument to the handler watching it. getopt_long takes any unique prefix (--at,
+// --t, --monitor-self-ar). Not --url or --database: Discord passes both (uploads stay off in
+// settings.dat, which only the handler and Discord write).
+var crashpadHandlerRules = []daemonconfig.LaunchRule{
+	deny("--at[tachment]"), deny("--t[race-parent-with-exception]"), deny("--monitor-self-ar[gument]"),
+}
 
 // sshdRootOnly: sshd prints every line of the config -f names (`sshd -t -f ~/.ssh/id_ed25519`); only
 // root runs the server and its session and auth helpers.
@@ -884,6 +897,11 @@ var Catalog = []CandidateDir{
 			// Versioned app dir; the wildcard covers every release.
 			"%HOME%/.config/discord/*/chrome-sandbox": nil,
 		},
+		// Discord aborts (SIGTRAP) when its crash handler can't open its --database. Crashpad only:
+		// on the other trees --attachment would copy Cookies or Local Storage into a report.
+		ScopedWhitelist: map[string]map[string][]string{
+			".config/discord/Crashpad": {"%HOME%/.config/discord/*/chrome_crashpad_handler": nil},
+		},
 		// The versioned app dirs hold code the whitelisted Discord runs (resources/app.asar, modules/,
 		// V8 snapshots): read-only to everything but Discord, and only Discord may create one (the
 		// app-* name is reserved). Inside the vault, so deferred until it is unlocked.
@@ -893,7 +911,8 @@ var Catalog = []CandidateDir{
 		// installer.db): a writer only, never a reader of the secrets.
 		LibDirWriters: []string{"%HOME%/.config/discord/*/Discord",
 			"/usr/share/discord/updater_bootstrap", "/opt/discord/updater_bootstrap"},
-		LaunchRules: map[string][]daemonconfig.LaunchRule{"Discord": homeRelocation},
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"Discord": homeRelocation,
+			"chrome_crashpad_handler": crashpadHandlerRules},
 		// The updater's inputs (settings.json names the update endpoint, installer.db what is
 		// installed): steering them makes the real updater install chosen code with genuine
 		// provenance. Readable, but only Discord's binaries may write them.
@@ -1606,6 +1625,34 @@ func (c *Candidate) FilterExistingWhitelist() []BinaryRule {
 	return slices.DeleteFunc(c.existingWhitelist(), func(r BinaryRule) bool {
 		return ebpf.IsScript(r.Path)
 	})
+}
+
+// ScopedRule is one `scoped_binary` line: the rule whitelisted on the Watch path alone.
+type ScopedRule struct {
+	Watch string
+	BinaryRule
+}
+
+// FilterExistingScoped expands the entry's ScopedWhitelist as FilterExistingWhitelist does, for the
+// watch paths among watchPaths only: a scope its section doesn't declare would not parse.
+func (c *Candidate) FilterExistingScoped(watchPaths []string) []ScopedRule {
+	rels := make([]string, 0, len(c.Entry.ScopedWhitelist))
+	for rel := range c.Entry.ScopedWhitelist {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	var out []ScopedRule
+	for _, rel := range rels {
+		watch := filepath.Join(c.User.Home, expandPlaceholders(rel, c.User.Name, c.User.Home))
+		if !slices.Contains(watchPaths, watch) {
+			continue
+		}
+		one := Candidate{User: c.User, Entry: CandidateDir{Name: c.Entry.Name, Whitelist: c.Entry.ScopedWhitelist[rel]}}
+		for _, r := range one.FilterExistingWhitelist() {
+			out = append(out, ScopedRule{Watch: watch, BinaryRule: r})
+		}
+	}
+	return out
 }
 
 // existingWhitelist drops missing entries and expands globs (*, ?, [) to existing matches,
