@@ -30,10 +30,9 @@ func openDir(dir string) (int, error) {
 	return fd, nil
 }
 
-func openBeneath(dir int, rel string, flags int, mode uint32) (int, error) {
+func openBeneath(dir int, rel string, flags int) (int, error) {
 	fd, err := unix.Openat2(dir, rel, &unix.OpenHow{
 		Flags:   uint64(flags | unix.O_CLOEXEC | unix.O_NOFOLLOW), //nolint:gosec // non-negative open flags
-		Mode:    uint64(mode),
 		Resolve: resolveBeneath,
 	})
 	if err != nil {

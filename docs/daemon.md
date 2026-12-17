@@ -302,7 +302,9 @@ Otherwise nothing is committed. Files are written from what was validated, never
 the overlay afterwards, and owned by the Steam user. Writes happen only while the daemon holds a
 write grant on that lib_dir and a reserved-name writer row for its own binary as root (the runtime
 holds files named like Steam's binaries, such as `game-bin/steam`). The grant is refused while an
-`edit-protected` session is active. The log then reads:
+`edit-protected` session is active. `steam.sh` re-creates its pins on every run, so what the
+lib_dirs already hold (the same content, link target, mode and owner) is not counted and not
+written again: a run that changes nothing commits nothing and logs nothing. Otherwise the log reads:
 
 ```
 daemon: committed N change(s) .../steam.sh made to its lib_dirs; start Steam again if it failed to start

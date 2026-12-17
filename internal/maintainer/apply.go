@@ -50,7 +50,7 @@ func (p *Plan) apply(root int, o *op) error {
 	dir, name := path.Split(o.rel)
 	parent := root
 	if dir != "" {
-		fd, err := openBeneath(root, dir[:len(dir)-1], unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		fd, err := openBeneath(root, dir[:len(dir)-1], unix.O_RDONLY|unix.O_DIRECTORY)
 		if err != nil {
 			return err
 		}
@@ -84,7 +84,7 @@ func (p *Plan) applyDir(parent int, name string, o *op) error {
 	default:
 		return statErr
 	}
-	fd, err := openBeneath(parent, name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	fd, err := openBeneath(parent, name, unix.O_RDONLY|unix.O_DIRECTORY)
 	if err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func (p *Plan) applyLink(parent int, name string, o *op) error {
 }
 
 func (p *Plan) applyFile(parent int, name string, o *op) error {
-	if fd, err := openBeneath(parent, name, unix.O_RDONLY|unix.O_NONBLOCK, 0); err == nil {
+	if fd, err := openBeneath(parent, name, unix.O_RDONLY|unix.O_NONBLOCK); err == nil {
 		f := os.NewFile(uintptr(fd), name)
 		same := holds(f, o)
 		if same {
