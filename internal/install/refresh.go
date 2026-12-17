@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -128,6 +127,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 		fresh = keepExisting(fresh, r)
 	}
 	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool { return entry.retired(*user, b.Path) })
+	fresh = SortWhitelist(fresh) // keepExisting appends unsorted
 	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
 		return "", change, false, fmt.Errorf("live re-scan of %s produced an empty whitelist while the config "+
 			"lists binaries for it: the vault appears locked or this installer is not the running daemon's "+
@@ -247,7 +247,6 @@ func keepExisting(fresh []BinaryRule, r *daemonconfig.Resource) []BinaryRule {
 			fresh = append(fresh, rule)
 		}
 	}
-	sort.Slice(fresh, func(i, j int) bool { return fresh[i].Path < fresh[j].Path })
 	return fresh
 }
 

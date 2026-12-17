@@ -1651,10 +1651,18 @@ func DiscoverForUsers(users []User) []Candidate {
 
 // FilterExistingWhitelist is existingWhitelist without "#!" scripts: one runs as its interpreter, so
 // its line never matches. Checked per host (a launcher is a script on one distro, an ELF on another).
+// Sorted by path (SortWhitelist): the installer, `catalog diff` and both refreshes write one order.
 func (c *Candidate) FilterExistingWhitelist() []BinaryRule {
-	return slices.DeleteFunc(c.existingWhitelist(), func(r BinaryRule) bool {
+	return SortWhitelist(slices.DeleteFunc(c.existingWhitelist(), func(r BinaryRule) bool {
 		return ebpf.IsScript(r.Path)
-	})
+	}))
+}
+
+// SortWhitelist sorts rules by path, in place: every writer of a catalog section uses this order,
+// else each rewrites the other's (a refresh proposing a pure reorder).
+func SortWhitelist(rules []BinaryRule) []BinaryRule {
+	slices.SortStableFunc(rules, func(a, b BinaryRule) int { return strings.Compare(a.Path, b.Path) })
+	return rules
 }
 
 // ScopedRule is one `scoped_binary` line: the rule whitelisted on the Watch path alone.

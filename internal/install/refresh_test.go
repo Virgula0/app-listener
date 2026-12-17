@@ -778,3 +778,59 @@ func TestRefreshCatalogKeepsReadableOfRelockedVault(t *testing.T) {
 		t.Errorf("a [readable] whose target is gone survived:\n%s", text)
 	}
 }
+
+// The installer (and `catalog diff`), the CLI's refresh and the daemon's (KeepExisting) write a
+// section's whitelist in one order: else each run of one proposes reordering what another wrote.
+func TestRefreshCatalogOrderStable(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".local", "share", "Steam", "config")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"steamrt64/gameoverlayui", "steamrt64/steam", "steamrt64/steamwebhelper",
+		"ubuntu12_32/gameoverlayui", "ubuntu12_32/steam", "ubuntu12_64/steamwebhelper"} {
+		p := filepath.Join(home, ".local", "share", "Steam", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users := []User{{Name: "u", Home: home}}
+	entry, user := ResolveCatalogEntry(root, users)
+	if entry == nil {
+		t.Fatal("setup: no catalog entry for Steam's config")
+	}
+	// What the installer and `catalog diff` write (steps.go).
+	allow := (&Candidate{User: *user, Entry: *entry, Path: root}).FilterExistingWhitelist()
+	conf := GenerateConf([]Section{{Path: root, Allow: allow}}, nil)
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	cli, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cli != daemon {
+		t.Errorf("the CLI and the daemon refresh disagree:\n%s", UnifiedDiff(daemon, cli))
+	}
+	if !slices.IsSorted(ParseSectionWhitelist(cli, root)) {
+		t.Errorf("the refreshed whitelist is not in path order:\n%s", cli)
+	}
+	if got, want := ParseSectionWhitelist(cli, root), ParseSectionWhitelist(conf, root); !slices.Equal(got, want) {
+		t.Errorf("a refresh rewrites the installer's whitelist:\ninstaller %q\nrefresh   %q", want, got)
+	}
+}
