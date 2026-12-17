@@ -717,3 +717,64 @@ func TestRefreshCatalogWholeTreeScopeNeedsItsDirectory(t *testing.T) {
 		t.Errorf("handler written with no Crashpad:\n%s", text)
 	}
 }
+
+// A non-live refresh re-locks the vault before patching: a [readable] inside it must be judged by
+// what the unlocked scan saw, not by the locked view (where every plaintext name is gone). A target
+// that is really missing is still dropped.
+func TestRefreshCatalogKeepsReadableOfRelockedVault(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".local", "share", "Steam", "config")
+	pad := filepath.Join(root, "virtualgamepadinfo.txt")
+	steam := filepath.Join(home, ".local", "share", "Steam", "ubuntu12_32", "steam")
+	for _, d := range []string{root, filepath.Dir(steam)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(steam, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pad, []byte("pads"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	allow := []BinaryRule{{Path: steam}}
+	conf := GenerateConf([]Section{{Path: root, Allow: allow, Encrypt: true,
+		Narrows: []NarrowSection{{Path: pad, Allow: allow, Readable: true}}}}, nil)
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := root + ".locked"
+	relocking := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		fresh := expand()
+		return fresh, true, os.Rename(root, s) // the locked view: no plaintext name resolves
+	}
+	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: relocking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "[readable") || !strings.Contains(text, pad) {
+		t.Errorf("the [readable] of a re-locked vault was dropped:\n%s", text)
+	}
+
+	if err := os.Rename(s, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pad); err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), true, nil
+	}
+	text, _, err = RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "[readable") {
+		t.Errorf("a [readable] whose target is gone survived:\n%s", text)
+	}
+}

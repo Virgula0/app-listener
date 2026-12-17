@@ -171,20 +171,22 @@ func scopedChanges(a, b []ScopedRule) []string {
 }
 
 // scanSection re-expands a catalog section's whitelist and scoped lines through opts.Scan (which
-// may unlock the vault around it), the scoped ones refreshed against the section's current ones.
+// may unlock the vault around it), the scoped ones refreshed against the section's current ones;
+// present is which nested targets exist, seen in the same (unlocked) window.
 func scanSection(confText, sectionPath string, r *daemonconfig.Resource, c *Candidate,
-	opts RefreshOptions) (fresh []BinaryRule, scoped []ScopedRule, encrypted bool, err error) {
+	opts RefreshOptions) (fresh []BinaryRule, scoped []ScopedRule, present NestedPresence, encrypted bool, err error) {
 	watchPaths := SectionWatchPaths(confText, sectionPath)
 	fresh, encrypted, err = opts.Scan(r, func() []BinaryRule {
 		scoped = c.FilterExistingScoped(watchPaths)
+		present = c.Entry.NestedPresent(sectionPath)
 		return c.FilterExistingWhitelist()
 	})
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	scoped = refreshScoped(scoped, ParseSectionScoped(confText, sectionPath), sectionPath, watchPaths, &c.Entry,
 		c.User, opts)
-	return fresh, scoped, encrypted, nil
+	return fresh, scoped, present, encrypted, nil
 }
 
 // setSectionLines writes a section's whitelist, then its scoped lines after it.

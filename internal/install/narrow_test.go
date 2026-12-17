@@ -93,7 +93,7 @@ func TestSyncNarrowsKeepsConfigLoadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text = SyncNarrows(text, dir, &gnupgEntry, fresh)
+	text = SyncNarrows(text, dir, &gnupgEntry, fresh, nil)
 	cfg := mustParse(t, text)
 	byPath := map[string][]string{}
 	for _, r := range cfg.Resources {
@@ -117,7 +117,7 @@ func TestSyncNarrowsKeepsConfigLoadable(t *testing.T) {
 	if !strings.Contains(text, "# hand-written") {
 		t.Errorf("a hand-written narrow's comments are kept:\n%s", text)
 	}
-	if again := SyncNarrows(text, dir, &gnupgEntry, fresh); again != text {
+	if again := SyncNarrows(text, dir, &gnupgEntry, fresh, nil); again != text {
 		t.Errorf("not idempotent:\n%s\n---\n%s", text, again)
 	}
 }
@@ -181,14 +181,14 @@ func TestSyncNarrowsReadableFollowsTarget(t *testing.T) {
 	if err := os.Remove(pad); err != nil {
 		t.Fatal(err)
 	}
-	gone := SyncNarrows(text, dir, &steamLikeEntry, steamLikeAllow)
+	gone := SyncNarrows(text, dir, &steamLikeEntry, steamLikeAllow, nil)
 	if strings.Contains(gone, pad) || !strings.Contains(gone, hand) {
 		t.Fatalf("vanished target must go, hand-written one stay:\n%s", gone)
 	}
 	if err := os.WriteFile(pad, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	back := SyncNarrows(gone, dir, &steamLikeEntry, steamLikeAllow)
+	back := SyncNarrows(gone, dir, &steamLikeEntry, steamLikeAllow, nil)
 	if cfg := mustParse(t, back); len(cfg.Resources) != 3 {
 		t.Fatalf("resources = %+v\n%s", cfg.Resources, back)
 	}

@@ -36,7 +36,8 @@ directory when it is missing, so it is narrowed from the start.
 The reverse, a [`[readable]`](config-reference.md#readable-path) section, lets every process read
 one non-secret file inside a watch, while only the entry's own binaries may change it: Steam's
 `config/virtualgamepadinfo.txt`, which every game's SDL reads to recognize Steam Input
-controllers. It is added only while the file exists. A file the app saves by writing a temporary
+controllers. It is added only while the file exists, as the refresh saw it with the vault unlocked
+(`install catalog refresh` locks the vault again before rewriting `daemon.conf`). A file the app saves by writing a temporary
 file and renaming it over (Steam's `libraryfolders.vdf`) can't be one: the rename would move a
 file into the section, which only the daemon may do.
 

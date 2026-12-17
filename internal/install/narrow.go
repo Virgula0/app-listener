@@ -38,28 +38,55 @@ func (n NarrowSection) text() string {
 // the lines of allow (the location's whitelist) its spec names. A missing one is skipped: daemon.conf
 // refuses a [narrow] target that doesn't exist, and would skip a [readable] one.
 func (c *CandidateDir) NarrowSectionsFor(location string, allow []BinaryRule) []NarrowSection {
+	return c.narrowSectionsAt(location, allow, c.NestedPresent(location))
+}
+
+// NestedPresence is which of an entry's [narrow]/[readable] targets of a location exist, as
+// NestedPresent saw them.
+type NestedPresence map[string]bool
+
+// NestedPresent records which of c's nested targets of location exist now. A refresh takes it while
+// the vault is unlocked: once it re-locks, every target inside looks missing.
+func (c *CandidateDir) NestedPresent(location string) NestedPresence {
+	present := NestedPresence{}
+	for rel := range c.Narrowed {
+		p := filepath.Join(location, rel)
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() && ConfSafePath(p) {
+			present[p] = true
+		}
+	}
+	inputs, _ := c.configInputs(location)
+	for rel, dir := range inputs {
+		p := filepath.Join(location, rel)
+		if fi, err := os.Lstat(p); err == nil && fi.IsDir() == dir && readableTarget(p) {
+			present[p] = true
+		}
+	}
+	for rel := range c.Readable {
+		if p := filepath.Join(location, rel); readableTarget(p) {
+			present[p] = true
+		}
+	}
+	return present
+}
+
+func (c *CandidateDir) narrowSectionsAt(location string, allow []BinaryRule, present NestedPresence) []NarrowSection {
 	var out []NarrowSection
 	for _, rel := range slices.Sorted(maps.Keys(c.Narrowed)) {
-		p := filepath.Join(location, rel)
-		if fi, err := os.Lstat(p); err != nil || !fi.IsDir() || !ConfSafePath(p) {
-			continue
+		if p := filepath.Join(location, rel); present[p] {
+			out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.Narrowed[rel])})
 		}
-		out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.Narrowed[rel])})
 	}
 	inputs, _ := c.configInputs(location)
 	for _, rel := range slices.Sorted(maps.Keys(inputs)) {
-		p := filepath.Join(location, rel)
-		if fi, err := os.Lstat(p); err != nil || fi.IsDir() != inputs[rel] || !readableTarget(p) {
-			continue
+		if p := filepath.Join(location, rel); present[p] {
+			out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.ConfigReaders)})
 		}
-		out = append(out, NarrowSection{Path: p, Allow: narrowAllow(allow, c.ConfigReaders)})
 	}
 	for _, rel := range slices.Sorted(maps.Keys(c.Readable)) {
-		p := filepath.Join(location, rel)
-		if !readableTarget(p) {
-			continue
+		if p := filepath.Join(location, rel); present[p] {
+			out = append(out, NarrowSection{Path: p, Allow: readableAllow(allow, c.Readable[rel]), Readable: true})
 		}
-		out = append(out, NarrowSection{Path: p, Allow: readableAllow(allow, c.Readable[rel]), Readable: true})
 	}
 	return out
 }
@@ -173,13 +200,16 @@ func intersectEvents(parent, child []string) ([]string, bool) {
 
 // SyncNarrows brings the [narrow] and [readable] sections inside sectionPath in line with its new
 // whitelist fresh, so a refresh never leaves daemon.conf refusing to load: entry's own are
-// regenerated from fresh (added after the section when their target exists, a [readable] dropped
-// when it no longer does), any other keeps only the lines fresh still grants, events narrowed to
-// fresh's.
-func SyncNarrows(confText, sectionPath string, entry *CandidateDir, fresh []BinaryRule) string {
+// regenerated from fresh (added after the section when their target exists in present, a
+// [readable] dropped when it no longer does), any other keeps only the lines fresh still grants,
+// events narrowed to fresh's. A nil present looks now.
+func SyncNarrows(confText, sectionPath string, entry *CandidateDir, fresh []BinaryRule, present NestedPresence) string {
 	own := map[string]NarrowSection{}
 	if entry != nil {
-		for _, n := range entry.NarrowSectionsFor(sectionPath, fresh) {
+		if present == nil {
+			present = entry.NestedPresent(sectionPath)
+		}
+		for _, n := range entry.narrowSectionsAt(sectionPath, fresh, present) {
 			own[n.Path] = n
 		}
 	}
