@@ -1527,12 +1527,21 @@ func TestDaemonUseCaseStopNamesWhatHoldsAVault(t *testing.T) {
 		d.Stop()
 		close(stopDone)
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if w, _ := rep.snapshot(); len(w) > 0 || time.Now().After(deadline) {
-			break
+	// logBlocked asks the reporter before it logs: wait for the log line, not the Waiting call.
+	named := func() bool {
+		for _, e := range hook.AllEntries() {
+			if strings.Contains(e.Message, "/vault is still unlocked: waiting for Discord (pid 4242, /x/Discord)") {
+				return true
+			}
 		}
+		return false
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !named() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
+	}
+	if !named() {
+		t.Error("the blocked lockdown's log does not name the holder")
 	}
 	waiting, done := rep.snapshot()
 	if len(waiting) == 0 || len(waiting[0]) != 1 || waiting[0][0] != "/vault" {
@@ -1540,15 +1549,6 @@ func TestDaemonUseCaseStopNamesWhatHoldsAVault(t *testing.T) {
 	}
 	if done != 0 {
 		t.Error("Done reported while the vault was still unlocked")
-	}
-	named := false
-	for _, e := range hook.AllEntries() {
-		if strings.Contains(e.Message, "/vault is still unlocked: waiting for Discord (pid 4242, /x/Discord)") {
-			named = true
-		}
-	}
-	if !named {
-		t.Error("the blocked lockdown's log does not name the holder")
 	}
 	vault.clearLockErrs("/vault")
 	select {
