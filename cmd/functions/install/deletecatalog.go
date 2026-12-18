@@ -56,8 +56,10 @@ func runDeleteCatalog() error {
 	if err != nil {
 		return err
 	}
+	// daemon.conf is written: a failed cleanup only leaves metadata behind, never a reason to skip
+	// offering the start.
 	if err := cleanOrphanedFscrypt(next); err != nil {
-		return err
+		log.Warnf("%v — the decrypted folders' fscrypt metadata stays until the next cleanup", err)
 	}
 	logDeleteLeftovers(plan)
 	return offerDaemonStart()
