@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
@@ -75,4 +76,37 @@ func TestAddedResourcesSkipsAlreadyGuardedSSH(t *testing.T) {
 	if len(got.Resources) != 1 || got.Resources[0].Path != "/home/u/.config/gh" {
 		t.Fatalf("addedResources = %+v, want only /home/u/.config/gh", got.Resources)
 	}
+}
+
+// The diff offers facultatives for what it adds only, judged on the merged config's settings.
+func TestAddedResourcesKeepsSettings(t *testing.T) {
+	sock := "/run/user/1000/" + inst.SSHAgentRuntimeDir
+	prev := &daemonconfig.Config{Resources: []daemonconfig.Resource{
+		{Path: "/home/u/.config/opencode"},
+		{Path: sock, Runtime: true},
+	}, RuntimePaths: []string{sock}}
+	merged := &daemonconfig.Config{Resources: append(slices.Clone(prev.Resources),
+		daemonconfig.Resource{Path: "/home/u/.ssh"}), RuntimePaths: prev.RuntimePaths,
+		AllowEnv: []string{"NODE_EXTRA_CA_CERTS=/ca.pem"}}
+	u := inst.User{Name: "u", UID: 1000, Home: "/home/u"}
+
+	got := addedResources(prev, merged)
+
+	if bunEntryConfigured(got, bunCatalogEntry(t), u) {
+		t.Error("an already-guarded Bun app must not prompt the diff's Bun redirect question")
+	}
+	if !inst.SSHAgentSocketGuarded(got, u) || inst.ClaudePolicyCABundle(got) != "/ca.pem" {
+		t.Errorf("addedResources dropped the merged settings: %+v", got)
+	}
+}
+
+func bunCatalogEntry(t *testing.T) *inst.CandidateDir {
+	t.Helper()
+	for i := range inst.Catalog {
+		if inst.Catalog[i].IsBun() {
+			return &inst.Catalog[i]
+		}
+	}
+	t.Fatal("no Bun catalog entry")
+	return nil
 }

@@ -139,9 +139,8 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 				installed:     bytes.Equal(unit, sample) && inst.SSHAgentEnvCurrent(u)})
 		}
 		if launchers := bunLaunchersOffered(cfg, u); len(launchers) > 0 {
-			_, dirErr := os.Stat(inst.BunTmpDir(u.Home))
 			out = append(out, facultative{kind: facultativeBunTmpdir, user: u, launchers: launchers,
-				installed: dirErr == nil && inst.HasBunLauncherEnv(u)})
+				installed: bunRedirectCurrent(u, launchers)})
 		}
 	}
 	if entryPresent(cfg, users, claudeEntry) {

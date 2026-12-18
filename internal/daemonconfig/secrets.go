@@ -26,6 +26,10 @@ const (
 // dir) rather than a user's tree: never encrypted, and a reload may drop it.
 func (r *Resource) Anchored() bool { return r.Port != 0 || r.Secret != nil || r.SecretRelay }
 
+// NoVault reports whether r's root is never an fscrypt vault (a runtime dir or an anchor). A stopped
+// daemon leaves runtime roots guarded, so probing one for a policy fails EPERM: skip it instead.
+func (r *Resource) NoVault() bool { return r.Runtime || r.Anchored() }
+
 // SecretAnchor is scope name's anchor file.
 func SecretAnchor(name string) string { return SecretAnchorDir + "/" + name }
 

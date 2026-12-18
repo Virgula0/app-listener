@@ -292,6 +292,34 @@ func TestEnsureBunLauncherEnvAppendsOnceAndRemoveRestores(t *testing.T) {
 	}
 }
 
+func TestEnsureBunLauncherEnvRewritesBlockForANewLauncher(t *testing.T) {
+	u := rcUser(t, "/usr/bin/zsh")
+	rc := filepath.Join(u.Home, ".zshrc")
+	if _, err := EnsureBunLauncherEnv(u, []string{"opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	const tail = "alias ll='ls -l'\n"
+	if err := os.WriteFile(rc, []byte(readFile(t, rc)+tail), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	both := []string{"foo", "opencode"}
+	if !BunLauncherEnvCurrent(u, []string{"opencode"}) || BunLauncherEnvCurrent(u, both) {
+		t.Fatal("current must hold for the written set only")
+	}
+
+	if changed, err := EnsureBunLauncherEnv(u, both); err != nil || len(changed) != 1 {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	got := readFile(t, rc)
+	if strings.Count(got, bunRCBegin) != 1 || !strings.Contains(got, "foo() {") ||
+		!strings.Contains(got, "opencode() {") || !strings.HasSuffix(got, tail) {
+		t.Fatalf("want one block wrapping both, the user's line kept:\n%s", got)
+	}
+	if !BunLauncherEnvCurrent(u, both) {
+		t.Error("the rewritten block must count as current")
+	}
+}
+
 // The ssh-agent and bun blocks carry distinct markers, so adding/removing one leaves the other.
 func TestBunAndSSHBlocksCoexist(t *testing.T) {
 	u := rcUser(t, "/bin/bash")

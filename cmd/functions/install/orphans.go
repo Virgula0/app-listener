@@ -14,6 +14,11 @@ func cleanOrphanedFscrypt(cfg *daemonconfig.Config) error {
 	if err != nil {
 		return err
 	}
+	return fscrypt.CleanOrphanedMetadata(orphanScanPaths(cfg, users))
+}
+
+// orphanScanPaths lists the paths whose policies stay live, NoVault resources left out.
+func orphanScanPaths(cfg *daemonconfig.Config, users []inst.User) []string {
 	var paths []string
 	catalog := inst.DiscoverForUsers(users)
 	for i := range catalog {
@@ -25,10 +30,12 @@ func cleanOrphanedFscrypt(cfg *daemonconfig.Config) error {
 	}
 	for i := range cfg.Resources {
 		r := &cfg.Resources[i]
+		if r.NoVault() {
+			continue
+		}
 		// Keep both the guarded watch path and its encryption root: grouped sections carry the
 		// policy on the root, which must not be classified as orphaned.
 		paths = append(paths, r.Path, r.EncryptionRootOrPath())
 	}
-
-	return fscrypt.CleanOrphanedMetadata(paths)
+	return paths
 }

@@ -28,7 +28,7 @@ func TestRunWithRefusesNonHeadlessBinary(t *testing.T) {
 func TestNeedsBinary(t *testing.T) {
 	want := map[Mode]bool{
 		ModeWizard: true, ModeRefreshCatalog: false,
-		ModeDiffCatalog: false, ModeRestoreBackups: false, ModeDeleteBackups: false,
+		ModeDiffCatalog: false, ModeRestoreBackups: false, ModeDeleteBackups: false, ModeDeleteCatalog: false,
 	}
 	for m, w := range want {
 		if got := needsBinary(m); got != w {

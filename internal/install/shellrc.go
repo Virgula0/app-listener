@@ -102,10 +102,13 @@ func bunTargets(u User, launchers []string) []rcTarget {
 	fish := rcBlock(bunRCBegin, bunRCEnd, fishLines...)
 	sh := filepath.Base(u.Shell)
 	return []rcTarget{
-		{Path: filepath.Join(u.Home, ".zshrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == shellZsh},
-		{Path: filepath.Join(u.Home, ".bashrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644, Create: sh == shellBash},
+		{Path: filepath.Join(u.Home, ".zshrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644,
+			Create: sh == shellZsh, Refresh: true},
+		{Path: filepath.Join(u.Home, ".bashrc"), Begin: bunRCBegin, End: bunRCEnd, Block: posix, Mode: 0o644,
+			Create: sh == shellBash, Refresh: true},
 		{Path: filepath.Join(u.Home, ".config", "fish", "conf.d", "app-listener-bun.fish"),
-			Begin: bunRCBegin, End: bunRCEnd, Block: fish, Mode: 0o644, Create: sh == shellFish, Dedicated: true},
+			Begin: bunRCBegin, End: bunRCEnd, Block: fish, Mode: 0o644, Create: sh == shellFish, Dedicated: true,
+			Refresh: true},
 	}
 }
 
@@ -166,8 +169,17 @@ func RemoveSSHAgentShellEnv(u User) ([]string, error) {
 func HasSSHAgentEnv(u User) bool { return hasRCBlock(rcTargets(u), u) }
 
 // SSHAgentEnvCurrent reports whether EnsureSSHAgentEnv would change none of u's startup files.
-func SSHAgentEnvCurrent(u User) bool {
-	for _, t := range rcTargets(u) {
+func SSHAgentEnvCurrent(u User) bool { return rcCurrent(rcTargets(u), u) }
+
+// BunLauncherEnvCurrent reports whether EnsureBunLauncherEnv(u, launchers) would change none of u's
+// startup files.
+func BunLauncherEnvCurrent(u User, launchers []string) bool {
+	return rcCurrent(bunTargets(u, launchers), u)
+}
+
+// rcCurrent reports whether ensureRCBlock would leave every target as it is.
+func rcCurrent(targets []rcTarget, u User) bool {
+	for _, t := range targets {
 		f, err := openOwnedRegular(t.Path, u.UID)
 		if errors.Is(err, fs.ErrNotExist) {
 			if t.Create {
@@ -180,14 +192,26 @@ func SSHAgentEnvCurrent(u User) bool {
 		}
 		data, err := io.ReadAll(f)
 		_ = f.Close()
-		if err != nil {
-			return false
-		}
-		if want, err := lastRCText(string(data), &t); err != nil || want != string(data) {
+		if err != nil || !rcTextCurrent(string(data), &t) {
 			return false
 		}
 	}
 	return true
+}
+
+func rcTextCurrent(text string, t *rcTarget) bool {
+	if t.Last {
+		want, err := lastRCText(text, t)
+		return err == nil && want == text
+	}
+	if strings.Contains(text, t.Begin) {
+		if !t.Refresh {
+			return true
+		}
+		start, end, err := rcBlockSpan(text, t)
+		return err == nil && text[start:end] == t.Block
+	}
+	return t.Setting != "" && setsKeyword(text, t.Setting)
 }
 
 // HasBunLauncherEnv reports whether any of u's shell startup files carries the Bun launcher block.
@@ -208,8 +232,9 @@ func hasRCBlock(targets []rcTarget, u User) bool {
 	return false
 }
 
-// EnsureBunLauncherEnv appends the Bun launcher wrappers to u's shell startup files (login shell's
-// always, others only when present). Idempotent. Returns the files modified.
+// EnsureBunLauncherEnv writes the Bun launcher wrappers for exactly launchers to u's shell startup
+// files (login shell's always, others only when present), rewriting a block that wraps another set.
+// Idempotent. Returns the files modified.
 func EnsureBunLauncherEnv(u User, launchers []string) ([]string, error) {
 	return applyRC(bunTargets(u, launchers), u, ensureRCBlock)
 }
@@ -341,16 +366,25 @@ func ensureLastRCBlock(f *os.File, text string, t *rcTarget) (bool, error) {
 	return true, f.Truncate(int64(len(want)))
 }
 
-// replaceRCBlock rewrites a block of t that differs from t.Block in place.
-func replaceRCBlock(f *os.File, text string, t *rcTarget) (bool, error) {
-	start := strings.Index(text, t.Begin)
+// rcBlockSpan is the byte range of t's first block in text, its trailing newline included.
+func rcBlockSpan(text string, t *rcTarget) (start, end int, err error) {
+	start = strings.Index(text, t.Begin)
 	n := strings.Index(text[start:], t.End)
 	if n < 0 {
-		return false, errors.New("unterminated app-listener block: remove it by hand")
+		return 0, 0, errors.New("unterminated app-listener block: remove it by hand")
 	}
-	blockEnd := start + n + len(t.End)
-	if strings.HasPrefix(text[blockEnd:], "\n") {
-		blockEnd++
+	end = start + n + len(t.End)
+	if strings.HasPrefix(text[end:], "\n") {
+		end++
+	}
+	return start, end, nil
+}
+
+// replaceRCBlock rewrites a block of t that differs from t.Block in place.
+func replaceRCBlock(f *os.File, text string, t *rcTarget) (bool, error) {
+	start, blockEnd, err := rcBlockSpan(text, t)
+	if err != nil {
+		return false, err
 	}
 	if text[start:blockEnd] == t.Block {
 		return false, nil

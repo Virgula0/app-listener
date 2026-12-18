@@ -52,6 +52,7 @@ app-listener
 │   ├── binary                          deploy only the binary
 │   ├── catalog refresh [--live]        re-expand the catalog whitelists
 │   ├── catalog diff                    guard new catalog directories
+│   ├── catalog delete                  stop guarding picked sections, decrypt them
 │   ├── backups restore                 undo the encryption
 │   ├── backups delete
 │   └── facultatives                    install optional setup

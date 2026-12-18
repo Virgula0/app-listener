@@ -81,6 +81,10 @@ var installActions = []installAction{
 	{InstallDiffCatalog, "plus", theme.ColorNameSuccess, "Protect new catalog folders", "install catalog diff",
 		"Find the critical folders on this host that daemon.conf doesn't guard yet, pick some, and encrypt and " +
 			"guard them like a fresh install. Needs the daemon stopped; asks at the end whether to start it.", false},
+	{InstallDeleteCatalog, "shield-slash", theme.ColorNameError, "Stop protecting folders", "install catalog delete",
+		"Pick guarded sections of daemon.conf to remove, and permanently decrypt their encrypted folders (a vault " +
+			"another section still uses stays encrypted). Needs the daemon stopped; asks at the end whether to " +
+			"start it.", false},
 	{InstallRestoreBackups, "lock-simple-open", theme.ColorNameWarning, "Restore backups", "install backups restore",
 		"Undo a migration: delete the encrypted folders and move their .app_listener.backup copies back. " +
 			"Refused while the daemon runs; asks before touching anything.", false},
@@ -349,7 +353,7 @@ func (p *installPage) renderInstalled() {
 // renderActions refuses up front what the installer would: the wizard after a completed install
 // (protected.RequireNoInstallCert); the wizard and a stopped-flow refresh stop a systemd daemon
 // themselves but not one outside systemd; a live refresh needs the unit active; the catalog diff and
-// the restore need no daemon at all.
+// delete and the restore need no daemon at all.
 func (p *installPage) renderActions() {
 	for _, g := range p.gates {
 		note := ""
@@ -390,7 +394,7 @@ func (p *installPage) actionNote(a *installAction) string {
 		case !p.daemonUp && p.daemonProc:
 			return outsideSystemdNote
 		}
-	case InstallDiffCatalog:
+	case InstallDiffCatalog, InstallDeleteCatalog:
 		return daemonStopNote(p.daemonUp, p.daemonProc)
 	}
 	return ""

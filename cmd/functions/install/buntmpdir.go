@@ -2,6 +2,7 @@ package install
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -30,45 +31,35 @@ func gatherPerUserSetup(cfg *daemonconfig.Config) ([]inst.User, []bunUser, error
 	if keysErr := addKeysToAgent(sshUsers); keysErr != nil {
 		return nil, nil, keysErr
 	}
-	bunUsers, err := askBunTmpdirUsers(cfg)
+	users, err := inst.ListUsers()
+	if err != nil {
+		return nil, nil, err
+	}
+	bunUsers, err := askBunTmpdirUsers(cfg, cfg, users)
 	if err != nil {
 		return nil, nil, err
 	}
 	return sshUsers, bunUsers, nil
 }
 
-// askBunTmpdirUsers returns the users to set the Bun launcher redirect up for: those with a
-// configured Bun catalog app, after one question each. The redirect points the app's $TMPDIR at a
-// private guarded dir so its per-launch native library (.bun-<uid>-<hash>.so) loads under trust
-// instead of being denied on world-writable /tmp.
-func askBunTmpdirUsers(cfg *daemonconfig.Config) ([]bunUser, error) {
-	users, err := inst.ListUsers()
-	if err != nil {
-		return nil, err
-	}
+// askBunTmpdirUsers returns the users to set the Bun launcher redirect up or update for: those with
+// a Bun catalog app in added whose redirect isn't current, after one question each. Each wraps every
+// Bun app cfg configures or u's home holds, so a rewrite never drops another app's wrapper. The
+// redirect points the app's $TMPDIR at a private guarded dir so its per-launch native library
+// (.bun-<uid>-<hash>.so) loads under trust instead of being denied on world-writable /tmp.
+func askBunTmpdirUsers(cfg, added *daemonconfig.Config, users []inst.User) ([]bunUser, error) {
 	var accepted []bunUser
 	for i := range users {
 		u := users[i]
-		launchers := bunLaunchersFor(cfg, u)
-		if len(launchers) == 0 {
+		if len(bunLaunchersFor(added, u)) == 0 {
 			continue
 		}
-		set, ferr := wizard.Confirm(wizard.Question{
-			Title: fmt.Sprintf("Redirect Bun app extraction for user %s?", u.Name),
-			Description: fmt.Sprintf(
-				"%s bundles a native library Bun extracts to $TMPDIR each launch and loads;\n"+
-					"on world-writable /tmp the trust guard denies that load. This will:\n"+
-					"  - create %s (0700, owned by that user)\n"+
-					"  - add a shell-function wrapper for %s to the user's startup file\n"+
-					"    (.zshrc / .bashrc / fish conf.d) running them with $TMPDIR there\n"+
-					"The daemon reserves .bun-* below that dir for the app, so it loads its own\n"+
-					"extraction while nothing else can plant or load one. Interactive shells only —\n"+
-					"a Bun app launched from a desktop menu still uses /tmp.",
-				strings.Join(launchers, ", "), inst.BunTmpDir(u.Home), strings.Join(launchers, ", ")),
-			Affirmative: "Set it up",
-			Negative:    skipLabel,
-			Default:     true,
-		})
+		launchers := bunLaunchersOffered(cfg, u)
+		if bunRedirectCurrent(u, launchers) {
+			log.Infof("Bun $TMPDIR redirect for %s already set up — keeping it", u.Name)
+			continue
+		}
+		set, ferr := wizard.Confirm(bunQuestion(u, launchers))
 		if ferr != nil {
 			return nil, ferr
 		}
@@ -80,6 +71,50 @@ func askBunTmpdirUsers(cfg *daemonconfig.Config) ([]bunUser, error) {
 		accepted = append(accepted, bunUser{User: u, Launchers: launchers})
 	}
 	return accepted, nil
+}
+
+func bunQuestion(u inst.User, launchers []string) wizard.Question {
+	list := strings.Join(launchers, ", ")
+	if bunRedirectInstalled(u) {
+		return wizard.Question{
+			Title: fmt.Sprintf("Update the Bun $TMPDIR redirect for user %s?", u.Name),
+			Description: fmt.Sprintf("The redirect to %s is set up, but its shell wrapper doesn't cover\n"+
+				"every Bun app: this rewrites the app-listener block in the user's startup files\n"+
+				"(.zshrc / .bashrc / fish conf.d) to wrap %s. A Bun app left out keeps extracting\n"+
+				"to /tmp, where the trust guard denies its native library load.", inst.BunTmpDir(u.Home), list),
+			Affirmative: "Update it",
+			Negative:    skipLabel,
+			Default:     true,
+		}
+	}
+	return wizard.Question{
+		Title: fmt.Sprintf("Redirect Bun app extraction for user %s?", u.Name),
+		Description: fmt.Sprintf(
+			"%s bundles a native library Bun extracts to $TMPDIR each launch and loads;\n"+
+				"on world-writable /tmp the trust guard denies that load. This will:\n"+
+				"  - create %s (0700, owned by that user)\n"+
+				"  - add a shell-function wrapper for %s to the user's startup file\n"+
+				"    (.zshrc / .bashrc / fish conf.d) running them with $TMPDIR there\n"+
+				"The daemon reserves .bun-* below that dir for the app, so it loads its own\n"+
+				"extraction while nothing else can plant or load one. Interactive shells only —\n"+
+				"a Bun app launched from a desktop menu still uses /tmp.",
+			list, inst.BunTmpDir(u.Home), list),
+		Affirmative: "Set it up",
+		Negative:    skipLabel,
+		Default:     true,
+	}
+}
+
+// bunRedirectInstalled reports whether u has the Bun tmp dir and a launcher block (any launchers).
+func bunRedirectInstalled(u inst.User) bool {
+	_, err := os.Stat(inst.BunTmpDir(u.Home))
+	return err == nil && inst.HasBunLauncherEnv(u)
+}
+
+// bunRedirectCurrent reports whether u's redirect exists and wraps exactly launchers.
+func bunRedirectCurrent(u inst.User, launchers []string) bool {
+	_, err := os.Stat(inst.BunTmpDir(u.Home))
+	return err == nil && inst.BunLauncherEnvCurrent(u, launchers)
 }
 
 // bunLaunchersFor returns the launcher command names of every Bun catalog app configured for u.
