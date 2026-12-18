@@ -17,9 +17,7 @@ func cleanOrphanedFscrypt(cfg *daemonconfig.Config) error {
 	return fscrypt.CleanOrphanedMetadata(orphanScanPaths(cfg, users))
 }
 
-// orphanScanPaths lists the paths whose policies stay live. Runtime sections and port/secret
-// anchors are tmpfs dirs under /run that never hold a vault, and a stopped daemon leaves the
-// runtime ones guarded for its next start: opening one fails (EPERM) and aborts the cleanup.
+// orphanScanPaths lists the paths whose policies stay live, NoVault resources left out.
 func orphanScanPaths(cfg *daemonconfig.Config, users []inst.User) []string {
 	var paths []string
 	catalog := inst.DiscoverForUsers(users)
@@ -32,7 +30,7 @@ func orphanScanPaths(cfg *daemonconfig.Config, users []inst.User) []string {
 	}
 	for i := range cfg.Resources {
 		r := &cfg.Resources[i]
-		if r.Runtime || r.Anchored() {
+		if r.NoVault() {
 			continue
 		}
 		// Keep both the guarded watch path and its encryption root: grouped sections carry the

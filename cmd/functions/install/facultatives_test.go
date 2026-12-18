@@ -9,6 +9,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	inst "github.com/Virgula0/app-listener/internal/install"
+	"github.com/Virgula0/app-listener/internal/wizard"
 )
 
 func facultativeUser(t *testing.T) inst.User {
@@ -186,5 +187,29 @@ func TestListFacultativesOffersBrowserPolicy(t *testing.T) {
 	}
 	if got := browsers(); len(got) != 0 {
 		t.Fatalf("an organization's file:// exception must not be overridden: %+v", got)
+	}
+}
+
+func TestAskBunTmpdirUsersSkipsInstalledRedirect(t *testing.T) {
+	u := facultativeUser(t)
+	app := filepath.Join(u.Home, ".config", "opencode")
+	if err := os.MkdirAll(app, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{{Path: app}}}
+	ui := &confirmUI{answer: true}
+	defer wizard.Use(ui)()
+
+	got, err := askBunTmpdirUsers(cfg, []inst.User{u})
+	if err != nil || len(got) != 1 || len(ui.asked) != 1 {
+		t.Fatalf("not installed: got %+v, %v, asked %q; want one question, accepted", got, err, ui.asked)
+	}
+	if err := setupBunTmpdir(got); err != nil {
+		t.Fatal(err)
+	}
+	ui.asked = nil
+	got, err = askBunTmpdirUsers(cfg, []inst.User{u})
+	if err != nil || len(got) != 0 || len(ui.asked) != 0 {
+		t.Errorf("installed: got %+v, %v, asked %q; want no question and nothing to set up", got, err, ui.asked)
 	}
 }

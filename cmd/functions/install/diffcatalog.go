@@ -104,14 +104,21 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if err := ensureMasterKey(); err != nil {
 		return err
 	}
-	sshUsers, err := askSSHAgentUsers(addedResources(prevCfg, mergedCfg))
+	// Facultatives are offered for what this run adds: one an existing section needs was asked
+	// at install (or with `install facultatives`), and an already-installed one is never asked.
+	added := addedResources(prevCfg, mergedCfg)
+	sshUsers, err := askSSHAgentUsers(added)
 	if err == nil {
 		err = addKeysToAgent(sshUsers)
 	}
 	if err != nil {
 		return err
 	}
-	bunUsers, err := askBunTmpdirUsers(mergedCfg)
+	users, err := inst.ListUsers()
+	if err != nil {
+		return err
+	}
+	bunUsers, err := askBunTmpdirUsers(added, users)
 	if err != nil {
 		return err
 	}
@@ -124,10 +131,10 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if _, err := deployFiles(securedText, sshUsers, bunUsers, ""); err != nil {
 		return err
 	}
-	if err := offerClaudePolicy(mergedCfg); err != nil {
+	if err := offerClaudePolicy(added); err != nil {
 		return err
 	}
-	if err := offerBrowserPolicies(mergedCfg); err != nil {
+	if err := offerBrowserPolicies(added); err != nil {
 		return err
 	}
 	if err := cleanOrphanedFscrypt(mergedCfg); err != nil {
@@ -136,18 +143,20 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	return cleanupBackups(mergedCfg)
 }
 
-// addedResources returns merged's resources prev doesn't cover. The ssh-agent setup must only see
-// a ~/.ssh this run guards for the first time: an already-guarded one is encrypted and, with the
-// daemon stopped, locked, so editing its ~/.ssh/config fails with ENOKEY and aborts the run.
+// addedResources is merged with only the resources prev doesn't cover (its other settings kept:
+// RuntimePaths, AllowEnv). The ssh-agent setup must only see a ~/.ssh this run guards for the first
+// time: an already-guarded one is encrypted and, with the daemon stopped, locked, so editing its
+// ~/.ssh/config fails with ENOKEY and aborts the run.
 func addedResources(prev, merged *daemonconfig.Config) *daemonconfig.Config {
 	covered := inst.CoveredPaths(prev)
-	out := &daemonconfig.Config{}
+	out := *merged
+	out.Resources = nil
 	for i := range merged.Resources {
 		if !inst.PathCovered(merged.Resources[i].Path, covered) {
 			out.Resources = append(out.Resources, merged.Resources[i])
 		}
 	}
-	return out
+	return &out
 }
 
 // uncoveredCandidates returns catalog candidates whose path is neither a configured watch

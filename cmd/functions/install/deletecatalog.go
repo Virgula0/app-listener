@@ -20,8 +20,7 @@ import (
 
 // deleteVault is the fscrypt surface `catalog delete` uses (*fscrypt.Vault; a fake in tests).
 type deleteVault interface {
-	IsEncrypted(path string) (bool, error)
-	VerifyKey(path string) error
+	encryptionProbe
 	DecryptWithProgress(path string, onBytes func(copied, total int64)) error
 }
 
@@ -221,7 +220,7 @@ func decryptTargets(vault deleteVault, prev, next *daemonconfig.Config,
 	for i := range picked {
 		picks[i].section = picked[i]
 		r := sectionResource(prev, &picked[i])
-		if r == nil {
+		if r == nil || r.NoVault() {
 			continue
 		}
 		root := r.EncryptionRootOrPath()

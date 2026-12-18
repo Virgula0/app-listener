@@ -706,13 +706,19 @@ func ensureMasterKey() error {
 	return nil
 }
 
+// encryptionProbe is the read-only *fscrypt.Vault surface verifyEncryptionState uses.
+type encryptionProbe interface {
+	IsEncrypted(path string) (bool, error)
+	VerifyKey(path string) error
+}
+
 // verifyEncryptionState checks every resource: encrypted while need_encryption: false is fatal
 // (unmanaged encryption), and encrypted dirs must unlock with the current master key. Grouped
-// sections are verified once per encryption root (the policy is per vault root). Anchored ones
-// ([port], [secret]) are skipped: their path is a /run anchor the daemon makes, never encrypted.
-func verifyEncryptionState(vault *fscrypt.Vault, cfg *daemonconfig.Config) error {
+// sections are verified once per encryption root (the policy is per vault root). NoVault ones are
+// skipped.
+func verifyEncryptionState(vault encryptionProbe, cfg *daemonconfig.Config) error {
 	for _, r := range cfg.EncryptionGroups() {
-		if r.Anchored() {
+		if r.NoVault() {
 			continue
 		}
 		root := r.EncryptionRootOrPath()

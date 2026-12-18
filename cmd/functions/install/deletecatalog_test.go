@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
@@ -17,11 +18,18 @@ import (
 type fakeDeleteVault struct {
 	encrypted map[string]bool
 	fail      map[string]bool
+	// denied paths fail like a root a stopped daemon still guards.
+	denied    map[string]bool
 	decrypted []string
 }
 
-func (v *fakeDeleteVault) IsEncrypted(path string) (bool, error) { return v.encrypted[path], nil }
-func (v *fakeDeleteVault) VerifyKey(string) error                { return nil }
+func (v *fakeDeleteVault) IsEncrypted(path string) (bool, error) {
+	if v.denied[path] {
+		return false, &os.PathError{Op: "open", Path: path, Err: syscall.EPERM}
+	}
+	return v.encrypted[path], nil
+}
+func (v *fakeDeleteVault) VerifyKey(string) error { return nil }
 func (v *fakeDeleteVault) DecryptWithProgress(path string, _ func(int64, int64)) error {
 	if v.fail[path] {
 		return errors.New("copy failed")
@@ -164,5 +172,39 @@ func TestDecryptTargetsKeepsVaultsStillInUse(t *testing.T) {
 	want := []string{"", "/plain/vault", "/enc", "", "/g"}
 	if !slices.Equal(got, want) {
 		t.Errorf("roots = %q, want %q", got, want)
+	}
+}
+
+func TestDecryptTargetsSkipsRuntimeSections(t *testing.T) {
+	const sock = "/run/user/1000/ssh-agent"
+	prev := &daemonconfig.Config{Resources: []daemonconfig.Resource{{Path: sock, Runtime: true}}}
+	vault := &fakeDeleteVault{denied: map[string]bool{sock: true}}
+	picked := []inst.ConfigSection{{Kind: inst.SectionWatch, Key: sock, Paths: []string{sock}}}
+
+	picks, err := decryptTargets(vault, prev, &daemonconfig.Config{}, picked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(picks) != 1 || picks[0].root != "" {
+		t.Errorf("picks = %+v, want the runtime section with nothing to decrypt", picks)
+	}
+}
+
+func TestVerifyEncryptionStateSkipsNoVaultRoots(t *testing.T) {
+	const sock = "/run/user/1000/ssh-agent"
+	anchor := daemonconfig.PortAnchor(22)
+	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
+		{Path: sock, Runtime: true},
+		{Path: anchor, Port: 22},
+		{Path: "/home/u/.gnupg"},
+	}}
+	vault := &fakeDeleteVault{denied: map[string]bool{sock: true, anchor: true}}
+
+	if err := verifyEncryptionState(vault, cfg); err != nil {
+		t.Fatalf("a guarded runtime or anchor root must not be probed: %v", err)
+	}
+	vault.denied["/home/u/.gnupg"] = true
+	if err := verifyEncryptionState(vault, cfg); err == nil {
+		t.Fatal("an unreadable tree root must still fail the check")
 	}
 }
