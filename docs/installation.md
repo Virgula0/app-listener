@@ -87,7 +87,7 @@ existing master key is kept, already encrypted directories are verified and iden
 skipped. Once a wizard completes (daemon running and enabled, orphaned fscrypt metadata cleaned), it
 records the installation in `/etc/app-listener/install-complete` (version and time), and from then
 on the wizard refuses to run. Change a completed installation with `install catalog diff`,
-`install catalog refresh`, `edit-protected config` or [`update`](#update), or run
+`install catalog delete`, `install catalog refresh`, `edit-protected config` or [`update`](#update), or run
 [`uninstall`](#uninstall) first to start over. `install binary` and the other subcommands below
 are not affected. An installation completed before this record existed has none, so its wizard still runs
 until one completes.
@@ -251,6 +251,7 @@ it aborts. Every command it may run is listed in `internal/fscrypt/prereq.go`.
 |---|---|
 | `install --allow-metadata-output` | Installs the daemon unit **without** `--no-log-metadata-blocks`, so denied metadata-only process inspections (`op=PTRACE mode=READ`) are logged. Use it to diagnose an app that breaks with nothing logged; re-run `install` without it to quiet them again. |
 | `install catalog diff` | Incremental wizard: lists the catalog directories that exist on the host but are **not** in `daemon.conf` yet, lets you pick which to add, appends them and encrypts them (backup first). Existing sections stay byte-for-byte intact. Refused while the daemon runs: stop it first (`systemctl stop app-listener-daemon`, or the window's Daemon page). At the end it asks whether to start the daemon on the merged config. Requires a previous installation; interactive only. |
+| `install catalog delete` | Lists the sections `daemon.conf` guards (`[watch]`, `[port]`, `[secret]`; none preselected), removes the ones you pick together with their `[narrow]` and `[readable]` sections and the catalog app's `[libraries]` block when no remaining section belongs to that app, and **permanently decrypts** their encrypted folders. A vault that a remaining section still uses (the same root, one inside it, or an encrypted one around it) stays encrypted, with a warning. It asks once naming every section and every folder it decrypts, then shows the `daemon.conf` diff. Decryption runs before the write; if one fails, the run stops and writes only the sections already done, so `daemon.conf` never lists a decrypted folder as encrypted (run it again to finish). Facultatives (ssh-agent unit, policies) and the binary ledger are left as they are. Refused while the daemon runs, as `catalog diff` is: a reload cannot drop a resource. At the end it asks whether to start the daemon. Interactive only. |
 | `install catalog refresh` | Re-expands every catalog-matched whitelist and rewrites the config, dropping every line the catalog does not produce. Stops the daemon (the stop waits for apps holding files in an encrypted folder, and names them) and unlocks each vault under an ephemeral self-only guard. The running daemon already does this on its own (see [catalog refresh](catalog.md#catalog-refresh)), so you normally never need it. |
 | `install catalog refresh --live` | Refresh without stopping the daemon (no lock churn), applied via SIGHUP. Requires the daemon to be running. |
 | `install catalog refresh -y, --yes` | Writes without the confirmation prompt (scripts). |
@@ -260,7 +261,7 @@ it aborts. Every command it may run is listed in `internal/fscrypt/prereq.go`.
 | `install backups delete` | Deletes the `.app_listener.backup` directories (listed, then a confirmation naming each one). Works with the daemon running: the backups sit outside every guarded tree. |
 
 `install catalog refresh` refreshes the whitelists of existing sections; `install catalog diff` adds new
-sections. Run both to fully re-sync with the catalog.
+sections, `install catalog delete` removes them. Run refresh and diff to fully re-sync with the catalog.
 
 ## Update
 

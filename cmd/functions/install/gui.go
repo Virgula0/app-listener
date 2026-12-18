@@ -23,6 +23,7 @@ const (
 	ModeRestoreBackups      // install backups restore
 	ModeDeleteBackups       // install backups delete
 	ModeFacultatives        // install facultatives
+	ModeDeleteCatalog       // install catalog delete
 )
 
 // Request is one GUI run.
@@ -83,6 +84,10 @@ func RunWith(ui wizard.UI, req Request) error {
 		restoreUI()
 	}()
 
+	return runMode(req)
+}
+
+func runMode(req Request) error {
 	switch req.Mode {
 	case ModeWizard:
 		if err := runWizard(); err != nil {
@@ -99,6 +104,8 @@ func RunWith(ui wizard.UI, req Request) error {
 		return deletePostBackups()
 	case ModeFacultatives:
 		return runFacultatives()
+	case ModeDeleteCatalog:
+		return runDeleteCatalog()
 	}
 	return fmt.Errorf("unknown installer mode %d", req.Mode)
 }

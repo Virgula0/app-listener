@@ -17,18 +17,7 @@ import (
 // UnifiedDiff renders a unified diff between two file contents, labeled
 // as "existing" and "new" with three lines of context.
 func UnifiedDiff(existing, desired string) string {
-	diff := difflib.UnifiedDiff{
-		A:        difflib.SplitLines(existing),
-		B:        difflib.SplitLines(desired),
-		FromFile: "existing",
-		ToFile:   "new",
-		Context:  3,
-	}
-	out, err := difflib.GetUnifiedDiffString(diff)
-	if err != nil {
-		return fmt.Sprintf("--- existing\n+++ new\n(diff failed: %v)", err)
-	}
-	return out
+	return unifiedDiffLines(difflib.SplitLines(existing), difflib.SplitLines(desired), "existing", "new")
 }
 
 // ConfirmOverwrite compares an existing file with the desired content: identical is skipped without

@@ -147,7 +147,8 @@ with the catalog, never in the guard. Add your own in
   `install catalog refresh` leaves port sections as written.
 
 To add catalog directories that appeared after you installed (a newly installed app), run
-`sudo app-listener install catalog diff`.
+`sudo app-listener install catalog diff`. To stop guarding some, run
+`sudo app-listener install catalog delete` ([installation](installation.md#install-subcommands-and-flags)).
 
 ## Catalog refresh
 

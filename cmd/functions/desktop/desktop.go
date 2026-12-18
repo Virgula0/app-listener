@@ -56,6 +56,7 @@ var installModes = map[gui.InstallMode]install.Mode{
 	gui.InstallRestoreBackups: install.ModeRestoreBackups,
 	gui.InstallDeleteBackups:  install.ModeDeleteBackups,
 	gui.InstallFacultatives:   install.ModeFacultatives,
+	gui.InstallDeleteCatalog:  install.ModeDeleteCatalog,
 }
 
 func installHooks() gui.InstallHooks {

@@ -23,6 +23,7 @@ const (
 	InstallRestoreBackups
 	InstallDeleteBackups
 	InstallFacultatives
+	InstallDeleteCatalog
 )
 
 // InstallRequest is one installer run; Binary is the verified headless build to deploy, GUIBinary

@@ -38,6 +38,7 @@ the wizard then refuses: use the subcommands, 'update', or 'uninstall' first.`,
 	Example: `  sudo app-listener install
   sudo app-listener install binary
   sudo app-listener install catalog diff
+  sudo app-listener install catalog delete
   sudo app-listener install facultatives`,
 	Args: cobra.NoArgs,
 	RunE: runInstall,
@@ -85,6 +86,18 @@ update existing whitelists.`,
 	RunE: func(*cobra.Command, []string) error { return asRoot(runDiffCatalog) },
 }
 
+var catalogDeleteCmd = &cobra.Command{
+	Use:   "delete",
+	Short: "Stop guarding the daemon.conf sections you pick and decrypt their folders",
+	Long: `List the sections daemon.conf guards ([watch], [port], [secret]), remove the
+ones you pick (with their [narrow] and [readable] sections and the catalog app's
+[libraries] block), and permanently decrypt their encrypted folders. A vault
+another remaining section still uses stays encrypted. The daemon must be stopped
+first; at the end you are asked whether to start it.`,
+	Args: cobra.NoArgs,
+	RunE: func(*cobra.Command, []string) error { return asRoot(runDeleteCatalog) },
+}
+
 var backupsCmd = &cobra.Command{
 	Use:   "backups",
 	Short: "Restore or delete the .app_listener.backup copies the encryption left",
@@ -126,7 +139,7 @@ func init() {
 		"Keep the daemon running: apply the new config with a reload (needs the daemon running)")
 	catalogRefreshCmd.Flags().BoolVarP(&refreshYes, "yes", "y", false, "Write without asking (scripts)")
 
-	catalogCmd.AddCommand(catalogRefreshCmd, catalogDiffCmd)
+	catalogCmd.AddCommand(catalogRefreshCmd, catalogDiffCmd, catalogDeleteCmd)
 	backupsCmd.AddCommand(backupsRestoreCmd, backupsDeleteCmd)
 	InstallCmd.AddCommand(binaryCmd, catalogCmd, backupsCmd, facultativesCmd)
 }

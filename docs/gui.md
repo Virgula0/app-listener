@@ -346,6 +346,7 @@ load it.
 | Install wizard | `install` | yes |
 | Refresh catalog whitelists (Live: keep the daemon running, on by default) | `install catalog refresh` (`--live`) | no |
 | Protect new catalog folders | `install catalog diff` | no |
+| Stop protecting folders | `install catalog delete` | no |
 | Restore backups | `install backups restore` | no |
 | Delete backups | `install backups delete` | no |
 | Install facultatives | `install facultatives` | no |
@@ -358,10 +359,10 @@ It is disabled when the staged release has no desktop build.
 confirmation is asked. Restore and Delete backups list the backups found, then ask once more naming
 each one; Restore is refused while the daemon runs, Delete is not.
 
-A card whose action the installer would refuse says why and keeps **Start** disabled: Restore and
-Protect new catalog folders while any daemon runs (stop it first on the [Daemon](#daemon) page,
-which locks its folders again; Protect new catalog folders then asks at the end whether to start
-it); the wizard and a non-live refresh stop a systemd daemon themselves, so only a daemon running
+A card whose action the installer would refuse says why and keeps **Start** disabled: Restore,
+Protect new catalog folders and Stop protecting folders while any daemon runs (stop it first on the
+[Daemon](#daemon) page, which locks its folders again; the two catalog actions then ask at the end
+whether to start it); the wizard and a non-live refresh stop a systemd daemon themselves, so only a daemon running
 outside systemd disables them; a live refresh needs the daemon running under systemd. The install
 wizard is also disabled once an installation has completed (`/etc/app-listener/install-complete`,
 see [installation](installation.md#the-install-wizard)): uninstall first to run it again. No action
@@ -427,6 +428,6 @@ finishes, the Install and Protected pages re-read the daemon, so the actions tha
 | Needs the daemon | Actions |
 |---|---|
 | running | Protected: live edits, Temporary access, Daemon configuration, Record access. Install: a live catalog refresh. |
-| stopped | Install: Protect new catalog folders, Restore backups, Uninstall; Protected: offline edits. |
+| stopped | Install: Protect new catalog folders, Stop protecting folders, Restore backups, Uninstall; Protected: offline edits. |
 
 In the terminal the same actions refuse with an error naming the state they need.
