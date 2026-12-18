@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f4268387`
+- Built from commit: `e70eb707`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -31,7 +31,7 @@
 - mutedText
 - runView
 - User
-- Finder
+- .showSized
 - IntegrationSuite
 - guard_trust.bpf.c
 - tabs.go
@@ -52,7 +52,7 @@
 - GuardEvent
 - picker
 - SelectOrphans
-- Pulse
+- Finder
 - Message
 - controlServer
 - CandidateDir
@@ -61,8 +61,8 @@
 - absPath
 - monitorUnitTest
 - selection_test.go
+- installPage
 - fileedit_model_test.go
-- IntegrationSuite
 - stdio
 - editView
 - fadeScroll
@@ -91,17 +91,17 @@
 - highlight_test.go
 - string
 - bpfstats/main.go
-- .showSized
+- migrate_test.go
 - codecheck/main.go
 - changelog.go
 - dialLiveSession
 - wait
 - Recorder
 - op
-- Parse
+- IntegrationSuite
 - installSSHAgent
 - runNetworkMonitor
-- recordFlow
+- LockdownStatus
 - secretJudge
 - feed.go
 - .filterEvent
@@ -115,7 +115,7 @@
 - BPF verifier 1M-insn complexity budget
 - Inode-based (dev:ino) executable identity
 - EventType
-- selfGuards
+- expandPlaceholders
 - buildOneGuard
 - Well-known bypass classes
 - Binary
@@ -125,30 +125,30 @@
 - Vault
 - Build & sign release assets (reusable workflow)
 - btrfsLayoutFrom
-- bufio.Reader
+- recordFlow
 - IntegrationSuite
-- github.com/charmbracelet/lipgloss.Style
+- protected_test.go
 - daemon.conf reference
 - IntegrationSuite
 - GenerateConf
-- migrate_test.go
+- bufio.Reader
 - IntegrationSuite
 - IntegrationSuite
 - Regenerate eBPF bindings in pinned builder image
 - go_pkg_github_com_testcontainers_testcontainers_go
 - RefreshSection
 - WebSocket /ws client
-- expandPlaceholders
+- .ExpandLibDirWriters
 - install.sh
 - Vault
 - ReadInstallCert
 - make test-integration (rootful Docker suite)
 - IntegrationSuite
-- protected_test.go
+- daemon: permanent protection with encryption at rest
 - testing.T
 - trace-app-libs.sh
 - IntegrationSuite
-- Plan
+- Parse
 - Bun TMPDIR redirect with reserved .bun-* name
 - Daemon self-protection (selfguards.go)
 - github.com/Virgula0/app-listener
@@ -167,14 +167,14 @@
 - Monitor
 - IntegrationSuite
 - RunCmd
-- .ExpandLibDirWriters
+- io/fs.FileInfo
 - maintainerKeeper
 - AdmitSelfInHandover
 - Installation
 - backend_test.go
 - graphify-refresh.sh
 - layout.go
-- installPage
+- secretGates
 - IntegrationSuite
 - trustManager
 - github.com/spf13/cobra.Command
@@ -200,23 +200,23 @@
 - network-guard: block network access by program
 - mountsUnitTest
 - ensurePortAnchors
-- configedit_test.go
+- time.Time
 - Self-updating apps and the catalog
 - net_tester/main.go
 - wire.go
 - os.FileInfo
-- daemon: permanent protection with encryption at rest
+- Pulse
 - kernel-prof.sh
 - runDaemonUndumpable
 - pathCache
-- io/fs.FileInfo
+- auditGroupCoverage
 - DaemonEvent
-- IntegrationSuite
+- Plan
 - SanitizeText
 - mountTable
 - monitor
 - IntegrationSuite
-- secretGates
+- .netIntegrityContainer
 - plan_test.go
 - .eventTypeAllowed
 - runNetworkGuard
@@ -224,11 +224,11 @@
 - unix_connect.c
 - IntegrationSuite
 - bleedLayout
-- time.Time
+- newTestVetter
 - runMonitor
-- auditGroupCoverage
+- configedit_test.go
 - IntegrationSuite
-- .runEditorHarness
+- selfGuards
 - run.go
 - sshConfigScan
 - edit-protected
@@ -238,37 +238,37 @@
 - tempGrantSetup
 - IntegrationSuite
 - github.com/Virgula0/app-listener/tools/codecheck
-- LockdownStatus
-- newTestVetter
-- .netIntegrityContainer
-- RefreshCatalog
+- github.com/charmbracelet/lipgloss.Style
 - maintainer/plan.go
-- Troubleshooting
 - eventUnitTest
-- IntegrationSuite
-- procstats.go
+- RefreshCatalog
 - rcTarget
+- Troubleshooting
+- IntegrationSuite
 - certifyInstall
+- procstats.go
 - openLedger
 - browserPolicy
 - runBackend
+- writeWithin
+- unifiedDiffLines
 - IntegrationSuite
 - main_test.go
-- unifiedDiffLines
-- writeWithin
-- uninstallAll
+- IntegrationSuite
 - settled.go
-- daemon-config.md
-- linkView
+- uninstallAll
 - VouchedDevs
-- Vault
 - app-listener documentation
+- linkView
+- .runEditorHarness
+- Vault
+- golang.org/x/sys/unix.Timespec
 - Development
 - RunWith
 - parseKernelRelease
 - network monitor: see what a program talks to
 - monitor.md
-- golang.org/x/sys/unix.Timespec
+- daemon-config.md
 - fileID
 - MulticallError
 - fakeDeleteVault
@@ -362,9 +362,9 @@ Nodes (16): logGrid, logHook, logLine, runView, stageItem, stageState, journalLi
 Cohesion: 0.08
 Nodes (31): fdPath(), notFUSE(), openAnchoredRoot(), pinAnchored(), fileID(), openBunTmp(), plantBun(), TestOpenBunTmp_KeepsVettedDir() (+23 more)
 
-### Community 15 - "Finder"
-Cohesion: 0.15
-Nodes (19): findButton, span, findAll(), Finder, lowerRunes(), NewFinder(), newFindInput(), overlay() (+11 more)
+### Community 15 - ".showSized"
+Cohesion: 0.11
+Nodes (10): installUI, resizeWatch, sizedDialog, newFadeScroll(), ask(), diffText(), promptBody(), MultiSelectKeymap() (+2 more)
 
 ### Community 16 - "IntegrationSuite"
 Cohesion: 0.10
@@ -446,9 +446,9 @@ Nodes (31): keyEntry, listOpts, pickEntry, picker, pickMode, treeSearch, lstatOf
 Cohesion: 0.20
 Nodes (17): modifiedContextWithSource(), appProtectorSet(), CleanOrphans(), isAppProtector(), listPolicies(), listProtectors(), orphanedPolicies(), orphanedProtectors() (+9 more)
 
-### Community 36 - "Pulse"
-Cohesion: 0.28
-Nodes (7): New(), recv(), TestSubDeliversMissedTickLate(), TestSubFiresEveryPeriod(), TestSubscribeDoesNotFireImmediately(), Pulse, Sub
+### Community 36 - "Finder"
+Cohesion: 0.15
+Nodes (19): findButton, span, findAll(), Finder, lowerRunes(), NewFinder(), newFindInput(), overlay() (+11 more)
 
 ### Community 37 - "Message"
 Cohesion: 0.10
@@ -482,13 +482,13 @@ Nodes (4): sameInode(), dirTarget(), newMountTable(), monitorUnitTest
 Cohesion: 0.22
 Nodes (11): clipboardText(), setClipboard(), cellOf(), repeat(), selKey(), TestSelectionEditing(), TestSelectionLargeDelete(), TestSelectionMouseDrag() (+3 more)
 
-### Community 45 - "fileedit_model_test.go"
+### Community 45 - "installPage"
+Cohesion: 0.10
+Nodes (14): actionGate, binSource, installAction, InstallMode, installPage, InstallRequest, Options, UninstallHooks (+6 more)
+
+### Community 46 - "fileedit_model_test.go"
 Cohesion: 0.20
 Nodes (26): newFileEditModel(), inodeOf(), maxLineWidth(), selectNamed(), TestChmodSuidEndToEnd(), TestFileChmod(), TestFileChmodTypedThenChown(), TestFileChownFlow() (+18 more)
-
-### Community 46 - "IntegrationSuite"
-Cohesion: 0.24
-Nodes (6): netMonitorEvent, fmtEvents(), IntegrationSuite, netMonitorDeltaEvents(), netMonitorHasTypes(), parseNetMonitorEvents()
 
 ### Community 47 - "stdio"
 Cohesion: 0.06
@@ -598,9 +598,9 @@ Nodes (7): denied(), main(), dump_via_debugfs(), main(), probe_open(), denied(),
 Cohesion: 0.15
 Nodes (21): guardSpec(), TestGuardSpecKeepsIoctlCompatOnlyWhereKernelHasIt(), verifyCollection(), VerifyLoad(), applyInodeCapacity(), TestApplyInodeCapacity(), InertProgram(), KernelHasFunc() (+13 more)
 
-### Community 75 - ".showSized"
-Cohesion: 0.11
-Nodes (10): installUI, resizeWatch, sizedDialog, newFadeScroll(), ask(), diffText(), promptBody(), MultiSelectKeymap() (+2 more)
+### Community 75 - "migrate_test.go"
+Cohesion: 0.08
+Nodes (29): offerLeftoverCleanup(), RemoveLeftover(), stripImmutableFlags(), swapInPlaintext(), TestCopyXattrsPreservesUserAttributes(), TestDecryptFileRefusesNonEncrypted(), TestDecryptMissingPath(), TestDecryptRefusesExistingTempDir() (+21 more)
 
 ### Community 76 - "codecheck/main.go"
 Cohesion: 0.09
@@ -626,9 +626,9 @@ Nodes (15): Target, drain(), Recorder, Target, monitorTargets(), newRecorder(), 
 Cohesion: 0.17
 Nodes (11): clearExcept(), createTemp(), holds(), removeDir(), ignoreNotExist(), openDir(), removeAll(), removeAllDepth() (+3 more)
 
-### Community 82 - "Parse"
-Cohesion: 0.23
-Nodes (15): Parse(), TestParsePortSectionRefusals(), TestPortSectionTakesNoFilesystemPath(), resourceAt(), rulePaths(), scopedFixture(), TestScopedBinaryDeferredOnItsWatchPath(), TestScopedBinaryOnlyItsWatchPath() (+7 more)
+### Community 82 - "IntegrationSuite"
+Cohesion: 0.24
+Nodes (6): netMonitorEvent, fmtEvents(), IntegrationSuite, netMonitorDeltaEvents(), netMonitorHasTypes(), parseNetMonitorEvents()
 
 ### Community 83 - "installSSHAgent"
 Cohesion: 0.08
@@ -638,9 +638,9 @@ Nodes (33): disableCompetingAgents(), competingAgentsFixture(), openDir(), TestD
 Cohesion: 0.09
 Nodes (15): DrainUntilSignal(), ParseEventsFlag(), ParseNetEventsFlag(), parseTypesFlag(), validateForwardEvents(), runHeadless(), runHeadless(), runNetworkMonitor() (+7 more)
 
-### Community 85 - "recordFlow"
-Cohesion: 0.16
-Nodes (15): encryptBlocker(), confirmAndApply(), confirmExtend(), declined(), offerBackupDeletion(), pickEncryption(), runRecord(), runRecordView() (+7 more)
+### Community 85 - "LockdownStatus"
+Cohesion: 0.11
+Nodes (21): newLockdownReporter(), TestLockdownReporterMarksSelf(), lockdownReporter, FindHolders(), LockdownStatus, holds(), mapsHold(), ReadLockdownStatus() (+13 more)
 
 ### Community 86 - "secretJudge"
 Cohesion: 0.10
@@ -690,9 +690,9 @@ Nodes (7): CheckBPFLSM preflight, internal/infrastructure shared eBPF kernel, Po
 Cohesion: 0.07
 Nodes (19): snapMonitor, EventType, FileEvent, TestAddBinaryActionsRefusesBeforeWriting(), TestCheckBinaryEventsReadOnlyRejectsRestriction(), specFromForm(), specSummary(), EventTypes() (+11 more)
 
-### Community 100 - "selfGuards"
-Cohesion: 0.33
-Nodes (6): ensurePinStateFilePlaceholder(), ensurePlaceholder(), bootstrapSelfProtectPlaceholders(), newSelfGuards(), startSelfGuards(), selfGuards
+### Community 100 - "expandPlaceholders"
+Cohesion: 0.13
+Nodes (8): symlinkTargetGlob(), expandPlaceholders(), TestExpandWhitelist(), TestExtraWatchPathsForSkipsMissing(), LibDirGlob, TrustGlob, reservedGlobs(), splitTrustGlob()
 
 ### Community 101 - "buildOneGuard"
 Cohesion: 0.07
@@ -730,13 +730,13 @@ Nodes (8): Build & sign release assets (reusable workflow), app-listener-gui bes
 Cohesion: 0.15
 Nodes (11): BtrfsLayout, fakeTypes, typeSource, btrfsLayoutFrom(), findMember(), memberOffset(), ResolveBtrfsLayout(), btrfsTypes() (+3 more)
 
-### Community 110 - "bufio.Reader"
-Cohesion: 0.12
-Nodes (17): readConfigPut(), TestReadGrantRequestConfig(), readAuthRequest(), readBareRequest(), readForwardRequest(), readGrantRequest(), readPathLines(), TestReadAuthRequest() (+9 more)
+### Community 110 - "recordFlow"
+Cohesion: 0.16
+Nodes (15): encryptBlocker(), confirmAndApply(), confirmExtend(), declined(), offerBackupDeletion(), pickEncryption(), runRecord(), runRecordView() (+7 more)
 
-### Community 112 - "github.com/charmbracelet/lipgloss.Style"
-Cohesion: 0.22
-Nodes (5): fg(), markStyle(), formatType(), padStyled(), formatNetType()
+### Community 112 - "protected_test.go"
+Cohesion: 0.20
+Nodes (15): fakeLink, isOwnExecutable(), newFakeLink(), protectedShell(), TestForwardRefusesOwnExecutable(), TestProtectedEditFlow(), TestProtectedLiveCardsGated(), TestRecordReviewExtendsAnExistingSection() (+7 more)
 
 ### Community 113 - "daemon.conf reference"
 Cohesion: 0.09
@@ -746,9 +746,9 @@ Nodes (22): A complete example, `allow_lib`, Binary lines and events, daemon.con
 Cohesion: 0.06
 Nodes (46): TestDiffMergePreservesExistingAndParses(), encryptDirectories(), collectFilesystemPrereqs(), confirmRunPrereq(), resolveFilesystemPrereqs(), askEncryption(), sectionsFromCandidates(), discordCatalogEntry() (+38 more)
 
-### Community 116 - "migrate_test.go"
-Cohesion: 0.08
-Nodes (29): offerLeftoverCleanup(), RemoveLeftover(), stripImmutableFlags(), swapInPlaintext(), TestCopyXattrsPreservesUserAttributes(), TestDecryptFileRefusesNonEncrypted(), TestDecryptMissingPath(), TestDecryptRefusesExistingTempDir() (+21 more)
+### Community 116 - "bufio.Reader"
+Cohesion: 0.12
+Nodes (17): readConfigPut(), TestReadGrantRequestConfig(), readAuthRequest(), readBareRequest(), readForwardRequest(), readGrantRequest(), readPathLines(), TestReadAuthRequest() (+9 more)
 
 ### Community 119 - "Regenerate eBPF bindings in pinned builder image"
 Cohesion: 0.33
@@ -766,9 +766,9 @@ Nodes (76): appendSectionsAndEdit(), editConfig(), libraryBlocksFromCandidates()
 Cohesion: 0.29
 Nodes (3): AppListener Shared Session page, WebSocket /ws client, --serve WebSocket mirroring
 
-### Community 124 - "expandPlaceholders"
-Cohesion: 0.13
-Nodes (8): symlinkTargetGlob(), expandPlaceholders(), TestExpandWhitelist(), TestExtraWatchPathsForSkipsMissing(), LibDirGlob, TrustGlob, reservedGlobs(), splitTrustGlob()
+### Community 124 - ".ExpandLibDirWriters"
+Cohesion: 0.11
+Nodes (19): IsScript(), TestIsScript(), confSafeMatch(), homeMatchConfined(), symlinkStaysInParent(), TestExpandLibDirWritersGlob(), TestFilterExistingWhitelistSymlinkEscape(), TestSteamLibDirsExcludeScoutRuntime() (+11 more)
 
 ### Community 125 - "install.sh"
 Cohesion: 0.57
@@ -786,9 +786,9 @@ Nodes (8): InstallCert, ReadInstallCert(), RemoveInstallCert(), RequireNoInstall
 Cohesion: 0.40
 Nodes (4): make test-integration (rootful Docker suite), app-listener docker-compose service, ptrace_race POC, Docker usage (docker compose)
 
-### Community 130 - "protected_test.go"
-Cohesion: 0.20
-Nodes (15): fakeLink, isOwnExecutable(), newFakeLink(), protectedShell(), TestForwardRefusesOwnExecutable(), TestProtectedEditFlow(), TestProtectedLiveCardsGated(), TestRecordReviewExtendsAnExistingSection() (+7 more)
+### Community 130 - "daemon: permanent protection with encryption at rest"
+Cohesion: 0.12
+Nodes (16): App maintainers (Steam runtime updates), Boot ordering, Commands and flags, Core dumps, daemon: permanent protection with encryption at rest, Filesystem-wide gates, Lifecycle, Process inspectors and taint (+8 more)
 
 ### Community 131 - "testing.T"
 Cohesion: 0.01
@@ -798,9 +798,9 @@ Nodes (201): newTestSession(), TestRunSessionIdleTimeoutResetsOnPing(), TestRunS
 Cohesion: 0.60
 Nodes (3): conf_directive_values(), list_conf_binaries(), trace-app-libs.sh script
 
-### Community 134 - "Plan"
-Cohesion: 0.20
-Nodes (6): dedupe(), Plan, libOfChosen(), sectionFor(), Existing, ExistingRule
+### Community 134 - "Parse"
+Cohesion: 0.23
+Nodes (15): Parse(), TestParsePortSectionRefusals(), TestPortSectionTakesNoFilesystemPath(), resourceAt(), rulePaths(), scopedFixture(), TestScopedBinaryDeferredOnItsWatchPath(), TestScopedBinaryOnlyItsWatchPath() (+7 more)
 
 ### Community 135 - "Bun TMPDIR redirect with reserved .bun-* name"
 Cohesion: 0.50
@@ -850,9 +850,9 @@ Nodes (4): NewMonitor(), putBtrfsLayout(), Monitor, watchedInode
 Cohesion: 0.07
 Nodes (41): applyLiveRefresh(), buildBinaryIfNeeded(), installBinaryOnly(), markInstallComplete(), preflightDeployedBinary(), runRefreshCatalogOnly(), softenAutomatedRefreshErr(), TestApplyLiveRefreshDeliversReload() (+33 more)
 
-### Community 155 - ".ExpandLibDirWriters"
-Cohesion: 0.11
-Nodes (19): IsScript(), TestIsScript(), confSafeMatch(), homeMatchConfined(), symlinkStaysInParent(), TestExpandLibDirWritersGlob(), TestFilterExistingWhitelistSymlinkEscape(), TestSteamLibDirsExcludeScoutRuntime() (+11 more)
+### Community 155 - "io/fs.FileInfo"
+Cohesion: 0.20
+Nodes (14): clearImmutableFlags(), openFlagged(), stripFlagsAt(), vanishedMidWalk(), copyDirContents(), copyEntry(), copyRegularAt(), copySymlinkAt() (+6 more)
 
 ### Community 156 - "maintainerKeeper"
 Cohesion: 0.18
@@ -874,9 +874,9 @@ Nodes (22): call(), editingBackend(), mustRead(), mustWrite(), newTestBackend(),
 Cohesion: 0.43
 Nodes (5): adaptiveGrid, gapVBox, cellMin(), rowHeights(), visible()
 
-### Community 162 - "installPage"
-Cohesion: 0.10
-Nodes (14): actionGate, binSource, installAction, InstallMode, installPage, InstallRequest, Options, UninstallHooks (+6 more)
+### Community 162 - "secretGates"
+Cohesion: 0.23
+Nodes (7): loggedInUsers(), newSecretGates(), secretGates, userGate, SecretRelaySocket(), RegisterBusDir(), UnregisterBusDir()
 
 ### Community 164 - "trustManager"
 Cohesion: 0.12
@@ -966,9 +966,9 @@ Nodes (6): Code integrity (`-w`), Flags, Multicall binaries, network guard: bloc
 Cohesion: 0.13
 Nodes (15): ensureAnchor(), ensurePortAnchors(), ensureRootDir(), ephemeralRange(), parseReservedPorts(), readReservedPorts(), TestParseReservedPorts(), ensureSecretAnchors() (+7 more)
 
-### Community 191 - "configedit_test.go"
-Cohesion: 0.47
-Nodes (9): newTestConfigEditor(), readFile(), TestConfigEditorApply(), TestConfigEditorRefusals(), TestConfigEditorRefusesNewMulticallLine(), TestConfigEditorRestoresOnFailedReload(), TestRunConfigEditOverTheSocket(), TestRunConfigEditRefusedDuringALiveSession() (+1 more)
+### Community 191 - "time.Time"
+Cohesion: 0.22
+Nodes (6): LockedError, newWatchSet(), fakeInotify, sweepID, sweepMemo, dirEntry
 
 ### Community 192 - "Self-updating apps and the catalog"
 Cohesion: 0.40
@@ -986,9 +986,9 @@ Nodes (15): dictFrame(), TestDuplicateDictKeyRefused(), TestLearnKeyringFromFirs
 Cohesion: 0.19
 Nodes (6): migrationTarget, writeTempWithMetadata(), classifyMigrationTarget(), readClassifiedFile(), stampCopyMetadata(), OpenRegularNoFollow()
 
-### Community 197 - "daemon: permanent protection with encryption at rest"
-Cohesion: 0.12
-Nodes (16): App maintainers (Steam runtime updates), Boot ordering, Commands and flags, Core dumps, daemon: permanent protection with encryption at rest, Filesystem-wide gates, Lifecycle, Process inspectors and taint (+8 more)
+### Community 197 - "Pulse"
+Cohesion: 0.28
+Nodes (7): New(), recv(), TestSubDeliversMissedTickLate(), TestSubFiresEveryPeriod(), TestSubscribeDoesNotFireImmediately(), Pulse, Sub
 
 ### Community 199 - "runDaemonUndumpable"
 Cohesion: 0.18
@@ -998,13 +998,17 @@ Nodes (8): newControlManager(), startControlManager(), catchLifecycleSignals(), 
 Cohesion: 0.39
 Nodes (4): evalSymlinksOrEmpty(), newPathCache(), pathCache, pathCacheEntry
 
-### Community 201 - "io/fs.FileInfo"
+### Community 201 - "auditGroupCoverage"
 Cohesion: 0.20
-Nodes (14): clearImmutableFlags(), openFlagged(), stripFlagsAt(), vanishedMidWalk(), copyDirContents(), copyEntry(), copyRegularAt(), copySymlinkAt() (+6 more)
+Nodes (12): auditEntry(), auditFindings(), auditFindingsWithConfig(), auditGroupCoverage(), auditTree(), coveredByWatch(), findResource(), groupWatchPaths() (+4 more)
 
 ### Community 202 - "DaemonEvent"
 Cohesion: 0.12
 Nodes (31): UIDResolver, NewUIDResolver(), drainEphemeral(), hintUnguardedAgent(), newDaemonModel(), runDaemonUI(), runHeadless(), runServedTUI() (+23 more)
+
+### Community 203 - "Plan"
+Cohesion: 0.20
+Nodes (6): dedupe(), Plan, libOfChosen(), sectionFor(), Existing, ExistingRule
 
 ### Community 204 - "SanitizeText"
 Cohesion: 0.05
@@ -1017,10 +1021,6 @@ Nodes (9): MountInfo, mountinfoUnitTest, MountByID(), ParseMountinfo(), PathUnde
 ### Community 206 - "monitor"
 Cohesion: 0.07
 Nodes (33): Architectures, BPF-LSM must be active, not just compiled in, Check your host first, Compatibility, Distributions, Kernel floors per mode, Low-end hardware, Mandatory and best-effort hooks (+25 more)
-
-### Community 209 - "secretGates"
-Cohesion: 0.23
-Nodes (7): loggedInUsers(), newSecretGates(), secretGates, userGate, SecretRelaySocket(), RegisterBusDir(), UnregisterBusDir()
 
 ### Community 210 - "plan_test.go"
 Cohesion: 0.40
@@ -1042,17 +1042,21 @@ Nodes (10): mustRead(), mustWrite(), swappedParent(), TestChmodRefusesSymlinkedP
 Cohesion: 0.38
 Nodes (14): attack_connect(), attack_dgram(), attack_uring(), denied(), fill_addr(), handoff(), hold(), main() (+6 more)
 
-### Community 217 - "time.Time"
-Cohesion: 0.22
-Nodes (6): LockedError, newWatchSet(), fakeInotify, sweepID, sweepMemo, dirEntry
+### Community 217 - "newTestVetter"
+Cohesion: 0.44
+Nodes (10): newTestVetter(), testBinary(), TestVetterBootstrapRecordsThenChecks(), TestVetterLinkKeyedOnLink(), TestVetterRecordLiveUnderLinkLines(), TestVetterRefusesNewLineAfterBootstrap(), TestVetterResolverOnlyApproved(), TestVetterSeesInPlaceRewriteThroughSharedHashes() (+2 more)
 
 ### Community 218 - "runMonitor"
 Cohesion: 0.10
 Nodes (19): BuildEBPFTargets(), RawTarget, isSubDir(), MakeDisplayPaths(), pathWithinDir(), ResolveTargets(), validatePair(), ValidateTargets() (+11 more)
 
-### Community 219 - "auditGroupCoverage"
-Cohesion: 0.20
-Nodes (12): auditEntry(), auditFindings(), auditFindingsWithConfig(), auditGroupCoverage(), auditTree(), coveredByWatch(), findResource(), groupWatchPaths() (+4 more)
+### Community 219 - "configedit_test.go"
+Cohesion: 0.47
+Nodes (9): newTestConfigEditor(), readFile(), TestConfigEditorApply(), TestConfigEditorRefusals(), TestConfigEditorRefusesNewMulticallLine(), TestConfigEditorRestoresOnFailedReload(), TestRunConfigEditOverTheSocket(), TestRunConfigEditRefusedDuringALiveSession() (+1 more)
+
+### Community 221 - "selfGuards"
+Cohesion: 0.33
+Nodes (6): ensurePinStateFilePlaceholder(), ensurePlaceholder(), bootstrapSelfProtectPlaceholders(), newSelfGuards(), startSelfGuards(), selfGuards
 
 ### Community 222 - "run.go"
 Cohesion: 0.36
@@ -1082,85 +1086,81 @@ Nodes (8): check_attach(), check_exe(), check_mem(), check_root(), check_vmread(
 Cohesion: 0.29
 Nodes (8): journalTo(), tempBinary(), tempGrantSetup(), TestGrantTemporaryAccessJournalsBeforeApplyAndClearsAfterRevoke(), TestGrantTemporaryAccessRefusals(), TestGrantTemporaryAccessRevokesOnInPlaceRewrite(), TestGrantTemporaryAccessRollsBackOnApplyFailure(), tempTrace
 
-### Community 231 - "LockdownStatus"
-Cohesion: 0.11
-Nodes (21): newLockdownReporter(), TestLockdownReporterMarksSelf(), lockdownReporter, FindHolders(), LockdownStatus, holds(), mapsHold(), ReadLockdownStatus() (+13 more)
+### Community 231 - "github.com/charmbracelet/lipgloss.Style"
+Cohesion: 0.22
+Nodes (5): fg(), markStyle(), formatType(), padStyled(), formatNetType()
 
-### Community 232 - "newTestVetter"
-Cohesion: 0.44
-Nodes (10): newTestVetter(), testBinary(), TestVetterBootstrapRecordsThenChecks(), TestVetterLinkKeyedOnLink(), TestVetterRecordLiveUnderLinkLines(), TestVetterRefusesNewLineAfterBootstrap(), TestVetterResolverOnlyApproved(), TestVetterSeesInPlaceRewriteThroughSharedHashes() (+2 more)
+### Community 232 - "maintainer/plan.go"
+Cohesion: 0.27
+Nodes (7): isWhiteout(), opaque(), pathByte(), pathRecord(), TestPathRecord(), opKind, walker
+
+### Community 233 - "eventUnitTest"
+Cohesion: 0.27
+Nodes (4): BpfEvent, eventUnitTest, Cstr(), DecodeBpfEvent()
 
 ### Community 234 - "RefreshCatalog"
 Cohesion: 0.07
 Nodes (39): logRefreshChange(), sameConfig(), discordRefreshFixture(), TestRefreshOnceAppliesAndReloads(), TestRefreshOnceKeepsOperatorLinesAndSkipsNoOps(), TestRefreshOnceRestoresTheFileWhenTheReloadFails(), TestRefreshOnceSkipsAConfigChangedSinceLoad(), TestLogRefreshChange() (+31 more)
 
-### Community 235 - "maintainer/plan.go"
-Cohesion: 0.27
-Nodes (7): isWhiteout(), opaque(), pathByte(), pathRecord(), TestPathRecord(), opKind, walker
+### Community 235 - "rcTarget"
+Cohesion: 0.38
+Nodes (10): rcTarget, appendRCBlock(), ensureLastRCBlock(), ensureRCBlock(), lastRCText(), openOwnedRegular(), removeRCBlock(), replaceRCBlock() (+2 more)
 
 ### Community 236 - "Troubleshooting"
 Cohesion: 0.17
 Nodes (12): A crashed app left no core dump, A program I use is denied, After a package update replaced a binary, An app breaks and nothing is logged, An Electron app won't start: `op=STAT comm=chrome_crashpad ... path=.../Crashpad`, Backups, Check the guard by hand, Encryption key errors (+4 more)
 
-### Community 237 - "eventUnitTest"
-Cohesion: 0.27
-Nodes (4): BpfEvent, eventUnitTest, Cstr(), DecodeBpfEvent()
+### Community 238 - "certifyInstall"
+Cohesion: 0.25
+Nodes (9): certifyInstall(), checkInstalledMatchesSource(), checkRunningBinaryMatchesInstalled(), fileSHA256(), runningExe(), runningInstalledBinary(), sameContent(), TestCheckRunningBinaryMatchesInstalled() (+1 more)
 
 ### Community 239 - "procstats.go"
 Cohesion: 0.30
 Nodes (9): Stats, parseKBValue(), parseStat(), parseStatus(), Read(), TestReadConcurrentRace(), TestStatsFieldsNonZero(), TestStatsValuesMonotonic() (+1 more)
 
-### Community 240 - "rcTarget"
-Cohesion: 0.38
-Nodes (10): rcTarget, appendRCBlock(), ensureLastRCBlock(), ensureRCBlock(), lastRCText(), openOwnedRegular(), removeRCBlock(), replaceRCBlock() (+2 more)
-
-### Community 241 - "certifyInstall"
-Cohesion: 0.25
-Nodes (9): certifyInstall(), checkInstalledMatchesSource(), checkRunningBinaryMatchesInstalled(), fileSHA256(), runningExe(), runningInstalledBinary(), sameContent(), TestCheckRunningBinaryMatchesInstalled() (+1 more)
-
-### Community 242 - "openLedger"
+### Community 240 - "openLedger"
 Cohesion: 0.33
 Nodes (9): ConfirmGiven(), ConfirmPending(), stillHolds(), openLedger(), TestConfirmGivenNeedsTheReviewedContent(), TestConfirmPendingNeverOpensALineTheLedgerDoesNotRefuse(), TestConfirmPendingOnlyWhatWasRefusedAndIsStillThere(), TestPendingRowsSkipChangedContent() (+1 more)
 
-### Community 243 - "browserPolicy"
+### Community 241 - "browserPolicy"
 Cohesion: 0.42
 Nodes (9): browserPolicy(), policyDoc(), TestChromiumPolicyConflicts(), TestChromiumPolicyInstallRemove(), TestFirefoxPolicyConflicts(), TestFirefoxPolicyFreshInstallRemove(), TestFirefoxPolicyMergesExisting(), TestFirefoxPolicySeedsFromDistribution() (+1 more)
 
-### Community 244 - "runBackend"
+### Community 242 - "runBackend"
 Cohesion: 0.36
 Nodes (6): reserveStdout(), runBackend(), LiveModeAvailable(), requireRoot(), runEditProtected(), runLive()
+
+### Community 243 - "writeWithin"
+Cohesion: 0.25
+Nodes (8): atomicWriteAt(), refuseExistingSymlink(), TestWriteWithin_PlainFile(), TestWriteWithin_RefusesSymlinkDirComponent(), TestWriteWithin_RefusesSymlinkTarget(), TestWriteWithin_RejectsEscape(), writeAndSync(), writeWithin()
+
+### Community 244 - "unifiedDiffLines"
+Cohesion: 0.32
+Nodes (7): groupOpCodes(), isHeaderLine(), slideOp(), slideToHeaders(), TestSlideToHeadersKeepsAValidEdit(), unifiedDiffLines(), unifiedRange()
 
 ### Community 246 - "main_test.go"
 Cohesion: 0.13
 Nodes (6): IntegrationSuite, infraContainerPaths(), TestIntegrationSuite(), TestMain(), helperChild(), TestMain()
 
-### Community 247 - "unifiedDiffLines"
-Cohesion: 0.32
-Nodes (7): groupOpCodes(), isHeaderLine(), slideOp(), slideToHeaders(), TestSlideToHeadersKeepsAValidEdit(), unifiedDiffLines(), unifiedRange()
-
-### Community 248 - "writeWithin"
-Cohesion: 0.25
-Nodes (8): atomicWriteAt(), refuseExistingSymlink(), TestWriteWithin_PlainFile(), TestWriteWithin_RefusesSymlinkDirComponent(), TestWriteWithin_RefusesSymlinkTarget(), TestWriteWithin_RejectsEscape(), writeAndSync(), writeWithin()
+### Community 248 - "settled.go"
+Cohesion: 0.46
+Nodes (6): readlinkat(), openBeneath(), dirHoldsOnly(), entryMatches(), fileHolds(), holdsOnly()
 
 ### Community 249 - "uninstallAll"
 Cohesion: 0.11
 Nodes (22): releaseBuild(), Run(), confirmKeyDeletion(), run(), runUninstall(), RunWith(), removeKeyAndEmptyDir(), removeMasterKey() (+14 more)
 
-### Community 250 - "settled.go"
-Cohesion: 0.46
-Nodes (6): readlinkat(), openBeneath(), dirHoldsOnly(), entryMatches(), fileHolds(), holdsOnly()
+### Community 250 - "VouchedDevs"
+Cohesion: 0.29
+Nodes (7): hostVouchedDevs(), isFuseType(), parseMountDev(), VouchedDevs(), TestParseMountDevMatchesStatEncoding(), TestVouchedDevs(), TestVouchedDevsFailsClosed()
+
+### Community 251 - "app-listener documentation"
+Cohesion: 0.33
+Nodes (6): app-listener documentation, Command tree, Getting started, Modes, Operating, The daemon in depth
 
 ### Community 252 - "linkView"
 Cohesion: 0.43
 Nodes (3): linkTarget(), entryKind, linkView
-
-### Community 253 - "VouchedDevs"
-Cohesion: 0.29
-Nodes (7): hostVouchedDevs(), isFuseType(), parseMountDev(), VouchedDevs(), TestParseMountDevMatchesStatEncoding(), TestVouchedDevs(), TestVouchedDevsFailsClosed()
-
-### Community 255 - "app-listener documentation"
-Cohesion: 0.33
-Nodes (6): app-listener documentation, Command tree, Getting started, Modes, Operating, The daemon in depth
 
 ### Community 256 - "Development"
 Cohesion: 0.33
@@ -1190,17 +1190,17 @@ Nodes (3): Events, Flags, monitor: see what touches a path
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `absPath()` connect `absPath` to `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `.netIntegrityContainer`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `daemon_multicall_test.go`, `IntegrationSuite`, `main_test.go`, `IntegrationSuite`, `parseDaemonEvents`, `IntegrationSuite`, `go_pkg_github_com_testcontainers_testcontainers_go`?**
+- **Why does `absPath()` connect `absPath` to `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `IntegrationSuite`, `.netIntegrityContainer`, `daemon_multicall_test.go`, `IntegrationSuite`, `main_test.go`, `IntegrationSuite`, `parseDaemonEvents`, `IntegrationSuite`, `go_pkg_github_com_testcontainers_testcontainers_go`?**
   _High betweenness centrality (0.038) - this node is a cross-community bridge._
 - **What connects `github.com/Virgula0/app-listener`, `IntegrationSuite`, `IntegrationSuite` to the rest of the system?**
   _35 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Guard` be split into smaller, more focused modules?**
   _Cohesion score 0.04471744471744472 - nodes in this community are weakly interconnected._
-- **Why does `Guard` connect `Guard` to `sync.Mutex`, `GuardEvent`, `os.File`, `TrustGuard`, `selfGuards`, `buildOneGuard`, `Pulse`, `ConfinedEntry`, `guardUnitTest`, `CandidateDir`, `DaemonEvent`, `go_pkg_strings`, `secretJudge`, `KernelDev`, `fakeDaemon`, `time.Time`, `GuardInodeKey`, `Vault`?**
+- **Why does `Guard` connect `Guard` to `sync.Mutex`, `GuardEvent`, `os.File`, `TrustGuard`, `ConfinedEntry`, `buildOneGuard`, `Pulse`, `CandidateDir`, `guardUnitTest`, `DaemonEvent`, `go_pkg_strings`, `secretJudge`, `KernelDev`, `fakeDaemon`, `GuardInodeKey`, `selfGuards`, `Vault`, `time.Time`?**
   _High betweenness centrality (0.024) - this node is a cross-community bridge._
 - **Should `os.File` be split into smaller, more focused modules?**
   _Cohesion score 0.033535353535353536 - nodes in this community are weakly interconnected._
-- **Why does `monitor()` connect `monitor` to `secret_probe/main.go`, `time.Duration`, `Installation`, `app-listener documentation`?**
+- **Why does `monitor()` connect `monitor` to `secret_probe/main.go`, `time.Duration`, `app-listener documentation`, `Installation`?**
   _High betweenness centrality (0.019) - this node is a cross-community bridge._
 - **Should `IntegrationSuite` be split into smaller, more focused modules?**
   _Cohesion score 0.0943859649122807 - nodes in this community are weakly interconnected._

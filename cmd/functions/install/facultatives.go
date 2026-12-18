@@ -140,7 +140,7 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 		}
 		if launchers := bunLaunchersOffered(cfg, u); len(launchers) > 0 {
 			out = append(out, facultative{kind: facultativeBunTmpdir, user: u, launchers: launchers,
-				installed: bunRedirectInstalled(u)})
+				installed: bunRedirectCurrent(u, launchers)})
 		}
 	}
 	if entryPresent(cfg, users, claudeEntry) {

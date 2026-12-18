@@ -139,7 +139,10 @@ The wizard offers, per user, to redirect it: it creates a private `~/.cache/app-
 (`0700`) and adds a marked shell-function wrapper for each launcher (`~/.zshrc`, `~/.bashrc` or
 fish `conf.d`) that runs the command with `$TMPDIR` pointed there. The daemon then reserves the
 `.bun-*` name below that dir for the app's binaries, so the app loads its own extraction while no
-other process can plant or load one.
+other process can plant or load one. The wrappers cover every Bun app configured or present in the
+home. When a later run (`install catalog diff`, the wizard, `install facultatives`) finds a Bun app
+the block doesn't wrap, it asks once to rewrite the block with every launcher; a block that is
+already current is never asked about.
 
 A dir the daemon has not reserved yet (at every start, and when it first appears) may already hold
 a plant, so the daemon first replaces it with an empty one; the app re-extracts on its next launch.
@@ -213,7 +216,7 @@ sudo app-listener uninstall facultatives
 It lists, in one multi-select, the SSH agent setup for every non-root user, the Bun redirect for
 every user with a Bun app configured or present in the home, the Claude Code managed settings
 when Claude Code is configured or present, and the `file://` block for each browser configured or
-present, whether or not `daemon.conf` guards `~/.ssh` or the app. Already installed ones are marked. Only the picked ones are installed; nothing
+present, whether or not `daemon.conf` guards `~/.ssh` or the app. Already installed ones are marked (a Bun redirect only when it wraps every Bun app found). Only the picked ones are installed; nothing
 else changes, and it works on a completed installation, with the daemon running or not:
 
 - **SSH agent**: the per-user unit and the `SSH_AUTH_SOCK` block, as in the wizard. When

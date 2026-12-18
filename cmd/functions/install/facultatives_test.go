@@ -190,26 +190,61 @@ func TestListFacultativesOffersBrowserPolicy(t *testing.T) {
 	}
 }
 
-func TestAskBunTmpdirUsersSkipsInstalledRedirect(t *testing.T) {
+func TestAskBunTmpdirUsersAsksOnlyForWhatIsMissing(t *testing.T) {
 	u := facultativeUser(t)
-	app := filepath.Join(u.Home, ".config", "opencode")
-	if err := os.MkdirAll(app, 0o700); err != nil {
-		t.Fatal(err)
+	prev := inst.Catalog
+	t.Cleanup(func() { inst.Catalog = prev })
+	inst.Catalog = append(slices.Clone(prev), inst.CandidateDir{Name: "foo", RelPaths: []string{".foo"},
+		BunLaunchers: []string{"foo"}})
+	opencode, foo := filepath.Join(u.Home, ".config", "opencode"), filepath.Join(u.Home, ".foo")
+	for _, d := range []string{opencode, foo} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{{Path: app}}}
+	only := func(paths ...string) *daemonconfig.Config {
+		cfg := &daemonconfig.Config{}
+		for _, p := range paths {
+			cfg.Resources = append(cfg.Resources, daemonconfig.Resource{Path: p})
+		}
+		return cfg
+	}
 	ui := &confirmUI{answer: true}
 	defer wizard.Use(ui)()
-
-	got, err := askBunTmpdirUsers(cfg, []inst.User{u})
-	if err != nil || len(got) != 1 || len(ui.asked) != 1 {
-		t.Fatalf("not installed: got %+v, %v, asked %q; want one question, accepted", got, err, ui.asked)
+	ask := func(cfg, added *daemonconfig.Config) []bunUser {
+		t.Helper()
+		ui.asked = nil
+		got, err := askBunTmpdirUsers(cfg, added, []inst.User{u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := setupBunTmpdir(got); err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
-	if err := setupBunTmpdir(got); err != nil {
+
+	if got := ask(only(opencode), only()); len(got) != 0 || len(ui.asked) != 0 {
+		t.Fatalf("nothing added: got %+v, asked %q", got, ui.asked)
+	}
+	// Both apps sit in the home, so the first redirect already wraps foo's launcher too.
+	if got := ask(only(opencode), only(opencode)); len(got) != 1 ||
+		!slices.Equal(got[0].Launchers, []string{"foo", "opencode"}) || len(ui.asked) != 1 {
+		t.Fatalf("first redirect: got %+v, asked %q", got, ui.asked)
+	}
+	if got := ask(only(opencode, foo), only(foo)); len(got) != 0 || len(ui.asked) != 0 {
+		t.Errorf("redirect current: got %+v, asked %q; want no question", got, ui.asked)
+	}
+
+	// A launcher the block lacks: one question to update it, then it is current.
+	if _, err := inst.EnsureBunLauncherEnv(u, []string{"opencode"}); err != nil {
 		t.Fatal(err)
 	}
-	ui.asked = nil
-	got, err = askBunTmpdirUsers(cfg, []inst.User{u})
-	if err != nil || len(got) != 0 || len(ui.asked) != 0 {
-		t.Errorf("installed: got %+v, %v, asked %q; want no question and nothing to set up", got, err, ui.asked)
+	got := ask(only(opencode, foo), only(foo))
+	if len(got) != 1 || len(ui.asked) != 1 || !strings.HasPrefix(ui.asked[0], "Update") {
+		t.Fatalf("stale block: got %+v, asked %q; want one update question", got, ui.asked)
+	}
+	if !bunRedirectCurrent(u, []string{"foo", "opencode"}) {
+		t.Error("the accepted update must wrap both launchers")
 	}
 }

@@ -118,7 +118,7 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if err != nil {
 		return err
 	}
-	bunUsers, err := askBunTmpdirUsers(added, users)
+	bunUsers, err := askBunTmpdirUsers(mergedCfg, added, users)
 	if err != nil {
 		return err
 	}
