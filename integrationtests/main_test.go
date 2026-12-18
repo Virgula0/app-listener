@@ -30,6 +30,7 @@ var (
 	netguardTestAmd64Bin string
 	recorderTestAmd64Bin string
 	secretProbeAmd64Bin  string
+	monitorTestAmd64Bin  string
 )
 
 // hostInfraBindPaths are host binaries the LSM network guard blocks in whitelist mode because its
@@ -78,6 +79,7 @@ func TestMain(m *testing.M) {
 	netguardTestAmd64Bin = absPath("../build/test/networkguard-amd64")
 	recorderTestAmd64Bin = absPath("../build/test/recorder-amd64")
 	secretProbeAmd64Bin = absPath("../build/test/secret_probe-amd64")
+	monitorTestAmd64Bin = absPath("../build/test/monitor-amd64")
 
 	// Daemon mode links fscrypt, which needs cgo (mlock): CGO_ENABLED=0 no longer compiles. The
 	// binary must still be static: it runs in ubuntu:latest containers whose glibc (2.39) is older
@@ -142,6 +144,16 @@ func TestMain(m *testing.M) {
 	cmdNetguardTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 	if err := cmdNetguardTest.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "build network guard test binary: %v\n", err)
+		os.Exit(1)
+	}
+
+	// The monitor's BPF checks (internal/monitor/harness_test.go): no cgo.
+	cmdMonitorTest := exec.Command("go", "test", "-tags", "ci", "-c", "-o", monitorTestAmd64Bin,
+		"../internal/monitor/")
+	cmdMonitorTest.Stderr = os.Stderr
+	cmdMonitorTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+	if err := cmdMonitorTest.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "build monitor test binary: %v\n", err)
 		os.Exit(1)
 	}
 

@@ -84,7 +84,8 @@ type FileEvent struct {
 	// Prot is an MMAP event's protection (unix.PROT_*); 0 for every other event.
 	Prot uint32
 	// Bytes is a read/write-class event's transferred size (the call's return value); 0 when not
-	// known (other events, or a source that doesn't report it), never a claim of "zero bytes".
+	// known (other events, or a source that doesn't report it), never a claim of "zero bytes";
+	// negative when the call failed with errno -Bytes (forensics: OutcomeFailed).
 	Bytes int64
 	// StartTime is the acting process's task start_boottime (ns): with the boot id and PID it names
 	// one process across pid reuse. KTime is the kernel CLOCK_BOOTTIME (ns) of the event, the only

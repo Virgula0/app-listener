@@ -2,7 +2,7 @@
 // view, html/csv/json/yaml reports), so no two of them can state different things.
 //
 // Wording rules (issue #139): a Fact cites the records it states and nothing else; an Inference
-// is labelled as one and says what could not be verified; numbers, times and outcomes are copied
+// is labeled as one and says what could not be verified; numbers, times and outcomes are copied
 // from records; a denied operation is never worded as having succeeded; a "never seen" claim
 // states the history window it relies on.
 package doc

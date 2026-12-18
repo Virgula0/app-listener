@@ -1,0 +1,188 @@
+// Package episode groups forensics Records into episodes: a process subtree rooted at an exec,
+// closed on tree exit, a max window, or early on a trigger (a secret read followed by any network
+// event or exec in the tree) so a finding never waits for the tree to exit. An episode opened
+// after a trigger or window close starts with the tree's secret reads of the last MaxWindow
+// (before its Start), so rules still see a read together with what follows it.
+package episode
+
+import (
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+)
+
+// DefaultMaxWindow is the longest an episode stays open.
+const DefaultMaxWindow = 10 * time.Minute
+
+// maxCarried bounds the reads an episode inherits, so one burst of reads cannot make every later
+// episode of the tree quadratic in size.
+const maxCarried = 64
+
+// Closed reasons (graph.Episode.Closed).
+const (
+	ClosedExit    = "exit"
+	ClosedWindow  = "window"
+	ClosedTrigger = "trigger"
+)
+
+// Options tune Build; zero values take the defaults.
+type Options struct {
+	MaxWindow time.Duration
+	Classify  graph.ClassifyFunc
+}
+
+// tree is one process subtree. exec: rooted at an exec seen in the records; otherwise an implicit
+// root (a process whose exec predates them), which a member's exec leaves to root its own tree.
+type tree struct {
+	root forensics.ProcKey
+	exec bool
+	live map[forensics.ProcKey]bool
+	open *graph.Episode
+	// reads are the tree's last maxCarried secret reads, oldest first, kept across trigger and
+	// window closes (dropped past MaxWindow, cleared on exit).
+	reads []*forensics.Record
+}
+
+type builder struct {
+	opts  Options
+	trees map[forensics.ProcKey]*tree
+	out   []*graph.Episode
+}
+
+// Build resolves recs' process keys (graph.ResolveProcs) and returns their episodes in opening
+// order; the last of a tree may still be open (Closed "").
+func Build(recs []forensics.Record, opts Options) []graph.Episode {
+	if opts.MaxWindow <= 0 {
+		opts.MaxWindow = DefaultMaxWindow
+	}
+	rs := graph.ResolveProcs(recs)
+	graph.SortRecords(rs)
+	b := &builder{opts: opts, trees: map[forensics.ProcKey]*tree{}}
+	for i := range rs {
+		b.add(&rs[i])
+	}
+	out := make([]graph.Episode, len(b.out))
+	for i, ep := range b.out {
+		out[i] = *ep
+	}
+	return out
+}
+
+func (b *builder) treeOf(p forensics.ProcKey) *tree {
+	t := b.trees[p]
+	if t == nil {
+		t = &tree{root: p, live: map[forensics.ProcKey]bool{p: true}}
+		b.trees[p] = t
+	}
+	return t
+}
+
+func (b *builder) join(t *tree, p forensics.ProcKey) {
+	if old := b.trees[p]; old != nil && old != t {
+		delete(old.live, p)
+	}
+	b.trees[p] = t
+	t.live[p] = true
+}
+
+// place puts r's process in its tree: a FORK child joins its parent's, an exec outside any
+// exec-rooted tree roots a new one.
+func (b *builder) place(r *forensics.Record) *tree {
+	if r.Kind == forensics.KindLineage {
+		switch r.Op {
+		case "FORK":
+			if r.Parent.PID != 0 {
+				b.join(b.treeOf(r.Parent), r.Proc)
+			}
+		case "EXEC":
+			t := b.treeOf(r.Proc)
+			switch {
+			case t.exec:
+			case t.root == r.Proc && len(t.live) <= 1:
+				t.exec = true
+			default:
+				// A member's exec stays in the reader's lineage: it inherits the reads.
+				b.join(&tree{root: r.Proc, exec: true, live: map[forensics.ProcKey]bool{},
+					reads: slices.Clone(t.reads)}, r.Proc)
+			}
+		}
+	}
+	return b.treeOf(r.Proc)
+}
+
+func (b *builder) add(r *forensics.Record) {
+	t := b.place(r)
+	if ep := t.open; ep != nil && time.Duration(r.Wall-ep.Start) > b.opts.MaxWindow {
+		t.close(ClosedWindow)
+	}
+	if t.open == nil {
+		b.open(t, r)
+	}
+	ep := t.open
+	ep.Records = append(ep.Records, r.ID)
+	ep.End = r.Wall
+	addProc(ep, r.Proc)
+	if r.Kind == forensics.KindLineage && r.Op == "FORK" && r.Parent.PID != 0 {
+		addProc(ep, r.Parent)
+	}
+
+	switch {
+	case len(t.reads) > 0 && (r.Kind == forensics.KindNet || r.Kind == forensics.KindLineage && r.Op == "EXEC"):
+		t.close(ClosedTrigger)
+	case graph.IsSecretRead(r, b.opts.Classify):
+		t.addRead(r)
+	}
+	if r.Kind == forensics.KindLineage && r.Op == "EXIT" {
+		delete(t.live, r.Proc)
+		if len(t.live) == 0 {
+			t.close(ClosedExit)
+		}
+	}
+}
+
+// open starts t's episode at r, led by the reads within MaxWindow of r. ID and Start are r's own,
+// so they stay unique per episode and history up to Start covers the closed episodes.
+func (b *builder) open(t *tree, r *forensics.Record) {
+	t.reads = slices.DeleteFunc(t.reads, func(read *forensics.Record) bool {
+		return time.Duration(r.Wall-read.Wall) > b.opts.MaxWindow
+	})
+	ep := &graph.Episode{ID: episodeID(t.root, r.ID), Root: t.root, Start: r.Wall}
+	for _, read := range t.reads {
+		ep.Records = append(ep.Records, read.ID)
+		addProc(ep, read.Proc)
+	}
+	t.open = ep
+	b.out = append(b.out, ep)
+}
+
+func (t *tree) addRead(r *forensics.Record) {
+	t.reads = append(t.reads, r)
+	if len(t.reads) > maxCarried {
+		t.reads = slices.Delete(t.reads, 0, len(t.reads)-maxCarried)
+	}
+}
+
+func (t *tree) close(why string) {
+	if t.open != nil {
+		t.open.Closed = why
+		t.open = nil
+	}
+	if why == ClosedExit {
+		t.reads = nil
+	}
+}
+
+func addProc(ep *graph.Episode, p forensics.ProcKey) {
+	if !slices.Contains(ep.Procs, p) {
+		ep.Procs = append(ep.Procs, p)
+	}
+}
+
+// episodeID is stable across rebuilds: the root and the episode's first record.
+func episodeID(root forensics.ProcKey, first int64) string {
+	return root.BootID + ":" + strconv.FormatUint(uint64(root.PID), 10) + ":" +
+		strconv.FormatUint(root.StartTime, 10) + "#" + strconv.FormatInt(first, 10)
+}

@@ -1,8 +1,10 @@
 package monitor
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,16 +15,21 @@ import (
 	"time"
 
 	cilium "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 
+	"github.com/Virgula0/app-listener/internal/guard"
 	"github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
-const attachKprobe = "kprobe"
+const (
+	attachKprobe  = "kprobe"
+	attachTracing = "tracing"
+)
 
 type Monitor struct {
 	objs    MonitorObjects
@@ -53,7 +60,19 @@ type Monitor struct {
 	execs map[uint32]string
 	// execMaps passes code mappings of any file (libraries), not only of targets.
 	execMaps atomic.Bool
+
+	// lineage is nil unless WithLineage.
+	lineage chan ebpf.LineageEvent
 }
+
+// Option configures NewMonitor.
+type Option func(*options)
+
+type options struct{ lineage bool }
+
+// WithLineage also records every process's EXEC/FORK/EXIT (Lineage). NewMonitor fails when the
+// lineage programs can't attach.
+func WithLineage() Option { return func(o *options) { o.lineage = true } }
 
 type exeKey struct{ dev, ino uint64 }
 
@@ -106,9 +125,13 @@ func (c *pathCache) store(path string, e pathCacheEntry) {
 	c.m[path] = e
 }
 
-func NewMonitor(targets []ebpf.Target, recursive bool, depth int) (*Monitor, error) {
+func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option) (*Monitor, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		log.Warnf("failed to remove memlock rlimit: %v", err)
+	}
+	var o options
+	for _, opt := range opts {
+		opt(&o)
 	}
 
 	m := &Monitor{
@@ -125,71 +148,25 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int) (*Monitor, err
 	}
 	m.eventTypes.Store(ebpf.EventTypes())
 
-	var objs MonitorObjects
-	if err := LoadMonitorObjects(&objs, nil); err != nil {
-		return nil, fmt.Errorf("loading BPF objects: %w", err)
+	if err := loadObjects(&m.objs, o.lineage); err != nil {
+		return nil, err
 	}
-	m.objs = objs
-	putBtrfsLayout(&objs)
+	putBtrfsLayout(&m.objs)
 
-	type attachDef struct {
-		prog  *cilium.Program
-		typ   string
-		group string
-		name  string
-	}
-
-	attachments := []attachDef{
-		{objs.TraceVfsOpen, attachKprobe, "", "vfs_open"},
-		{objs.TraceVfsRead, attachKprobe, "", "vfs_read"},
-		{objs.TraceVfsWrite, attachKprobe, "", "vfs_write"},
-		{objs.TraceVfsReadv, attachKprobe, "", "vfs_readv"},
-		{objs.TraceVfsCopyFileRange, attachKprobe, "", "vfs_copy_file_range"},
-		{objs.TraceDoSplice, attachKprobe, "", "do_splice"},
-		{objs.TraceDoSplice, attachKprobe, "", "__do_splice"},
-		{objs.TraceDoSpliceDirect, attachKprobe, "", "do_splice_direct"},
-		{objs.TraceSpliceFileRange, attachKprobe, "", "splice_file_range"},
-		{objs.TraceDoSendfile, attachKprobe, "", "do_sendfile"},
-		{objs.TraceVfsIterRead, attachKprobe, "", "vfs_iter_read"},
-		{objs.TraceIoRead, attachKprobe, "", "io_read"},
-		{objs.TraceIoWrite, attachKprobe, "", "io_write"},
-		{objs.TraceSecurityMmapFile, attachKprobe, "", "security_mmap_file"},
-		{objs.TraceSecurityFileMprotect, attachKprobe, "", "security_file_mprotect"},
-		{objs.TraceVfsMkdir, attachKprobe, "", "vfs_mkdir"},
-		{objs.TraceVfsRmdir, attachKprobe, "", "vfs_rmdir"},
-		{objs.TraceVfsUnlink, attachKprobe, "", "vfs_unlink"},
-		{objs.TraceVfsRename, attachKprobe, "", "vfs_rename"},
-		{objs.TraceVfsSymlink, attachKprobe, "", "vfs_symlink"},
-		{objs.TraceVfsLink, attachKprobe, "", "vfs_link"},
-		{objs.TraceNotifyChange, attachKprobe, "", "notify_change"},
-		{objs.TraceVfsSetxattr, attachKprobe, "", "vfs_setxattr"},
-		{objs.TraceVfsRemovexattr, attachKprobe, "", "vfs_removexattr"},
-		{objs.TraceVfsMknod, attachKprobe, "", "vfs_mknod"},
-		{objs.TraceSecurityInodeGetattr, attachKprobe, "", "security_inode_getattr"},
-		{objs.TraceVfsReadlink, attachKprobe, "", "vfs_readlink"},
-		{objs.TraceDoFaccessat, attachKprobe, "", "do_faccessat"},
-		{objs.TraceMmap, "tracepoint", "syscalls", "sys_enter_mmap"},
-		{objs.TraceSchedProcessExec, "tracing", "", "sched_process_exec"},
-	}
-
-	for _, a := range attachments {
-		var l link.Link
-		var err error
-
-		switch a.typ {
-		case attachKprobe:
-			l, err = link.Kprobe(a.name, a.prog, nil)
-		case "tracepoint":
-			l, err = link.Tracepoint(a.group, a.name, a.prog, nil)
-		case "tracing":
-			l, err = link.AttachTracing(link.TracingOptions{Program: a.prog, AttachType: cilium.AttachTraceRawTp})
-		}
-
+	for _, a := range attachments(&m.objs) {
+		ls, err := a.attach()
 		if err != nil {
 			log.Warnf("skipping %s/%s: %v", a.typ, a.name, err)
 			continue
 		}
-		m.links = append(m.links, l)
+		m.links = append(m.links, ls...)
+	}
+	if o.lineage {
+		if err := m.attachLineage(); err != nil {
+			m.cleanup()
+			return nil, err
+		}
+		m.lineage = make(chan ebpf.LineageEvent, 1024)
 	}
 
 	m.watchInodes = make(map[uint64][]watchedInode)
@@ -202,6 +179,158 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int) (*Monitor, err
 	log.Infof("monitor created \u2014 %d probes/tracepoints attached, watching: %s",
 		len(m.links), strings.Join(paths, ", "))
 	return m, nil
+}
+
+// loadObjects loads the monitor object. An fexit's target is resolved at load, so one this kernel's
+// BTF doesn't name exactly once is swapped for an inert program: attach then falls back to its kprobe
+// twin. Without lineage its ring buffer shrinks to one page.
+func loadObjects(objs *MonitorObjects, lineage bool) error {
+	spec, err := LoadMonitor()
+	if err != nil {
+		return fmt.Errorf("reading embedded BPF objects: %w", err)
+	}
+	for name, ps := range spec.Programs {
+		trampoline := ps.AttachType == cilium.AttachTraceFExit || ps.AttachType == cilium.AttachTraceFEntry
+		if trampoline && !kernelHasUniqueFunc(ps.AttachTo) {
+			spec.Programs[name] = guard.InertProgram(name)
+		}
+	}
+	if !lineage {
+		spec.Maps[MonitorMapLineageRb].MaxEntries = uint32(os.Getpagesize()) //nolint:gosec // page size is positive
+	}
+	if err := spec.LoadAndAssign(objs, nil); err != nil {
+		return fmt.Errorf("loading BPF objects: %w", err)
+	}
+	return nil
+}
+
+func kernelHasUniqueFunc(name string) bool {
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return false
+	}
+	var fn *btf.Func
+	return spec.TypeByName(name, &fn) == nil
+}
+
+type attachDef struct {
+	prog *cilium.Program
+	// twin replaces a kprobe with fentry/fexit programs that fill FileEvent.Bytes: attached
+	// instead, in order and all or none, when they can be.
+	twin  []tracingProg
+	typ   string
+	group string
+	name  string
+}
+
+type tracingProg struct {
+	prog *cilium.Program
+	at   cilium.AttachType
+}
+
+func fexit(p *cilium.Program) []tracingProg {
+	return []tracingProg{{p, cilium.AttachTraceFExit}}
+}
+
+// sendfileTwin: the clearing fexit attaches before the fentry that marks, so no mark outlives its
+// call. See sendfile_tids in monitor.bpf.c.
+func sendfileTwin(objs *MonitorObjects) []tracingProg {
+	return []tracingProg{
+		{objs.FexitDoSendfile, cilium.AttachTraceFExit},
+		{objs.FexitSpliceFileToPipe, cilium.AttachTraceFExit},
+		{objs.FentryDoSendfile, cilium.AttachTraceFEntry},
+	}
+}
+
+func attachments(objs *MonitorObjects) []attachDef {
+	return []attachDef{
+		{objs.TraceVfsOpen, nil, attachKprobe, "", "vfs_open"},
+		{objs.TraceVfsRead, fexit(objs.FexitVfsRead), attachKprobe, "", "vfs_read"},
+		{objs.TraceVfsWrite, fexit(objs.FexitVfsWrite), attachKprobe, "", "vfs_write"},
+		{objs.TraceVfsReadv, fexit(objs.FexitVfsReadv), attachKprobe, "", "vfs_readv"},
+		{objs.TraceVfsCopyFileRange, fexit(objs.FexitVfsCopyFileRange), attachKprobe, "", "vfs_copy_file_range"},
+		{objs.TraceDoSplice, fexit(objs.FexitDoSplice), attachKprobe, "", "do_splice"},
+		{objs.TraceDoSplice, fexit(objs.FexitDunderDoSplice), attachKprobe, "", "__do_splice"},
+		{objs.TraceDoSpliceDirect, fexit(objs.FexitDoSpliceDirect), attachKprobe, "", "do_splice_direct"},
+		{objs.TraceSpliceFileRange, fexit(objs.FexitSpliceFileRange), attachKprobe, "", "splice_file_range"},
+		{objs.TraceDoSendfile, sendfileTwin(objs), attachKprobe, "", "do_sendfile"},
+		{objs.TraceVfsIterRead, fexit(objs.FexitVfsIterRead), attachKprobe, "", "vfs_iter_read"},
+		{objs.TraceIoRead, fexit(objs.FexitIoRead), attachKprobe, "", "io_read"},
+		{objs.TraceIoWrite, fexit(objs.FexitIoWrite), attachKprobe, "", "io_write"},
+		{objs.TraceSecurityMmapFile, nil, attachKprobe, "", "security_mmap_file"},
+		{objs.TraceSecurityFileMprotect, nil, attachKprobe, "", "security_file_mprotect"},
+		{objs.TraceVfsMkdir, nil, attachKprobe, "", "vfs_mkdir"},
+		{objs.TraceVfsRmdir, nil, attachKprobe, "", "vfs_rmdir"},
+		{objs.TraceVfsUnlink, nil, attachKprobe, "", "vfs_unlink"},
+		{objs.TraceVfsRename, nil, attachKprobe, "", "vfs_rename"},
+		{objs.TraceVfsSymlink, nil, attachKprobe, "", "vfs_symlink"},
+		{objs.TraceVfsLink, nil, attachKprobe, "", "vfs_link"},
+		{objs.TraceNotifyChange, nil, attachKprobe, "", "notify_change"},
+		{objs.TraceVfsSetxattr, nil, attachKprobe, "", "vfs_setxattr"},
+		{objs.TraceVfsRemovexattr, nil, attachKprobe, "", "vfs_removexattr"},
+		{objs.TraceVfsMknod, nil, attachKprobe, "", "vfs_mknod"},
+		{objs.TraceSecurityInodeGetattr, nil, attachKprobe, "", "security_inode_getattr"},
+		{objs.TraceVfsReadlink, nil, attachKprobe, "", "vfs_readlink"},
+		{objs.TraceDoFaccessat, nil, attachKprobe, "", "do_faccessat"},
+		{objs.TraceMmap, nil, "tracepoint", "syscalls", "sys_enter_mmap"},
+		{objs.TraceSchedProcessExec, nil, attachTracing, "", "sched_process_exec"},
+	}
+}
+
+func (a *attachDef) attach() ([]link.Link, error) {
+	var l link.Link
+	var err error
+	switch a.typ {
+	case attachKprobe:
+		if a.twin != nil {
+			ls, twinErr := attachTwin(a.twin)
+			if twinErr == nil {
+				return ls, nil
+			}
+			log.Debugf("fentry/fexit for %s: %v; kprobe instead, without byte counts", a.name, twinErr)
+		}
+		l, err = link.Kprobe(a.name, a.prog, nil)
+	case "tracepoint":
+		l, err = link.Tracepoint(a.group, a.name, a.prog, nil)
+	default:
+		l, err = link.AttachTracing(link.TracingOptions{Program: a.prog, AttachType: cilium.AttachTraceRawTp})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []link.Link{l}, nil
+}
+
+func attachTwin(twin []tracingProg) ([]link.Link, error) {
+	ls := make([]link.Link, 0, len(twin))
+	for _, t := range twin {
+		l, err := link.AttachTracing(link.TracingOptions{Program: t.prog, AttachType: t.at})
+		if err != nil {
+			for _, done := range ls {
+				_ = done.Close()
+			}
+			return nil, err
+		}
+		ls = append(ls, l)
+	}
+	return ls, nil
+}
+
+// attachLineage: all or nothing, like AttachRecordProbes.
+func (m *Monitor) attachLineage() error {
+	for _, p := range []*cilium.Program{m.objs.TraceLineageExec, m.objs.TraceLineageFork, m.objs.TraceLineageExit} {
+		l, err := link.AttachTracing(link.TracingOptions{Program: p, AttachType: cilium.AttachTraceRawTp})
+		if err != nil {
+			return fmt.Errorf("attaching lineage %s: %w", p, err)
+		}
+		m.links = append(m.links, l)
+	}
+	return nil
+}
+
+// Lineage streams EXEC/FORK/EXIT records; nil unless NewMonitor got WithLineage.
+func (m *Monitor) Lineage() <-chan ebpf.LineageEvent {
+	return m.lineage
 }
 
 // putBtrfsLayout lets inode_dev key a btrfs executable by subvolume, as stat does. Without it such
@@ -279,9 +408,61 @@ func (m *Monitor) Start() error {
 	for i, t := range m.targets {
 		paths[i] = t.Path
 	}
+	if m.lineage != nil {
+		lrd, err := ringbuf.NewReader(m.objs.LineageRb)
+		if err != nil {
+			rd.Close()
+			m.cleanup()
+			return fmt.Errorf("lineage ringbuf reader: %w", err)
+		}
+		go ebpf.PumpRingbuf(lrd, readLineage, m.lineage, m.done)
+	}
 	log.Infof("monitor started \u2014 watching: %s", strings.Join(paths, ", "))
 	go ebpf.PumpRingbuf(rd, m.readEvent, m.events, m.done)
 	return nil
+}
+
+func readLineage(rd *ringbuf.Reader) (*ebpf.LineageEvent, bool) {
+	record, err := rd.Read()
+	if err != nil {
+		if errors.Is(err, ringbuf.ErrClosed) {
+			return nil, false
+		}
+		log.Errorf("lineage ringbuf read error: %v", err)
+		return nil, true
+	}
+	var raw MonitorLineage
+	if _, err := binary.Decode(record.RawSample, binary.LittleEndian, &raw); err != nil {
+		log.Errorf("decode lineage record: %v", err)
+		return nil, true
+	}
+	ev, ok := lineageEvent(&raw)
+	if !ok {
+		log.Errorf("decode lineage record: type %d", raw.Type)
+		return nil, true
+	}
+	ev.Timestamp = time.Now().UnixNano()
+	return &ev, true
+}
+
+func lineageEvent(raw *MonitorLineage) (ebpf.LineageEvent, bool) {
+	if raw.Type > math.MaxUint8 {
+		return ebpf.LineageEvent{}, false
+	}
+	return ebpf.LineageEvent{
+		Type:            ebpf.LineageType(raw.Type),
+		PID:             raw.Pid,
+		PPID:            raw.Ppid,
+		UID:             raw.Uid,
+		StartTime:       raw.StartTime,
+		ParentStartTime: raw.ParentStartTime,
+		ExeDev:          raw.ExeDev,
+		ExeIno:          raw.ExeIno,
+		ExecName:        ebpf.Cstr(raw.ExecName[:]),
+		Comm:            ebpf.Cstr(raw.Comm[:]),
+		ExitCode:        raw.ExitCode,
+		KTime:           raw.Ktime,
+	}, true
 }
 
 func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
@@ -295,12 +476,13 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 	}
 
 	var be ebpf.BpfEvent
-	if !ebpf.DecodeBpfEvent(record.RawSample, &be) {
-		log.Errorf("decode event: short record (%d bytes, want %d)", len(record.RawSample), ebpf.BpfEventSize)
+	if len(record.RawSample) < bpfEventLen || !ebpf.DecodeBpfEvent(record.RawSample, &be) {
+		log.Errorf("decode event: short record (%d bytes, want %d)", len(record.RawSample), bpfEventLen)
 		return nil, true
 	}
 
 	ev := be.ToFileEvent()
+	decodeEventTail(record.RawSample[ebpf.BpfEventSize:], &ev)
 	ev.Timestamp = time.Now().UnixNano()
 
 	if be.Type == bpfEventExec {
@@ -316,6 +498,16 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 	ev.Exe = m.exeOf(ev.PID, ev.ExeDev, ev.ExeIno)
 	ev.ExecName = m.execs[ev.PID]
 	return &ev, true
+}
+
+// bpfEventLen is struct event's size (monitor.bpf.c): ebpf.BpfEvent, then bytes, start_time, ktime.
+const bpfEventLen = ebpf.BpfEventSize + 3*8
+
+// decodeEventTail reads the fields after ebpf.BpfEvent. A negative Bytes is the call's -errno.
+func decodeEventTail(tail []byte, ev *ebpf.FileEvent) {
+	_, _ = binary.Decode(tail[0:8], binary.LittleEndian, &ev.Bytes)
+	ev.StartTime = binary.LittleEndian.Uint64(tail[8:16])
+	ev.KTime = binary.LittleEndian.Uint64(tail[16:24])
 }
 
 // isExecMapping: a code mapping of a file outside every target, passed under RecordExecMappings.

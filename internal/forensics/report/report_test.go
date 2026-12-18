@@ -1,0 +1,274 @@
+package report
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert/yaml"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/safeio"
+)
+
+// htmlTag matches every real tag: data never carries a raw '<' past html/template.
+var htmlTag = regexp.MustCompile(`</?([a-z0-9!]+)[^>]*>`)
+
+var update = flag.Bool("update", false, "rewrite testdata golden files")
+
+var allFormats = []Format{FormatHTML, FormatCSV, FormatJSON, FormatYAML}
+
+func render(t *testing.T, f *doc.Finding, format Format) []byte {
+	t.Helper()
+	out, err := Render(f, format)
+	require.NoError(t, err, format)
+	return out
+}
+
+// TestReport_FormatsAgree parses json, yaml and csv back: each must state exactly what json does,
+// and json what the finding does (except non-UTF-8 bytes, which every format writes as U+FFFD).
+func TestReport_FormatsAgree(t *testing.T) {
+	cases := map[string]func() *doc.Finding{"sample": sampleFinding, "hostile": hostileFinding, "non-utf8": nonUTF8Finding}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := mk()
+
+			var fromJSON doc.Finding
+			require.NoError(t, json.Unmarshal(render(t, in, FormatJSON), &fromJSON))
+			if name != "non-utf8" {
+				require.Equal(t, *in, fromJSON, "json")
+			}
+
+			var tree any
+			require.NoError(t, yaml.Unmarshal(render(t, in, FormatYAML), &tree))
+			viaJSON, err := json.Marshal(tree)
+			require.NoError(t, err)
+			var fromYAML doc.Finding
+			require.NoError(t, json.Unmarshal(viaJSON, &fromYAML))
+			require.Equal(t, fromJSON, fromYAML, "json and yaml disagree")
+
+			recs, edges := parseCSV(t, render(t, in, FormatCSV))
+			wantRecs := make([]forensics.Record, len(fromJSON.Timeline))
+			for i, e := range fromJSON.Timeline {
+				wantRecs[i] = e.Record
+			}
+			require.Equal(t, wantRecs, recs, "json and csv events disagree")
+			wantEdges := make([]graph.Edge, len(fromJSON.Graph.Edges))
+			for i, e := range fromJSON.Graph.Edges {
+				wantEdges[i] = *e
+			}
+			require.Equal(t, wantEdges, edges, "json and csv edges disagree")
+		})
+	}
+}
+
+func TestReport_SchemaStampedAndChecked(t *testing.T) {
+	f := sampleFinding()
+	f.Schema = 0
+	var got doc.Finding
+	require.NoError(t, json.Unmarshal(render(t, f, FormatJSON), &got))
+	require.Equal(t, doc.SchemaVersion, got.Schema)
+	require.Equal(t, 0, f.Schema, "Render must not mutate its input")
+
+	f.Schema = doc.SchemaVersion + 1
+	for _, format := range allFormats {
+		_, err := Render(f, format)
+		require.Error(t, err, format)
+	}
+	_, err := Render(nil, FormatJSON)
+	require.Error(t, err)
+	_, err = Render(sampleFinding(), "xml")
+	require.Error(t, err)
+}
+
+func TestReport_Golden(t *testing.T) {
+	for _, format := range allFormats {
+		t.Run(string(format), func(t *testing.T) {
+			got := render(t, sampleFinding(), format)
+			path := filepath.Join("testdata", "finding."+string(format))
+			if *update {
+				require.NoError(t, os.WriteFile(path, got, 0o644))
+			}
+			want, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, string(want), string(got))
+		})
+	}
+}
+
+func TestReport_HTMLEscapesHostileStrings(t *testing.T) {
+	out := string(render(t, hostileFinding(), FormatHTML))
+	lower := strings.ToLower(out)
+
+	allowed := map[string]bool{}
+	for n := range strings.FieldsSeq("!doctype html head meta title style body h1 h2 p span code " +
+		"ul li a pre svg g path text rect line circle table tr th td") {
+		allowed[n] = true
+	}
+	for _, tag := range htmlTag.FindAllStringSubmatch(lower, -1) {
+		require.True(t, allowed[tag[1]], "injected element %q", tag[0])
+		require.NotRegexp(t, `\son[a-z]+\s*=`, tag[0], "event handler attribute")
+	}
+	require.Equal(t, 2, strings.Count(lower, "<svg"), "only the graph and timeline svgs")
+	require.Equal(t, 1, strings.Count(lower, "</style>"), "only the stylesheet's own close")
+	require.Equal(t, strings.Count(lower, "<title>"), strings.Count(lower, "</title>"), "no injected close tag")
+	require.Contains(t, out, `default-src 'none'`, "CSP forbids scripts even if escaping failed")
+	require.NotContains(t, out, "\u202e", "bidi overrides are shown, never applied")
+	require.Contains(t, out, `[U&#43;202E]`, "shown as a visible code point")
+	require.Contains(t, out, "&lt;script&gt;alert(1)&lt;/script&gt;")
+}
+
+func TestReport_CSVNeutralizesFormulas(t *testing.T) {
+	r := csv.NewReader(bytes.NewReader(render(t, hostileFinding(), FormatCSV)))
+	r.FieldsPerRecord = -1
+	rows, err := r.ReadAll()
+	require.NoError(t, err)
+	var sawComm bool
+	for _, row := range rows {
+		for _, cell := range row {
+			if cell == "" {
+				continue
+			}
+			require.NotContains(t, "=+-@\t\r", cell[:1], "cell %q starts a formula", cell)
+			sawComm = sawComm || cell == "'"+hostileComm
+		}
+	}
+	require.True(t, sawComm, "comm cell is kept, prefixed")
+}
+
+func TestParseFormat(t *testing.T) {
+	for _, f := range allFormats {
+		got, err := ParseFormat(string(f))
+		require.NoError(t, err)
+		require.Equal(t, f, got)
+	}
+	_, err := ParseFormat("xml")
+	require.Error(t, err)
+}
+
+func TestWriteFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "finding.json")
+	require.NoError(t, WriteFile(path, sampleFinding(), FormatJSON, -1, -1))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, render(t, sampleFinding(), FormatJSON), got)
+	st, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), st.Mode().Perm(), "reports disclose protected paths")
+
+	real := filepath.Join(dir, "real")
+	require.NoError(t, os.Mkdir(real, 0o700))
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(real, link))
+	err = WriteFile(filepath.Join(link, "out.html"), sampleFinding(), FormatHTML, -1, -1)
+	require.True(t, errors.Is(err, safeio.ErrSymlink), "symlinked parent refused, got %v", err)
+	_, err = os.Stat(filepath.Join(real, "out.html"))
+	require.True(t, os.IsNotExist(err))
+}
+
+// parseCSV reads the events and edges tables back, undoing the formula guard.
+func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge) {
+	t.Helper()
+	r := csv.NewReader(bytes.NewReader(data))
+	r.FieldsPerRecord = -1
+	rows, err := r.ReadAll()
+	require.NoError(t, err)
+	var (
+		header []string
+		recs   []forensics.Record
+		edges  []graph.Edge
+	)
+	for _, row := range rows {
+		for i, c := range row {
+			if strings.HasPrefix(c, "'") {
+				row[i] = c[1:]
+			}
+		}
+		if row[0] == "table" {
+			header = row
+			continue
+		}
+		cell := map[string]string{}
+		require.Len(t, row, len(header))
+		for i, h := range header {
+			cell[h] = row[i]
+		}
+		switch row[0] {
+		case "event":
+			recs = append(recs, csvRecord(t, cell))
+		case "edge":
+			edges = append(edges, csvEdge(t, cell))
+		default:
+			t.Fatalf("unknown table %q", row[0])
+		}
+	}
+	return recs, edges
+}
+
+func csvRecord(t *testing.T, c map[string]string) forensics.Record {
+	i64 := func(k string) int64 { v, err := strconv.ParseInt(c[k], 10, 64); require.NoError(t, err, k); return v }
+	u64 := func(k string) uint64 { v, err := strconv.ParseUint(c[k], 10, 64); require.NoError(t, err, k); return v }
+	return forensics.Record{
+		ID: i64("id"), Kind: kindByName(t, c["kind"]), Op: c["op"], Wall: i64("wall"), KTime: u64("ktime"),
+		Proc:    forensics.ProcKey{BootID: c["boot_id"], PID: uint32(u64("pid")), StartTime: u64("start_time")},
+		Parent:  forensics.ProcKey{BootID: c["parent_boot_id"], PID: uint32(u64("parent_pid")), StartTime: u64("parent_start_time")},
+		UID:     uint32(u64("uid")),
+		Exe:     forensics.InodeKey{Dev: u64("exe_dev"), Ino: u64("exe_ino")},
+		ExePath: c["exe_path"], Comm: c["comm"],
+		File: forensics.InodeKey{Dev: u64("file_dev"), Ino: u64("file_ino")},
+		Path: c["path"], Dest: c["dest"], Resource: c["resource"],
+		Endpoint: c["endpoint"], Proto: uint32(u64("proto")), Domain: c["domain"],
+		Bytes: i64("bytes"), Outcome: outcomeByName(t, c["outcome"]),
+		Hook: c["hook"], Reason: c["reason"], Count: uint32(u64("count")),
+	}
+}
+
+func csvEdge(t *testing.T, c map[string]string) graph.Edge {
+	i64 := func(s string) int64 { v, err := strconv.ParseInt(s, 10, 64); require.NoError(t, err, s); return v }
+	var events []int64
+	for f := range strings.FieldsSeq(c["events"]) {
+		events = append(events, i64(f))
+	}
+	count, err := strconv.ParseUint(c["count"], 10, 64)
+	require.NoError(t, err)
+	known, err := strconv.ParseBool(c["bytes_known"])
+	require.NoError(t, err)
+	return graph.Edge{
+		Src: graph.NodeID(c["src"]), Dst: graph.NodeID(c["dst"]), Type: graph.EdgeType(c["type"]),
+		Outcome: outcomeByName(t, c["outcome"]), Hook: c["hook"], Reason: c["reason"],
+		FirstTS: i64(c["first_ts"]), LastTS: i64(c["last_ts"]), Count: count,
+		Bytes: i64(c["bytes"]), BytesKnown: known, Events: events,
+	}
+}
+
+func kindByName(t *testing.T, s string) forensics.Kind {
+	for k := forensics.KindFile; k <= forensics.KindLineage; k++ {
+		if k.String() == s {
+			return k
+		}
+	}
+	t.Fatalf("unknown kind %q", s)
+	return 0
+}
+
+func outcomeByName(t *testing.T, s string) forensics.Outcome {
+	for o := forensics.OutcomeUnknown; o <= forensics.OutcomeFailed; o++ {
+		if o.String() == s {
+			return o
+		}
+	}
+	t.Fatalf("unknown outcome %q", s)
+	return 0
+}

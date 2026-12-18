@@ -58,6 +58,7 @@ type EdgeType string
 const (
 	EdgeFork        EdgeType = "FORK"
 	EdgeExec        EdgeType = "EXEC"
+	EdgeOpen        EdgeType = "OPEN"
 	EdgeRead        EdgeType = "READ"
 	EdgeWrite       EdgeType = "WRITE"
 	EdgeMmap        EdgeType = "MMAP"
@@ -119,6 +120,7 @@ type Episode struct {
 	End   int64               `json:"end"`
 	// Closed names why the episode ended: "exit", "window", "trigger", or "" while open.
 	Closed string `json:"closed,omitempty"`
-	// Records are the IDs of every record in the episode, in time order.
+	// Records are the IDs of every record in the episode, in time order; an episode opened after a
+	// trigger or window close starts with the tree's carried secret reads, which precede Start.
 	Records []int64 `json:"records"`
 }

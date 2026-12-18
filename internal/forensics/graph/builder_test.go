@@ -1,0 +1,154 @@
+package graph
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+)
+
+const (
+	boot   = "b1"
+	secret = "/home/u/.ssh/id_ed25519"
+)
+
+var (
+	nodeExe = forensics.InodeKey{Dev: 259, Ino: 1838}
+	keyFile = forensics.InodeKey{Dev: 259, Ino: 77}
+)
+
+func lineage(id int64, op string, wall int64, pid uint32, start uint64) forensics.Record {
+	return forensics.Record{
+		ID: id, Kind: forensics.KindLineage, Op: op, Wall: wall,
+		Proc: forensics.ProcKey{BootID: boot, PID: pid, StartTime: start},
+		Exe:  nodeExe, ExePath: "/usr/bin/node", Outcome: forensics.OutcomeAllowed,
+	}
+}
+
+// guardRead has no StartTime, like every guard event in phase 1.
+func guardRead(id, wall int64, pid uint32, outcome forensics.Outcome) forensics.Record {
+	return forensics.Record{
+		ID: id, Kind: forensics.KindGuard, Op: "READ", Wall: wall,
+		Proc: forensics.ProcKey{BootID: boot, PID: pid},
+		Exe:  nodeExe, File: keyFile, Path: secret, Resource: "ssh",
+		Bytes: 411, Outcome: outcome, Hook: "file_permission",
+	}
+}
+
+func netSend(id, wall int64, pid uint32, start uint64, bytes int64) forensics.Record {
+	return forensics.Record{
+		ID: id, Kind: forensics.KindNet, Op: "SEND", Wall: wall,
+		Proc: forensics.ProcKey{BootID: boot, PID: pid, StartTime: start},
+		Exe:  nodeExe, Endpoint: "1.2.3.4:443", Proto: 6, Bytes: bytes,
+		Outcome: forensics.OutcomeAllowed,
+	}
+}
+
+func edgesOf(g *Graph, typ EdgeType) []*Edge {
+	var out []*Edge
+	for _, e := range g.Edges {
+		if e.Type == typ {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestGraph_ReadThenSendSameProc(t *testing.T) {
+	recs := []forensics.Record{
+		lineage(1, "EXEC", 1000, 100, 5000),
+		guardRead(2, 2000, 100, forensics.OutcomeAllowed),
+		netSend(3, 3000, 100, 5000, 4100),
+		netSend(4, 3100, 100, 5000, 0),
+	}
+	g := Build(recs, nil)
+
+	proc := ProcID(forensics.ProcKey{BootID: boot, PID: 100, StartTime: 5000})
+	if _, ok := g.Nodes[proc]; !ok {
+		t.Fatalf("no node %s in %v", proc, g.Nodes)
+	}
+	reads, sends := edgesOf(g, EdgeRead), edgesOf(g, EdgeSend)
+	if len(reads) != 1 || len(sends) != 1 {
+		t.Fatalf("reads=%d sends=%d, want 1 and 1", len(reads), len(sends))
+	}
+	if reads[0].Src != proc || sends[0].Src != proc {
+		t.Fatalf("read src %s, send src %s: want both %s", reads[0].Src, sends[0].Src, proc)
+	}
+	if reads[0].Dst != FileID(keyFile) || sends[0].Dst != EndpointID("1.2.3.4:443", 6) {
+		t.Fatalf("dst read=%s send=%s", reads[0].Dst, sends[0].Dst)
+	}
+	if !reads[0].BytesKnown || reads[0].Bytes != 411 {
+		t.Fatalf("read bytes=%d known=%v, want 411 true", reads[0].Bytes, reads[0].BytesKnown)
+	}
+	if s := sends[0]; s.Count != 2 || s.BytesKnown || s.Bytes != 4100 || !slices.Equal(s.Events, []int64{3, 4}) {
+		t.Fatalf("send edge %+v: want count 2, bytes 4100 not known (one size unknown), events [3 4]", *s)
+	}
+	if e := edgesOf(g, EdgeExec); len(e) != 1 || e[0].Src != proc || e[0].Dst != ExeID(nodeExe) {
+		t.Fatalf("exec edges %v", e)
+	}
+}
+
+func TestGraph_DeniedEdgeNeverMarkedAllowed(t *testing.T) {
+	denied := guardRead(3, 2100, 100, forensics.OutcomeDenied)
+	denied.Hook, denied.Reason = "file_open", "PRELOADED"
+	recs := []forensics.Record{
+		lineage(1, "EXEC", 1000, 100, 5000),
+		guardRead(2, 2000, 100, forensics.OutcomeAllowed),
+		denied,
+		guardRead(4, 2200, 100, forensics.OutcomeAllowed),
+	}
+	g := Build(recs, nil)
+
+	for _, e := range g.Edges {
+		for _, id := range e.Events {
+			want := forensics.OutcomeAllowed
+			if id == 3 {
+				want = forensics.OutcomeDenied
+			}
+			if e.Outcome != want {
+				t.Fatalf("record %d on a %s %s edge, want %s", id, e.Outcome, e.Type, want)
+			}
+		}
+	}
+	d := edgesOf(g, EdgeDenied)
+	if len(d) != 1 || d[0].Hook != "file_open" || d[0].Reason != "PRELOADED" || !slices.Equal(d[0].Events, []int64{3}) {
+		t.Fatalf("denied edges %v", d)
+	}
+	if r := edgesOf(g, EdgeRead); len(r) != 1 || !slices.Equal(r[0].Events, []int64{2, 4}) {
+		t.Fatalf("read edges %v", r)
+	}
+}
+
+func TestGraph_PidReuseSplitsProcs(t *testing.T) {
+	exitA := lineage(3, "EXIT", 3000, 100, 5000)
+	recs := []forensics.Record{
+		lineage(1, "EXEC", 1000, 100, 5000),
+		guardRead(2, 2000, 100, forensics.OutcomeAllowed),
+		exitA,
+		lineage(4, "EXEC", 4000, 100, 9000),
+		guardRead(5, 5000, 100, forensics.OutcomeAllowed),
+		// Before any lineage: an instance the dataset never saw start, distinct from both.
+		guardRead(6, 500, 100, forensics.OutcomeAllowed),
+	}
+	g := Build(recs, nil)
+
+	a := ProcID(forensics.ProcKey{BootID: boot, PID: 100, StartTime: 5000})
+	b := ProcID(forensics.ProcKey{BootID: boot, PID: 100, StartTime: 9000})
+	unknown := ProcID(forensics.ProcKey{BootID: boot, PID: 100})
+	bySrc := map[NodeID][]int64{}
+	for _, e := range edgesOf(g, EdgeRead) {
+		bySrc[e.Src] = append(bySrc[e.Src], e.Events...)
+	}
+	if !slices.Equal(bySrc[a], []int64{2}) || !slices.Equal(bySrc[b], []int64{5}) || !slices.Equal(bySrc[unknown], []int64{6}) {
+		t.Fatalf("reads by proc %v: want %s=[2] %s=[5] %s=[6]", bySrc, a, b, unknown)
+	}
+	procs := 0
+	for _, n := range g.Nodes {
+		if n.Kind == NodeProc {
+			procs++
+		}
+	}
+	if procs != 3 {
+		t.Fatalf("%d proc nodes, want 3", procs)
+	}
+}

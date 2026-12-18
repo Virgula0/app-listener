@@ -117,32 +117,43 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 }
 
 func (m *NetworkMonitor) populateMaps() error {
+	putBtrfsLayout(&m.objs, m.binaries)
 	for _, b := range m.binaries {
-		var val uint8 = 1
-
-		ck := &NetMonCommKey{}
-		commBytes := []byte(b.Comm)
-		for i := 0; i < len(ck.Comm) && i < len(commBytes); i++ {
-			ck.Comm[i] = int8(commBytes[i]) //nolint:gosec // G115: C char, same bits
-		}
-		if err := m.objs.WatchComms.Put(ck, val); err != nil {
-			return fmt.Errorf("storing comm for %s: %w", b.Path, err)
-		}
-
 		ik, err := statInodeKey(b.Path)
 		if err != nil {
-			log.Warnf("cannot stat binary %s: %v \u2014 using comm-only matching for %q", b.Path, err, b.Comm)
+			log.Warnf("cannot stat binary %s: %v \u2014 it will not be reported", b.Path, err)
 			continue
 		}
 		key, err := m.watchKey(b.Path, ik)
 		if err != nil {
 			return err
 		}
-		if err := m.objs.WatchExeInodes.Put(key, val); err != nil {
+		if err := m.objs.WatchExeInodes.Put(key, uint8(1)); err != nil {
 			return fmt.Errorf("storing exe inode for %s: %w", b.Path, err)
 		}
 	}
 	return nil
+}
+
+// putBtrfsLayout lets inode_dev key a btrfs executable by subvolume, as stat does. Without it a
+// btrfs binary never matches its watch row, so it is not reported: a warning, observe-only.
+func putBtrfsLayout(objs *NetMonObjects, binaries []BinaryEntry) {
+	l, err := ebpf.ResolveBtrfsLayout()
+	if err != nil {
+		paths := make([]string, len(binaries))
+		for i, b := range binaries {
+			paths[i] = b.Path
+		}
+		if p := ebpf.FirstOnBtrfs(paths); p != "" {
+			log.Warnf("%s is on btrfs, but the kernel's BTF does not describe btrfs: %v \u2014 "+
+				"it will not be reported", p, err)
+		}
+		return
+	}
+	v := NetMonBtrfsLayout{Valid: l.Valid, InodeRoot: l.InodeRoot, InodeVfs: l.InodeVfs, RootAnonDev: l.RootAnonDev}
+	if err := objs.BtrfsLayout.Put(uint32(0), v); err != nil {
+		log.Warnf("network monitor: storing the btrfs layout: %v", err)
+	}
 }
 
 // watchKey is ik for a single binary, and for a uutils applet ik tagged with the applet the kernel
@@ -236,6 +247,16 @@ func (m *NetworkMonitor) Start() error {
 	return nil
 }
 
+// netMonRecord is networkmonitor.bpf.c's struct net_event: the shared NetRecord prefix (the
+// network guard's layout too) plus the monitor's appended fields.
+type netMonRecord struct {
+	ebpf.NetRecord
+	ExeDev    uint64
+	ExeIno    uint64
+	StartTime uint64
+	KTime     uint64
+}
+
 func (m *NetworkMonitor) readEvent(rd *ringbuf.Reader) (*ebpf.NetEvent, bool) {
 	record, err := rd.Read()
 	if err != nil {
@@ -246,7 +267,7 @@ func (m *NetworkMonitor) readEvent(rd *ringbuf.Reader) (*ebpf.NetEvent, bool) {
 		return nil, true
 	}
 
-	var be ebpf.NetRecord
+	var be netMonRecord
 	if err := binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &be); err != nil {
 		log.Errorf("decode net event: %v", err)
 		return nil, true
@@ -257,6 +278,8 @@ func (m *NetworkMonitor) readEvent(rd *ringbuf.Reader) (*ebpf.NetEvent, bool) {
 	}
 
 	ev := be.Event()
+	ev.ExeDev, ev.ExeIno = be.ExeDev, be.ExeIno
+	ev.StartTime, ev.KTime = be.StartTime, be.KTime
 
 	if !m.eventTypeAllowed(ev.Type) {
 		return nil, true

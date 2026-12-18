@@ -2,10 +2,14 @@ package integrationtests
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
+	"golang.org/x/sys/unix"
+
+	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
 type netMonitorEvent struct {
@@ -14,6 +18,18 @@ type netMonitorEvent struct {
 	Protocol string
 	SrcAddr  string
 	DstAddr  string
+	PID      uint64
+	// Exe/StartTime/KTime are the appended fields 11-14; zero on a line without them.
+	ExeDev, ExeIno   uint64
+	StartTime, KTime uint64
+}
+
+func netEventUint(parts []string, i int) uint64 {
+	if i >= len(parts) {
+		return 0
+	}
+	v, _ := strconv.ParseUint(strings.TrimSpace(parts[i]), 10, 64)
+	return v
 }
 
 func parseNetMonitorEvents(logContent string) []netMonitorEvent {
@@ -23,16 +39,21 @@ func parseNetMonitorEvents(logContent string) []netMonitorEvent {
 		if !ok {
 			continue
 		}
-		parts := strings.SplitN(rest, "|", 10)
+		parts := strings.Split(rest, "|")
 		if len(parts) < 10 {
 			continue
 		}
 		events = append(events, netMonitorEvent{
-			Type:     strings.TrimSpace(parts[0]),
-			Comm:     strings.TrimSpace(parts[1]),
-			Protocol: strings.TrimSpace(parts[2]),
-			SrcAddr:  strings.TrimSpace(parts[3]),
-			DstAddr:  strings.TrimSpace(parts[4]),
+			Type:      strings.TrimSpace(parts[0]),
+			Comm:      strings.TrimSpace(parts[1]),
+			Protocol:  strings.TrimSpace(parts[2]),
+			SrcAddr:   strings.TrimSpace(parts[3]),
+			DstAddr:   strings.TrimSpace(parts[4]),
+			PID:       netEventUint(parts, 6),
+			ExeDev:    netEventUint(parts, 10),
+			ExeIno:    netEventUint(parts, 11),
+			StartTime: netEventUint(parts, 12),
+			KTime:     netEventUint(parts, 13),
 		})
 	}
 	return events
@@ -359,4 +380,95 @@ func (s *IntegrationSuite) TestNetworkMonitor_InvalidEventType() {
 	code, out := s.exec(c, []string{"sh", "-c", "timeout 10 /app-listener network monitor /net_tester -e BOGUS --headless 2>&1"})
 	s.Require().NotEqualf(0, code, "invalid event type should make network-monitor fail, got: %s", out)
 	s.Require().Contains(out, "unknown network event type")
+}
+
+// statKernelInode is path's dev:ino in the container, dev encoded like a guard key (KernelDev).
+func (s *IntegrationSuite) statKernelInode(c testcontainers.Container, path string) (dev, ino uint64) {
+	code, out := s.exec(c, []string{"stat", "-L", "-c", "%d %i", path})
+	s.Require().Equalf(0, code, "stat %s: %s", path, out)
+	f := strings.Fields(out)
+	s.Require().Lenf(f, 2, "stat %s: %q", path, out)
+	udev, err := strconv.ParseUint(f[0], 10, 64)
+	s.Require().NoError(err)
+	ino, err = strconv.ParseUint(f[1], 10, 64)
+	s.Require().NoError(err)
+	return ebpf.KernelDev(unix.Major(udev), unix.Minor(udev)), ino
+}
+
+// connectEvents runs bin tcp-client against a closed port and returns its CONNECT events.
+func (s *IntegrationSuite) connectEvents(c testcontainers.Container, bin string) []netMonitorEvent {
+	logBefore := s.readNetMonitorLog(c)
+	s.exec(c, []string{"sh", "-c", bin + " tcp-client 127.0.0.1 9999; true"})
+	var out []netMonitorEvent
+	for _, e := range s.waitForNetMonitorTypes(c, logBefore, []string{"CONNECT"}, 8*time.Second) {
+		if e.Type == "CONNECT" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// TestNetMonitor_EventCarriesExeInode: an event's identity is the acting exe's kernel inode, so a
+// rename or a comm-spoofing hardlink of the watched binary keeps both its reports and its key, and
+// a same-comm copy (another inode) reports nothing.
+func (s *IntegrationSuite) TestNetMonitor_EventCarriesExeInode() {
+	const dir, copyDir = "/opt/nmid", "/tmp/nmid-copy"
+	c := s.netmonContainer()
+	s.exec(c, []string{"sh", "-c", "rm -rf " + dir + " " + copyDir + " && mkdir -p " + dir + " " + copyDir})
+	defer s.exec(c, []string{"sh", "-c", "pkill -f '" + dir + "/[c]url' ; rm -rf " + dir + " " + copyDir})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, dir+"/net_tester", 0o755))
+	s.exec(c, []string{"cp", dir + "/net_tester", copyDir + "/net_tester"})
+	wantDev, wantIno := s.statKernelInode(c, dir+"/net_tester")
+
+	s.startNetworkMonitorStd(c, dir+"/net_tester")
+	defer s.stopNetMonitor(c)
+
+	requireExe := func(events []netMonitorEvent, comm string) {
+		s.Require().NotEmpty(events)
+		for _, e := range events {
+			s.Equalf(comm, e.Comm, "comm (display only) of %+v", e)
+			s.Equalf(wantDev, e.ExeDev, "exe dev of %+v", e)
+			s.Equalf(wantIno, e.ExeIno, "exe ino of %+v", e)
+			s.NotZerof(e.StartTime, "start time of %+v", e)
+			s.GreaterOrEqualf(e.KTime, e.StartTime, "ktime precedes the process start: %+v", e)
+		}
+	}
+	requireExe(s.connectEvents(c, dir+"/net_tester"), "net_tester")
+
+	s.exec(c, []string{"mv", dir + "/net_tester", dir + "/renamed"})
+	requireExe(s.connectEvents(c, dir+"/renamed"), "renamed")
+
+	s.exec(c, []string{"ln", dir + "/renamed", dir + "/curl"})
+	requireExe(s.connectEvents(c, dir+"/curl"), "curl")
+
+	logBefore := s.readNetMonitorLog(c)
+	s.exec(c, []string{"sh", "-c", copyDir + "/net_tester tcp-client 127.0.0.1 9999; true"})
+	time.Sleep(2 * time.Second)
+	delta := netMonitorDeltaEvents(logBefore, s.readNetMonitorLog(c))
+	s.Require().Emptyf(delta, "a same-comm copy (another inode) must not be reported: %+v", delta)
+
+	// StartTime is the process's (group leader's) start_boottime: /proc/<pid>/stat field 22 is
+	// the same value in clock ticks. Event PIDs are the init namespace's: find it by name here.
+	logBefore = s.readNetMonitorLog(c)
+	s.exec(c, []string{"sh", "-c", dir + "/curl tcp-server 8090 > /tmp/server.log 2>&1 &"})
+	s.awaitNetTesterServer(c, 8090, "tcp")
+	events := s.waitForNetMonitorTypes(c, logBefore, []string{"LISTEN"}, 8*time.Second)
+	var listen netMonitorEvent
+	for _, e := range events {
+		if e.Type == "LISTEN" {
+			listen = e
+		}
+	}
+	requireExe([]netMonitorEvent{listen}, "curl")
+	code, out := s.exec(c, []string{"sh", "-c", "p=$(pgrep -o -f '" + dir + "/[c]url tcp-server') && " +
+		"echo $(getconf CLK_TCK) $(sed 's/.*) //' /proc/$p/stat | awk '{print $20}')"})
+	s.Require().Equalf(0, code, "proc stat: %s", out)
+	f := strings.Fields(out)
+	s.Require().Lenf(f, 2, "proc stat: %q", out)
+	hz, err := strconv.ParseUint(f[0], 10, 64)
+	s.Require().NoError(err)
+	ticks, err := strconv.ParseUint(f[1], 10, 64)
+	s.Require().NoError(err)
+	s.Equalf(ticks, listen.StartTime/(1_000_000_000/hz), "start time %d ns vs %d ticks at %d Hz",
+		listen.StartTime, ticks, hz)
 }

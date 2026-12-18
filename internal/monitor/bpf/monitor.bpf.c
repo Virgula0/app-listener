@@ -49,6 +49,12 @@ struct event {
 	// prot of an mmap/mprotect event (MON_PROT_EXEC = a code mapping); 0 otherwise.
 	__u32 prot;
 	__u32 pad2;
+	// bytes: a read/write-class call's return value (fexit programs only): the size transferred,
+	// or -errno when it failed. 0 = not known (entry probes, every other event).
+	__s64 bytes;
+	// start_time: the process's (group leader's) start_boottime; ktime: CLOCK_BOOTTIME now.
+	__u64 start_time;
+	__u64 ktime;
 };
 
 struct {
@@ -83,11 +89,10 @@ struct exe_id {
 	__u64 ino;
 };
 
-// current_exe reads the caller's exe identity. Called before the ringbuf reservation: inode_dev is
-// a global function.
-static __always_inline void current_exe(struct exe_id *id)
+// task_exe reads task's exe identity; 0/0 without an mm. Called before the ringbuf reservation:
+// inode_dev is a global function.
+static __always_inline void task_exe(struct task_struct *task, struct exe_id *id)
 {
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	struct mm_struct *mm = NULL;
 	struct file *exe = NULL;
 	struct inode *inode = NULL;
@@ -102,10 +107,21 @@ static __always_inline void current_exe(struct exe_id *id)
 	id->dev = inode_dev((__u64)inode);
 }
 
+static __always_inline void current_exe(struct exe_id *id)
+{
+	task_exe((struct task_struct *)bpf_get_current_task(), id);
+}
+
+static __always_inline __u64 proc_start_time(struct task_struct *task)
+{
+	return BPF_CORE_READ(task, group_leader, start_boottime);
+}
+
 static __always_inline struct event *reserve_event(__u32 type, __u32 fd, __u32 prot)
 {
 	struct exe_id id = {};
 	current_exe(&id);
+	__u64 start = proc_start_time((struct task_struct *)bpf_get_current_task());
 
 	struct event *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
 	if (!e)
@@ -121,6 +137,9 @@ static __always_inline struct event *reserve_event(__u32 type, __u32 fd, __u32 p
 	e->exe_ino = id.ino;
 	e->prot = prot;
 	e->pad2 = 0;
+	e->bytes = 0;
+	e->start_time = start;
+	e->ktime = bpf_ktime_get_boot_ns();
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
 	return e;
 }
@@ -153,13 +172,14 @@ static __always_inline int emit_event(__u32 type, __u32 fd, const char *path, co
 }
 
 static __always_inline int emit_kern(__u32 type, __u32 fd, const char *path, const char *dest,
-				     struct dentry *dentry, __u32 prot)
+				     struct dentry *dentry, __u32 prot, __s64 bytes)
 {
 	struct event *e = reserve_event(type, fd, prot);
 	if (!e)
 		return 0;
 
 	fill_identity(e, dentry);
+	e->bytes = bytes;
 
 	if (path)
 		bpf_probe_read_kernel_str(e->path, sizeof(e->path), path);
@@ -178,7 +198,7 @@ static __always_inline int emit_kern(__u32 type, __u32 fd, const char *path, con
 static __always_inline int emit_event_kern(__u32 type, __u32 fd, const char *path, const char *dest,
 					   struct dentry *dentry)
 {
-	return emit_kern(type, fd, path, dest, dentry, 0);
+	return emit_kern(type, fd, path, dest, dentry, 0, 0);
 }
 
 // VFS-level kprobes: catch open/read/write from the common syscall families (normal syscalls,
@@ -302,17 +322,12 @@ int trace_vfs_open(struct pt_regs *ctx)
 	return emit_event_kern(EVENT_OPEN, 0, buf + off, NULL, dentry);
 }
 
-SEC("kprobe/vfs_read")
-int trace_vfs_read(struct pt_regs *ctx)
+// emit_file: a read/write-class event on file. The entry kprobes pass bytes 0 (unknown); their
+// fexit twins below pass the call's return value. NewMonitor attaches the twin where it can.
+static __always_inline int emit_file(__u32 type, struct file *file, __s64 bytes)
 {
-	struct file *file = (struct file *)PT_REGS_PARM1(ctx);
-	if (!file)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
+	struct dentry *dentry = NULL;
+	if (!file || bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry) || !dentry)
 		return 0;
 
 	char buf[MAX_PATH] = {};
@@ -320,28 +335,19 @@ int trace_vfs_read(struct pt_regs *ctx)
 	if (off < 0)
 		return 0;
 
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_kern(type, 0, buf + off, NULL, dentry, 0, bytes);
+}
+
+SEC("kprobe/vfs_read")
+int trace_vfs_read(struct pt_regs *ctx)
+{
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 SEC("kprobe/vfs_write")
 int trace_vfs_write(struct pt_regs *ctx)
 {
-	struct file *file = (struct file *)PT_REGS_PARM1(ctx);
-	if (!file)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_WRITE, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_WRITE, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 // Additional VFS kprobes for syscalls that bypass vfs_read/vfs_write:
@@ -354,184 +360,69 @@ int trace_vfs_write(struct pt_regs *ctx)
 SEC("kprobe/vfs_readv")
 int trace_vfs_readv(struct pt_regs *ctx)
 {
-	struct file *file = (struct file *)PT_REGS_PARM1(ctx);
-	if (!file)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 SEC("kprobe/vfs_copy_file_range")
 int trace_vfs_copy_file_range(struct pt_regs *ctx)
 {
-	struct file *file_in = (struct file *)PT_REGS_PARM1(ctx);
-	if (!file_in)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file_in->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 SEC("kprobe/do_splice")
 int trace_do_splice(struct pt_regs *ctx)
 {
-	struct file *in = (struct file *)PT_REGS_PARM1(ctx);
-	if (!in)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &in->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 SEC("kprobe/do_splice_direct")
 int trace_do_splice_direct(struct pt_regs *ctx)
 {
-	struct file *in = (struct file *)PT_REGS_PARM1(ctx);
-	if (!in)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &in->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 SEC("kprobe/splice_file_range")
 int trace_splice_file_range(struct pt_regs *ctx)
 {
-	struct file *in = (struct file *)PT_REGS_PARM1(ctx);
-	if (!in)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &in->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
-// do_sendfile catches sendfile on kernels where it no longer calls
-// do_splice_direct/splice_file_range. The file is resolved from the task's fd table via CO-RE.
+// file_of_fd resolves fd in the current task's fd table via CO-RE; NULL when it can't.
+static __always_inline struct file *file_of_fd(int fd)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct files_struct *files = NULL;
+	struct fdtable *fdt = NULL;
+	struct file **fd_array = NULL;
+	struct file *file = NULL;
+	int max_fds = 0;
+
+	if (!task || bpf_probe_read_kernel(&files, sizeof(files), &task->files) || !files)
+		return NULL;
+	if (bpf_probe_read_kernel(&fdt, sizeof(fdt), &files->fdt) || !fdt)
+		return NULL;
+	if (bpf_probe_read_kernel(&max_fds, sizeof(max_fds), &fdt->max_fds) || fd < 0 || fd >= max_fds)
+		return NULL;
+	if (bpf_probe_read_kernel(&fd_array, sizeof(fd_array), &fdt->fd) || !fd_array)
+		return NULL;
+	if (bpf_probe_read_kernel(&file, sizeof(file), &fd_array[fd]))
+		return NULL;
+	return file;
+}
+
+// do_sendfile: fallback for sendfile into a pipe (splice_file_to_pipe), used only when the
+// sendfile_tids trio below can't attach; resolves in_fd before the kernel does, so it races dup2.
 SEC("kprobe/do_sendfile")
 int trace_do_sendfile(struct pt_regs *ctx)
 {
-	int in_fd = (int)PT_REGS_PARM2(ctx);
-
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	if (!task)
-		return 0;
-
-	struct file **fd_array;
-	struct files_struct *files;
-	struct fdtable *fdt;
-	int max_fds;
-
-	if (bpf_probe_read_kernel(&files, sizeof(files), &task->files))
-		return 0;
-	if (!files)
-		return 0;
-
-	if (bpf_probe_read_kernel(&fdt, sizeof(fdt), &files->fdt))
-		return 0;
-	if (!fdt)
-		return 0;
-
-	if (bpf_probe_read_kernel(&max_fds, sizeof(max_fds), &fdt->max_fds))
-		return 0;
-	if (in_fd < 0 || in_fd >= max_fds)
-		return 0;
-
-	if (bpf_probe_read_kernel(&fd_array, sizeof(fd_array), &fdt->fd))
-		return 0;
-	if (!fd_array)
-		return 0;
-
-	struct file *file;
-	if (bpf_probe_read_kernel(&file, sizeof(file), &fd_array[in_fd]))
-		return 0;
-	if (!file)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, file_of_fd((int)PT_REGS_PARM2(ctx)), 0);
 }
 
 // vfs_iter_read: catch-all for read-like operations on newer kernels.
 SEC("kprobe/vfs_iter_read")
 int trace_vfs_iter_read(struct pt_regs *ctx)
 {
-	struct file *file = (struct file *)PT_REGS_PARM1(ctx);
-	if (!file)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, (struct file *)PT_REGS_PARM1(ctx), 0);
 }
 
 // io_uring read/write. io_uring does NOT go through vfs_read/vfs_readv/vfs_iter_read (its path is
@@ -540,58 +431,123 @@ int trace_vfs_iter_read(struct pt_regs *ctx)
 // io_kiocb.file (first member of an anonymous union) is the already-resolved target. Runs inline in
 // the submitter, or in an io-wq worker sharing the owner's tgid, so the pid is the real process
 // either way.
+static __always_inline struct file *io_req_file(struct io_kiocb *req)
+{
+	struct file *file = NULL;
+	if (!req || bpf_probe_read_kernel(&file, sizeof(file), &req->file))
+		return NULL;
+	return file;
+}
+
 SEC("kprobe/io_read")
 int trace_io_read(struct pt_regs *ctx)
 {
-	struct io_kiocb *req = (struct io_kiocb *)PT_REGS_PARM1(ctx);
-	if (!req)
-		return 0;
-
-	struct file *file;
-	if (bpf_probe_read_kernel(&file, sizeof(file), &req->file))
-		return 0;
-	if (!file)
-		return 0;
-
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
-
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
-
-	return emit_event_kern(EVENT_READ, 0, buf + off, NULL, dentry);
+	return emit_file(EVENT_READ, io_req_file((struct io_kiocb *)PT_REGS_PARM1(ctx)), 0);
 }
 
 SEC("kprobe/io_write")
 int trace_io_write(struct pt_regs *ctx)
 {
-	struct io_kiocb *req = (struct io_kiocb *)PT_REGS_PARM1(ctx);
-	if (!req)
-		return 0;
+	return emit_file(EVENT_WRITE, io_req_file((struct io_kiocb *)PT_REGS_PARM1(ctx)), 0);
+}
 
-	struct file *file;
-	if (bpf_probe_read_kernel(&file, sizeof(file), &req->file))
-		return 0;
-	if (!file)
-		return 0;
+// fexit twins of the read/write-class kprobes above: the same event, emitted after the call with
+// its return value as bytes. Args are read from ctx by index and the return value through
+// bpf_get_func_ret, which never depend on the target's arity.
+static __always_inline __s64 func_ret(void *ctx)
+{
+	__u64 ret = 0;
+	bpf_get_func_ret(ctx, &ret);
+	return (__s64)ret;
+}
 
-	struct dentry *dentry;
-	if (bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry))
-		return 0;
-	if (!dentry)
-		return 0;
+#define FEXIT_FILE_ARG(prog, fn, type, arg)                                         \
+	SEC("fexit/" #fn)                                                           \
+	int prog(unsigned long long *ctx)                                           \
+	{                                                                           \
+		return emit_file(type, (struct file *)ctx[arg], func_ret(ctx));     \
+	}
 
-	char buf[MAX_PATH] = {};
-	long off = read_path(dentry, buf, sizeof(buf));
-	if (off < 0)
-		return 0;
+FEXIT_FILE_ARG(fexit_vfs_read, vfs_read, EVENT_READ, 0)
+FEXIT_FILE_ARG(fexit_vfs_write, vfs_write, EVENT_WRITE, 0)
+FEXIT_FILE_ARG(fexit_vfs_readv, vfs_readv, EVENT_READ, 0)
+FEXIT_FILE_ARG(fexit_vfs_copy_file_range, vfs_copy_file_range, EVENT_READ, 0)
+FEXIT_FILE_ARG(fexit_do_splice, do_splice, EVENT_READ, 0)
+// __do_splice: bpf2go would name fexit___do_splice like fexit_do_splice.
+FEXIT_FILE_ARG(fexit_dunder_do_splice, __do_splice, EVENT_READ, 0)
+FEXIT_FILE_ARG(fexit_do_splice_direct, do_splice_direct, EVENT_READ, 0)
+FEXIT_FILE_ARG(fexit_splice_file_range, splice_file_range, EVENT_READ, 0)
+FEXIT_FILE_ARG(fexit_vfs_iter_read, vfs_iter_read, EVENT_READ, 0)
 
-	return emit_event_kern(EVENT_WRITE, 0, buf + off, NULL, dentry);
+// sendfile into a pipe reads through splice_file_to_pipe, which no other probe covers (into
+// anything else it is do_splice_direct). Its in is the file do_sendfile's fdget holds across the
+// call: in_fd may name another file by fexit (dup2/close from another thread while the pipe is
+// full) and the file may be gone after fdput. sendfile_tids marks a thread inside do_sendfile so
+// splice(2)'s own splice_file_to_pipe calls, reported by do_splice, aren't reported twice.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u64);
+	__type(value, __u8);
+} sendfile_tids SEC(".maps");
+
+// No room for the mark: report now, from the fd table, rather than not at all.
+SEC("fentry/do_sendfile")
+int fentry_do_sendfile(unsigned long long *ctx)
+{
+	__u64 tid = bpf_get_current_pid_tgid();
+	__u8 one = 1;
+	if (bpf_map_update_elem(&sendfile_tids, &tid, &one, BPF_ANY))
+		return emit_file(EVENT_READ, file_of_fd((int)ctx[1]), 0);
+	return 0;
+}
+
+SEC("fexit/do_sendfile")
+int fexit_do_sendfile(unsigned long long *ctx)
+{
+	__u64 tid = bpf_get_current_pid_tgid();
+	bpf_map_delete_elem(&sendfile_tids, &tid);
+	return 0;
+}
+
+SEC("fexit/splice_file_to_pipe")
+int fexit_splice_file_to_pipe(unsigned long long *ctx)
+{
+	__u64 tid = bpf_get_current_pid_tgid();
+	if (!bpf_map_lookup_elem(&sendfile_tids, &tid))
+		return 0;
+	return emit_file(EVENT_READ, (struct file *)ctx[0], func_ret(ctx));
+}
+
+#define MON_EAGAIN 11
+#define MON_EIOCBQUEUED 529
+
+// io_read/io_write return 0 (IOU_COMPLETE / IOU_OK) when the request completed inline, its result
+// in req->cqe.res; -EAGAIN (re-issued: that later call reports it) and -EIOCBQUEUED (completes
+// asynchronously) carry no size yet; any other negative is the request's error. int, not long.
+static __always_inline __s64 io_bytes(struct io_kiocb *req, int ret)
+{
+	if (ret > 0 || ret == -MON_EAGAIN || ret == -MON_EIOCBQUEUED)
+		return 0;
+	if (ret < 0)
+		return ret;
+	if (!bpf_core_field_exists(req->cqe))
+		return 0;
+	return BPF_CORE_READ(req, cqe.res);
+}
+
+SEC("fexit/io_read")
+int fexit_io_read(unsigned long long *ctx)
+{
+	struct io_kiocb *req = (struct io_kiocb *)ctx[0];
+	return emit_file(EVENT_READ, io_req_file(req), io_bytes(req, (int)func_ret(ctx)));
+}
+
+SEC("fexit/io_write")
+int fexit_io_write(unsigned long long *ctx)
+{
+	struct io_kiocb *req = (struct io_kiocb *)ctx[0];
+	return emit_file(EVENT_WRITE, io_req_file(req), io_bytes(req, (int)func_ret(ctx)));
 }
 
 SEC("kprobe/security_mmap_file")
@@ -613,7 +569,7 @@ int trace_security_mmap_file(struct pt_regs *ctx)
 	if (off < 0)
 		return 0;
 
-	return emit_kern(EVENT_MMAP, 0, buf + off, NULL, dentry, prot);
+	return emit_kern(EVENT_MMAP, 0, buf + off, NULL, dentry, prot, 0);
 }
 
 // security_file_mprotect: a file mapping made executable after mmap (some loaders map, then
@@ -638,7 +594,7 @@ int trace_security_file_mprotect(struct pt_regs *ctx)
 	if (off < 0)
 		return 0;
 
-	return emit_kern(EVENT_MMAP, 0, buf + off, NULL, dentry, prot);
+	return emit_kern(EVENT_MMAP, 0, buf + off, NULL, dentry, prot, 0);
 }
 
 // Record probes (Monitor.AttachRecordProbes): the guard's own LSM chokepoints for what the vfs_*
@@ -761,7 +717,7 @@ int trace_sched_process_exec(unsigned long long *ctx)
 	if (off < 0)
 		return 0;
 
-	return emit_kern(EVENT_EXEC, 0, buf + off, filename, dentry, 0);
+	return emit_kern(EVENT_EXEC, 0, buf + off, filename, dentry, 0, 0);
 }
 
 // VFS kprobes for metadata operations. They replace tracepoint/syscalls/sys_enter_* because
@@ -990,6 +946,143 @@ int trace_mmap(struct trace_event_raw_sys_enter *ctx)
 	if (fd >= 0)
 		return emit_user(EVENT_MMAP, fd, NULL, NULL, (__u32)ctx->args[2]);
 	return 0;
+}
+
+// Lineage records (NewMonitor WithLineage): EXEC/FORK/EXIT of every process, on their own ring
+// buffer, written with bpf_ringbuf_output from a per-CPU scratch. pid/ppid are tgids and start
+// times group leaders' start_boottime, so (pid, start_time) names one process across pid reuse.
+// type values match ebpf.LineageType.
+#define LINEAGE_EXEC 1
+#define LINEAGE_FORK 2
+#define LINEAGE_EXIT 3
+
+struct lineage {
+	__u32 type;
+	__u32 pid;
+	__u32 ppid;
+	__u32 uid;
+	__u64 start_time;
+	__u64 parent_start_time;
+	__u64 exe_dev;
+	__u64 exe_ino;
+	__u64 ktime;
+	// exit_code: EXIT's wait(2) status (exit code << 8 | signal).
+	__s32 exit_code;
+	__u32 pad;
+	__u8 comm[16];
+	__u8 exec_name[MAX_PATH];
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 22);
+} lineage_rb SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct lineage);
+} lineage_buf SEC(".maps");
+
+struct proc_id {
+	__u64 pid;
+	__u64 start_time;
+};
+
+// lineage_exited: processes already given an EXIT record (see trace_lineage_exit).
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, struct proc_id);
+	__type(value, __u8);
+} lineage_exited SEC(".maps");
+
+// lineage_begin fills the scratch record for task; the parent is its real_parent.
+static __always_inline struct lineage *lineage_begin(__u32 type, struct task_struct *task)
+{
+	struct exe_id id = {};
+	task_exe(task, &id);
+
+	__u32 zero = 0;
+	struct lineage *l = bpf_map_lookup_elem(&lineage_buf, &zero);
+	if (!l)
+		return NULL;
+
+	struct task_struct *parent = BPF_CORE_READ(task, real_parent);
+	l->type = type;
+	l->pid = BPF_CORE_READ(task, tgid);
+	l->ppid = BPF_CORE_READ(parent, tgid);
+	l->uid = BPF_CORE_READ(task, cred, uid.val);
+	l->start_time = proc_start_time(task);
+	l->parent_start_time = proc_start_time(parent);
+	l->exe_dev = id.dev;
+	l->exe_ino = id.ino;
+	l->ktime = bpf_ktime_get_boot_ns();
+	l->exit_code = 0;
+	l->pad = 0;
+	bpf_probe_read_kernel_str(l->comm, sizeof(l->comm), &task->comm);
+	l->exec_name[0] = '\0';
+	return l;
+}
+
+static __always_inline int lineage_submit(struct lineage *l)
+{
+	bpf_ringbuf_output(&lineage_rb, l, sizeof(*l), 0);
+	return 0;
+}
+
+SEC("tp_btf/sched_process_exec")
+int trace_lineage_exec(unsigned long long *ctx)
+{
+	struct task_struct *task = (struct task_struct *)ctx[0];
+	struct linux_binprm *bprm = (struct linux_binprm *)ctx[2];
+	struct lineage *l = lineage_begin(LINEAGE_EXEC, task);
+	if (!l)
+		return 0;
+	const char *filename = NULL;
+	if (bprm && !bpf_probe_read_kernel(&filename, sizeof(filename), &bprm->filename) && filename)
+		bpf_probe_read_kernel_str(l->exec_name, sizeof(l->exec_name), filename);
+	return lineage_submit(l);
+}
+
+// FORK of a new process only (a thread shares its tgid). The parent is the forking process, which
+// a CLONE_PARENT child's real_parent is not.
+SEC("tp_btf/sched_process_fork")
+int trace_lineage_fork(unsigned long long *ctx)
+{
+	struct task_struct *parent = (struct task_struct *)ctx[0];
+	struct task_struct *child = (struct task_struct *)ctx[1];
+	if (BPF_CORE_READ(child, pid) != BPF_CORE_READ(child, tgid))
+		return 0;
+	struct lineage *l = lineage_begin(LINEAGE_FORK, child);
+	if (!l)
+		return 0;
+	l->ppid = BPF_CORE_READ(parent, tgid);
+	l->parent_start_time = proc_start_time(parent);
+	return lineage_submit(l);
+}
+
+// sched_process_exit fires per thread, after do_exit dropped signal->live: the process is gone once
+// it reads 0. Threads exiting together can all see 0, so lineage_exited keeps one record each.
+// Only ctx[0] is read: the group_dead argument is 6.16+.
+SEC("tp_btf/sched_process_exit")
+int trace_lineage_exit(unsigned long long *ctx)
+{
+	struct task_struct *task = (struct task_struct *)ctx[0];
+	struct signal_struct *sig = BPF_CORE_READ(task, signal);
+	if (!sig || BPF_CORE_READ(sig, live.counter) != 0)
+		return 0;
+	struct proc_id key = {.pid = BPF_CORE_READ(task, tgid), .start_time = proc_start_time(task)};
+	__u8 one = 1;
+	if (bpf_map_update_elem(&lineage_exited, &key, &one, BPF_NOEXIST))
+		return 0;
+	struct lineage *l = lineage_begin(LINEAGE_EXIT, task);
+	if (!l)
+		return 0;
+	int code = BPF_CORE_READ(sig, group_exit_code);
+	l->exit_code = code ? code : BPF_CORE_READ(task, exit_code);
+	return lineage_submit(l);
 }
 
 char LICENSE[] SEC("license") = "GPL";
