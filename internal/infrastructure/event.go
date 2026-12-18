@@ -83,6 +83,14 @@ type FileEvent struct {
 	ExecName string
 	// Prot is an MMAP event's protection (unix.PROT_*); 0 for every other event.
 	Prot uint32
+	// Bytes is a read/write-class event's transferred size (the call's return value); 0 when not
+	// known (other events, or a source that doesn't report it), never a claim of "zero bytes".
+	Bytes int64
+	// StartTime is the acting process's task start_boottime (ns): with the boot id and PID it names
+	// one process across pid reuse. KTime is the kernel CLOCK_BOOTTIME (ns) of the event, the only
+	// clock comparable across ring buffers. 0 = the source doesn't report it.
+	StartTime uint64
+	KTime     uint64
 }
 
 type BpfEvent struct {

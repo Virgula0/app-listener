@@ -68,6 +68,12 @@ type NetEvent struct {
 	NetNS     uint64
 	CgroupID  uint64
 	Timestamp int64
+	// ExeDev/ExeIno is the acting process's executable inode (dev encoded like a guard key), the
+	// event's identity; Comm is display only. StartTime/KTime: see FileEvent.
+	ExeDev    uint64
+	ExeIno    uint64
+	StartTime uint64
+	KTime     uint64
 }
 
 func ParseNetEventType(s string) (NetEventType, bool) {

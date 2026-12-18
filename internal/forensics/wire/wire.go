@@ -1,0 +1,79 @@
+// Package wire is the forensics leg of the daemon control socket. It runs only after AUTH
+// succeeded (forensics data discloses protected paths), as phase 2 of a connection:
+//
+//	client -> FORENSICS <n>\n<n bytes: JSON Request>
+//	server -> OK <m>\n<m bytes: JSON Response> | ERR <reason>\n
+//	... more FORENSICS frames on the same connection ...
+//	client -> END\n
+//
+// Frames above MaxFrame are refused before reading the body.
+package wire
+
+import (
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
+)
+
+// Verb opens a forensics frame on the control socket.
+const Verb = "FORENSICS"
+
+// MaxFrame bounds one request or response body.
+const MaxFrame = 32 << 20
+
+// Ops.
+const (
+	OpDatasetStart  = "dataset_start"
+	OpDatasetStop   = "dataset_stop"
+	OpDatasetResume = "dataset_resume"
+	OpDatasetLs     = "dataset_ls"
+	OpDatasetRm     = "dataset_rm"
+	OpFindingsLs    = "findings_ls"
+	OpFinding       = "finding"
+	// OpPivot returns every record and the graph around one node across the dataset.
+	OpPivot   = "pivot"
+	OpRecords = "records"
+	OpVerdict = "verdict"
+	OpReport  = "report"
+)
+
+// Request is one client frame; only the fields its Op uses are read.
+type Request struct {
+	Op      string `json:"op"`
+	Dataset string `json:"dataset,omitempty"`
+	Name    string `json:"name,omitempty"`
+	// RetentionSec: 0 = forensics.DefaultRetention.
+	RetentionSec int64 `json:"retention_sec,omitempty"`
+	MaxSize      int64 `json:"max_size,omitempty"`
+
+	Finding int64       `json:"finding,omitempty"`
+	Episode string      `json:"episode,omitempty"`
+	Verdict doc.Verdict `json:"verdict,omitempty"`
+	// Node is a graph.NodeID for OpPivot.
+	Node graph.NodeID `json:"node,omitempty"`
+	// IDs are record ids for OpRecords (edge drill-down).
+	IDs []int64 `json:"ids,omitempty"`
+
+	Since    time.Time    `json:"since,omitzero"`
+	Severity doc.Severity `json:"severity,omitempty"`
+	Limit    int          `json:"limit,omitempty"`
+	// Format is OpReport's html | csv | json | yaml; the client writes the bytes (safeio).
+	Format string `json:"format,omitempty"`
+}
+
+// Response is one server frame.
+type Response struct {
+	Dataset  *store.Dataset     `json:"dataset,omitempty"`
+	Datasets []store.Dataset    `json:"datasets,omitempty"`
+	Segment  *store.Segment     `json:"segment,omitempty"`
+	Findings []*doc.Finding     `json:"findings,omitempty"`
+	Finding  *doc.Finding       `json:"finding,omitempty"`
+	Graph    *graph.Graph       `json:"graph,omitempty"`
+	Records  []forensics.Record `json:"records,omitempty"`
+	// Report is OpReport's rendered document.
+	Report []byte   `json:"report,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+}
