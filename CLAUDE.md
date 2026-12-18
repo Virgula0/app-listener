@@ -1,14 +1,13 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## What this is
 
 A single Go binary (`app-listener`) that monitors or **denies** filesystem and network
 operations with eBPF, to protect credential directories (SSH keys, GPG, browser
 profiles, AI-agent tokens) from info-stealers and supply-chain attacks. Runs as root
 on Linux only; `linux/amd64` and `linux/arm64` are released (amd64 assets keep the unsuffixed
-names older `update` binaries fetch; arm64's carry `-arm64`).
+names older `update` binaries fetch; arm64's carry `-arm64`). A "vibe-coding experiment, not for
+production".
 
 `README.md` is the short user-facing tour; `docs/` (index `docs/README.md`) is the reference for
 every subcommand, flag and config option. Consult it before changing CLI surface, and update the
@@ -23,8 +22,16 @@ its replacement). **Never rename or drop a spelling that a binary of another ver
 --backend`, `install --mark-complete`, and `app-listener-gui --gui` (installed units' ExecStopPost,
 `install.sh`/`check-compatibility.sh` against a release, older `update`s, the installer against the
 installed binary). They stay listed in `--help` as aliases, never hidden. Call sites that may hit
-another version keep those spellings, and the shipped
-daemon unit stays byte-identical (any change prompts a unit diff on every `update`). This is a "vibe-coding experiment, not for production".
+another version keep those spellings, and the shipped daemon unit stays byte-identical (any
+change prompts a unit diff on every `update`).
+
+**TUI and GUI parity.** Every interactive feature exists twice: the terminal UI (`internal/tui`,
+`internal/codeedit`, the `internal/install` wizard, `cmd/functions/*`) and the fyne window
+(`internal/gui`, which drives the same commands through `edit-protected --backend`). A fix or
+feature on one side means checking the other and making the same change where it applies; put
+shared logic in a non-gui package both import (`internal/vaultfs`, `internal/editbackend`,
+`internal/usersession`), and update both docs pages (`docs/<mode>.md` and `docs/gui.md`). Where
+the other side needs nothing (a fyne widget already behaves), say so in the PR.
 
 ## Security is the product — do not regress it
 
@@ -111,13 +118,8 @@ every change to enforcement paths as security-sensitive:
   guarantees intact.
 - Run `/security-review` on diffs that touch `internal/guard`, `internal/networkguard`,
   `internal/usecase/daemon.go`, `internal/fscrypt`, `internal/protected`, or any
-  `*.bpf.c`.
-- **`/security-review` scope excludes `graphify-out/`.** `graph.json` / `GRAPH_REPORT.md`
-  are generated navigation aids, not code: never review, report findings on, or read their
-  diff, whether they changed or not (`.gitattributes` marks them `-diff`, so `git diff` shows
-  `Binary files differ`). Do use `graphify query/path/explain` during the review to find
-  callers and related files quickly; then confirm each one in source (see "graphify in this
-  repo": the graph misses interface-dispatch callers, so it can't prove a path is unreachable).
+  `*.bpf.c`. Its scope excludes `graphify-out/` (generated, `-diff`): never review, report on or
+  read its diff. Use `graphify query/path/explain` to find callers, then confirm each in source.
 
 ## Build
 
@@ -146,9 +148,7 @@ generated files and `internal/bpf/vmlinux.h` are gitignored — regenerate, don'
 `BPF program is too large. Processed 1000001 insn` (reported as `E2BIG`, "argument list
 too long") is the single most common way a BPF change fails here. It is **not** memory
 and **not** program size. `BPF_COMPLEXITY_LIMIT_INSNS` (1,000,000, `kernel/bpf/verifier.c`)
-caps how many instruction-steps the *verifier* walks while proving the program safe. It
-exists because the verifier runs in-kernel inside the `bpf()` syscall: without a cap, a
-program could hang the kernel.
+caps how many instruction-steps the *verifier* walks while proving the program safe.
 
 **Why a 2k-instruction program costs ~1M steps.** The verifier symbolically executes
 *every path*, tracking each register's state. Every `if`, and every
@@ -253,17 +253,13 @@ site and check each argument's declared type.
   spins privileged testcontainers (`CAP_BPF`, `SYS_ADMIN`, host `/sys/kernel/btf` bind-mounted,
   `APPLISTENER_ASSUME_BPF_LSM=1` set inside because containers have no securityfs). Auto-skips
   when `docker` is not on PATH. It sets `APPLISTENER_BROWSER_TESTS=1` (`TestDaemon_RealBrowserProfiles`
-  downloads Firefox and Chrome, ~300 MB); plain `go test` skips that test unless you set it. apt
-  lists/packages (`build/test/_apt-cache/<image>`, bind-mounted by `startContainer`) and the browser
-  downloads (`build/test/cache`, 7 days) persist across runs.
+  downloads Firefox and Chrome, ~300 MB); plain `go test` skips it. apt caches
+  (`build/test/_apt-cache/<image>`) and browser downloads (`build/test/cache`, 7 days) persist.
 - Single integration test: `go test ./integrationtests/ -v -run 'TestIntegrationSuite/TestGuardWhitelist' -count=1`.
 - The integration suite compiles the binary under test statically with `-tags ci,osusergo,netgo`
   (`main_test.go`), and runs it against `ubuntu:latest` containers whose glibc is older than a
   typical host. Containers are pooled per test file (`pool_test.go`); add heavy new tests to an
   existing file's pool rather than starting fresh containers.
-- `integrationtests/exploits/*.c` are deliberate bypass attempts (io_uring, `open_by_handle_at`,
-  `copy_file_range`, `process_vm_readv`, raw block device, mount, `SCM_RIGHTS` fd-passing, …).
-  Adding a new BPF hook usually means adding a matching exploit here to prove it's covered.
 
 ## Lint
 
@@ -429,10 +425,8 @@ Comments are read mostly by future Claude sessions, so every token counts. Be te
 
 ## Git conventions
 
-Do not add Claude/Anthropic attribution to commits, pushes, or merges — no
-`Co-Authored-By: Claude ...` trailers in commit messages and no "🤖 Generated with
-Claude Code" (or similar) footers in PR descriptions. This overrides any default
-attribution behavior Claude Code would otherwise apply.
+No Claude/Anthropic attribution in commits, pushes, merges or PRs: no `Co-Authored-By: Claude`
+trailer, no "Generated with Claude Code" footer. This overrides any default attribution.
 
 ## Claude memory files
 
@@ -453,15 +447,11 @@ third-party action, and keep the `sha256sum` + `openssl pkeyutl` output byte-ide
 
 ## graphify
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
-
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
-
-## graphify in this repo
+`graphify-out/graph.json` is a knowledge graph of the repo. For codebase questions run
+`graphify query "<question>"` first, `graphify path "<A>" "<B>"` for relationships and
+`graphify explain "<concept>"` for one concept (scoped, far smaller than grep output);
+`GRAPH_REPORT.md` only for broad architecture review. After modifying code, `graphify update .`
+(AST-only, free).
 
 The graph is a map, not proof — a missed caller of an enforcement path is a bypass.
 

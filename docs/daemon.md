@@ -158,6 +158,24 @@ detach. A malformed config keeps the previous one running.
 it up). On shutdown, keys are removed in two passes while the guards still deny access, and the
 hooks detach only after every vault is keyless.
 
+A vault an app still has files open in (Discord running during a stop) can't lose its key, so the
+stop waits for that app, however long it takes: the guards stay attached and deny everyone else
+meanwhile. The daemon logs who it waits for, every few seconds:
+
+```
+daemon: /home/alice/.config/discord is still unlocked: waiting for Discord (pid 1234, /home/alice/.config/discord/app-1.0.175/Discord) to close its files there ...
+```
+
+`lsof` and `fuser` can't tell you: the guard hides a protected app's open files from root. The
+same list is in `/run/app-listener-daemon.lockdown` (root-only, removed when the lockdown ends),
+which `install`, `install catalog refresh` and the GUI's Daemon page relay while they wait for the
+stop. Close the app and the stop finishes.
+
+The daemon itself never counts: it lets go of what it holds inside a vault (the confined
+`chrome_crashpad_handler` Discord keeps in its own profile) before locking it, still guarded. A
+holder named `the app-listener daemon itself` is a bug to report; killing the daemon is safe (see
+below).
+
 A hard `SIGKILL` can't be caught, but the guards' LSM links are pinned under `/sys/fs/bpf`, so the
 trees stay enforced until `ExecStopPost` (`daemon lockdown`) locks the vaults.
 

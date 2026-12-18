@@ -26,7 +26,7 @@ type Section struct {
 	// workspace must stay outside the guarded set (e.g. Discord's versioned app dirs).
 	ExtraWatchPaths []string
 	// Scoped are emitted as `scoped_binary` lines: each binary whitelisted on one ExtraWatchPaths
-	// entry only.
+	// entry only, or with none on one subtree of Path.
 	Scoped []ScopedRule
 	// Narrows are emitted as `[narrow <path>]` sections right after this one.
 	Narrows []NarrowSection

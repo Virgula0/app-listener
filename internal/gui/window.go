@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2/driver"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/Virgula0/app-listener/internal/usersession"
 	"github.com/Virgula0/app-listener/internal/wm"
 )
 
@@ -19,7 +20,7 @@ const prefFloatTiling = "floatOnTiling"
 // ancestor restoreSessionEnv read (sudo drops them); sockets must belong to the invoking user.
 func detectWM(inherited map[string]string) wm.Session {
 	uid := uint32(os.Geteuid()) //nolint:gosec // uids fit
-	if u, ok := invokingUID(); ok && uid == 0 {
+	if u, ok := usersession.InvokingUID(); ok && uid == 0 {
 		uid = u
 	}
 	return wm.Detect(func(k string) string {

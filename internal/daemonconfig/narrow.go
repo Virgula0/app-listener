@@ -135,8 +135,7 @@ func narrowParent(cfg *Config, path, kind string) (*Resource, error) {
 	case parent == nil:
 		return nil, fmt.Errorf("[%s %s] is not inside a tree a [watch] section declared before it", kind, path)
 	case parent.NarrowOf != "":
-		return nil, fmt.Errorf("[%s %s] is inside [%s %s]: only one level", kind, path,
-			map[bool]string{true: "readable", false: "narrow"}[parent.Readable], parent.Path)
+		return nil, fmt.Errorf("[%s %s] is inside %s: only one level", kind, path, NestedLabel(parent))
 	case parent.ReadOnly || parent.Runtime || parent.Port != 0 || parent.Secret != nil || parent.SecretRelay:
 		return nil, fmt.Errorf("[%s %s]: its parent %s is not a whitelist tree", kind, path, parent.Path)
 	}
@@ -197,4 +196,16 @@ func (b BinaryRule) configured() string {
 		return b.Link
 	}
 	return b.Path
+}
+
+// NestedLabel names a NarrowOf resource as its config spells it: `[narrow <path>]`, `[readable
+// <path>]`, or `scoped_binary <path>` for a Scope.
+func NestedLabel(r *Resource) string {
+	switch {
+	case r.Scope:
+		return DirectiveScopedBinary + " " + r.Path
+	case r.Readable:
+		return "[readable " + r.Path + "]"
+	}
+	return "[narrow " + r.Path + "]"
 }

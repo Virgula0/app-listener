@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -365,14 +366,42 @@ func (v *Vault) Chmod(path string, mode uint32) error {
 	})
 }
 
-// Chown sets path's owner on an O_PATH|O_NOFOLLOW descriptor; a symlink is refused.
+// ErrPrivBitsCleared is Chown's result when the owner or group changed and the kernel cleared
+// setuid/setgid: the chown itself succeeded.
+var ErrPrivBitsCleared = errors.New("setuid/setgid cleared by the owner change: chmod again if intended")
+
+// Chown sets path's owner on an O_PATH|O_NOFOLLOW descriptor; a symlink is refused. The kernel
+// clears setuid/setgid on every chown: a chown to the current owner puts them back (an earlier
+// chmod survives); across a real change they stay cleared (ErrPrivBitsCleared), or a file the old
+// owner wrote would run as the new one.
 func (v *Vault) Chown(path string, uid, gid int) error {
 	return v.WithFile(path, unix.O_PATH, func(f *os.File) error {
-		if info, statErr := f.Stat(); statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+		info, statErr := f.Stat()
+		if statErr != nil || info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink — chown is refused", path)
 		}
-		return unix.Fchownat(int(f.Fd()), "", uid, gid, unix.AT_EMPTY_PATH)
+		if err := unix.Fchownat(int(f.Fd()), "", uid, gid, unix.AT_EMPTY_PATH); err != nil {
+			return err
+		}
+		after, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if after.Mode() == info.Mode() {
+			return nil
+		}
+		if !sameOwner(info, uid, gid) {
+			return ErrPrivBitsCleared
+		}
+		mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+		return os.Chmod(fmt.Sprintf("/proc/self/fd/%d", f.Fd()), mode)
 	})
+}
+
+// sameOwner: uid and gid (-1 = unchanged) are info's own.
+func sameOwner(info os.FileInfo, uid, gid int) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && (uid == -1 || int64(uid) == int64(st.Uid)) && (gid == -1 || int64(gid) == int64(st.Gid))
 }
 
 // Remove deletes path (recursively for a directory) beneath the vault; the root is refused.

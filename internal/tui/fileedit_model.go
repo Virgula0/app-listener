@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,6 +125,8 @@ type fileEditModel struct {
 
 	chmodInput textinput.Model
 	chmodPath  string
+	// chmodFresh: the input still holds the prefilled mode; the first digit replaces it.
+	chmodFresh bool
 
 	chownPath  string
 	chownUsers []chownUser
@@ -413,6 +416,15 @@ func (m *fileEditModel) updateChmodKey(msg tea.KeyMsg) (textinput.Model, tea.Cmd
 		m.chmodInput.Blur()
 		m.mode = modeNav
 	default:
+		if msg.Type == tea.KeyRunes {
+			if !vaultfs.IsOctalMode(string(msg.Runes)) {
+				return m.chmodInput, nil
+			}
+			if m.chmodFresh {
+				m.chmodInput.SetValue("")
+			}
+		}
+		m.chmodFresh = false
 		var cmd tea.Cmd
 		m.chmodInput, cmd = m.chmodInput.Update(msg)
 		return m.chmodInput, cmd
@@ -903,24 +915,30 @@ func (m *fileEditModel) beginChmod() {
 	m.chmodInput.Width = max(m.paneWidth()-12, 4)
 	m.chmodInput.Prompt = "mode: "
 	m.chmodInput.Placeholder = "0644"
+	m.chmodInput.CharLimit = 4
 	// Prefill the full mode incl. setuid/setgid/sticky so confirming untouched input can't strip
 	// them.
 	m.chmodInput.SetValue(fmt.Sprintf("%04o", vaultfs.FileModeToUnixMode(info.Mode())))
 	m.chmodInput.Focus()
+	m.chmodFresh = true
 	m.mode = modeChmod
 	m.status = ""
 }
 
+// applyChmod keeps the prompt open on a bad mode: closing it would leave the error to be
+// overwritten by the next action's status, a chmod that silently never happened.
 func (m *fileEditModel) applyChmod() {
 	v := strings.TrimSpace(m.chmodInput.Value())
+	mode, err := vaultfs.ParseMode(v)
+	if err != nil {
+		m.status = err.Error()
+		m.chmodFresh = false
+		return
+	}
 	m.chmodInput.Blur()
 	m.mode = modeNav
 	// beginChmod's Lstat check is seconds stale: Chmod re-validates on the pinned descriptor.
-	mode, err := vaultfs.ParseMode(v)
-	if err == nil {
-		err = m.vault.Chmod(m.chmodPath, mode)
-	}
-	if err != nil {
+	if err := m.vault.Chmod(m.chmodPath, mode); err != nil {
 		m.status = err.Error()
 		return
 	}
@@ -978,12 +996,17 @@ func (m *fileEditModel) applyChown() {
 		m.mode = modeNav
 		return
 	}
-	if err := m.vault.Chown(m.chownPath, u.uid, u.gid); err != nil {
+	note := ""
+	err := m.vault.Chown(m.chownPath, u.uid, u.gid)
+	if errors.Is(err, vaultfs.ErrPrivBitsCleared) {
+		note, err = " ("+err.Error()+")", nil
+	}
+	if err != nil {
 		m.status = err.Error()
 		m.mode = modeNav
 		return
 	}
-	m.status = "chown " + m.chownPath + " → " + u.label
+	m.status = "chown " + m.chownPath + " → " + u.label + note
 	m.mode = modeNav
 }
 
@@ -1272,7 +1295,7 @@ var legendHints = map[fileEditMode][]hint{
 		{keyEsc, labelCancel},
 	},
 	modeChmod: {
-		{"octal", "mode (e.g. 0644)"},
+		{"octal", "new mode (e.g. 0644)"},
 		{"↵", "apply"},
 		{keyEsc, labelCancel},
 	},

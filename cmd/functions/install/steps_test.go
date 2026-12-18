@@ -610,3 +610,48 @@ func TestSectionsFromCandidatesScopesDiscordCrashpadHandler(t *testing.T) {
 		}
 	}
 }
+
+// A location guarded whole gets its crash handler as a scoped_binary on its Crashpad, made at install
+// when missing: the config gives the handler Crashpad and nothing else of the location.
+func TestSectionsFromCandidatesScopesWholeTreeCrashpadHandler(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".config", "WholeApp")
+	crashpad, bin := filepath.Join(root, "Crashpad"), filepath.Join(home, "opt", "wholeapp")
+	for _, d := range []string{filepath.Join(root, "User"), bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, handler := filepath.Join(bin, "wholeapp"), filepath.Join(bin, "chrome_crashpad_handler")
+	for _, f := range []string{app, handler} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := inst.CandidateDir{Name: "Whole-tree test app", RelPaths: []string{".config/WholeApp"},
+		Whitelist: map[string][]string{"%HOME%/opt/wholeapp/wholeapp": nil},
+		ScopedWhitelist: map[string]map[string][]string{
+			".config/WholeApp/Crashpad": {"%HOME%/opt/wholeapp/chrome_crashpad_handler": nil},
+		}}
+	u := inst.User{Name: "tester", Home: home}
+	sections := sectionsFromCandidates([]inst.Candidate{{User: u, Entry: entry, Path: root}})
+	cfg, err := validateConfigText(inst.GenerateConf(sections, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, r := range cfg.Resources {
+		hasHandler := slices.ContainsFunc(r.Binaries, func(b daemonconfig.BinaryRule) bool { return b.Path == handler })
+		hasApp := slices.ContainsFunc(r.Binaries, func(b daemonconfig.BinaryRule) bool { return b.Path == app })
+		switch r.Path {
+		case root, crashpad:
+			seen++
+			if want := r.Path == crashpad; hasHandler != want || !hasApp {
+				t.Errorf("%s: handler whitelisted=%v (want %v), app=%v", r.Path, hasHandler, want, hasApp)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("want the location and its Crashpad guarded, got %+v", cfg.Resources)
+	}
+}

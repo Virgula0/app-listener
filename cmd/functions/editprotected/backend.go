@@ -691,7 +691,12 @@ func (b *backend) chown(req *editbackend.Request) (*editbackend.Message, error) 
 	if err != nil {
 		return nil, err
 	}
-	return nil, b.vault.Chown(path, req.UID, req.GID)
+	if err := b.vault.Chown(path, req.UID, req.GID); errors.Is(err, vaultfs.ErrPrivBitsCleared) {
+		return &editbackend.Message{Notes: []string{err.Error()}}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
 func (b *backend) remove(req *editbackend.Request) (*editbackend.Message, error) {

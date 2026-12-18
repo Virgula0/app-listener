@@ -219,9 +219,9 @@ func guardedMatch(p string, base *daemonconfig.Config) (*daemonconfig.Resource, 
 	for i := range base.Resources {
 		r := &base.Resources[i]
 		if r.NarrowOf != "" && (r == match || r.NarrowOf == p) {
-			// A recorded line would land in the parent's section, widening it, or miss the narrow.
-			kind := map[bool]string{true: "readable", false: "narrow"}[r.Readable]
-			return nil, fmt.Errorf("%s has a [%s %s] section: edit daemon.conf by hand", p, kind, r.Path)
+			// A recorded line would land in the parent's section, widening it, or miss the narrow; a
+			// scope's own helper, seen there, would be proposed for the whole tree.
+			return nil, fmt.Errorf("%s has a %s section: edit daemon.conf by hand", p, daemonconfig.NestedLabel(r))
 		}
 		if r == match {
 			continue

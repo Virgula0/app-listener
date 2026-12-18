@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -104,8 +105,22 @@ const (
 func StopDaemonIfRunning() error {
 	if strings.TrimSpace(SystemctlOutput("is-active", DaemonServiceName)) == daemonActiveState {
 		log.Infof("daemon is running under systemd: stopping it ...")
-		if err := RunCmd("systemctl", "stop", DaemonServiceName); err != nil {
+		if err := RunCmd("systemctl", "stop", "--no-block", DaemonServiceName); err != nil {
 			return fmt.Errorf("stopping %s: %w", DaemonServiceName, err)
+		}
+		if err := waitDaemonStopped(func() string { active, _ := DaemonUnitState(); return active },
+			func() (*protected.LockdownStatus, error) {
+				return protected.ReadLockdownStatus(protected.LockdownStatusPath)
+			},
+			func(msg string) { log.Warn(msg) }, func() { time.Sleep(stopPollInterval) }); err != nil {
+			return fmt.Errorf("stopping %s: %w", DaemonServiceName, err)
+		}
+		// The lock check reads a key removed with files still open as locked: no daemon may remain.
+		if pids, err := protected.FindDaemonProcesses("/proc"); err != nil {
+			return fmt.Errorf("scanning for a running daemon process: %w", err)
+		} else if len(pids) > 0 {
+			return fmt.Errorf("fatal: %s is inactive but daemon process(es) %v still run: wait for them to "+
+				"exit, then re-run", DaemonServiceName, pids)
 		}
 		log.Infof("daemon stopped")
 		return VerifyInstalledResourcesLocked()

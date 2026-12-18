@@ -32,10 +32,15 @@ func repeat(t tea.KeyType, n int) []tea.KeyMsg {
 	return out
 }
 
+// Tests never reach the real desktop clipboard.
+func init() { desktopCopy = func(string) error { return nil } }
+
 func TestSelectionShiftArrowsCopy(t *testing.T) {
 	var out bytes.Buffer
+	var desktop string
 	clipboardOut = &out
-	t.Cleanup(func() { clipboardOut = nil; setClipboard("") })
+	desktopCopy = func(s string) error { desktop = s; return nil }
+	t.Cleanup(func() { clipboardOut = nil; setClipboard(""); desktopCopy = func(string) error { return nil } })
 	ta := findEditor(t, "hello world\nsecond line\nthird")
 	var s Selection
 	selKey(t, &s, ta, true, repeat(tea.KeyShiftRight, 5)...)
@@ -53,6 +58,9 @@ func TestSelectionShiftArrowsCopy(t *testing.T) {
 	cmd()
 	if want := base64.StdEncoding.EncodeToString([]byte("hello world\nsecon")); !strings.Contains(out.String(), "]52;c;"+want) {
 		t.Fatalf("no OSC 52 sequence: %q", out.String())
+	}
+	if desktop != "hello world\nsecon" {
+		t.Fatalf("desktop clipboard got %q", desktop)
 	}
 	if s.Text(ta) == "" {
 		t.Fatal("copy dropped the selection")
@@ -151,5 +159,47 @@ func TestSelectionMouseDrag(t *testing.T) {
 	s.Mouse(ta, h, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}, x, y+5)
 	if ta.Line() != 2 || column(ta) != 4 {
 		t.Fatalf("press below the text = (%d,%d), want the end of the last line", ta.Line(), column(ta))
+	}
+}
+
+// Alt+Shift doubles Ctrl+Shift, which kitty keeps for tab switching on ←/→.
+func TestSelectionWordKeys(t *testing.T) {
+	for name, right := range map[string]tea.KeyMsg{
+		"ctrl+shift": {Type: tea.KeyCtrlShiftRight},
+		"alt+shift":  {Type: tea.KeyShiftRight, Alt: true},
+	} {
+		ta := findEditor(t, "hello world\nsecond")
+		var s Selection
+		selKey(t, &s, ta, true, right, right)
+		if got := s.Text(ta); got != "hello world" {
+			t.Errorf("%s+right x2 = %q", name, got)
+		}
+	}
+	ta := findEditor(t, "hello world\nsecond")
+	var s Selection
+	selKey(t, &s, ta, true, tea.KeyMsg{Type: tea.KeyShiftDown, Alt: true})
+	if got := s.Text(ta); got != "hello world\n" {
+		t.Errorf("alt+shift+down = %q", got)
+	}
+}
+
+func TestOSC52Wrapping(t *testing.T) {
+	plain := "\x1b]52;c;aGk=\x07"
+	for name, tc := range map[string]struct {
+		env        map[string]string
+		plain, dcs bool
+		screen     bool
+	}{
+		"bare terminal":         {env: map[string]string{"TERM": "xterm-kitty"}, plain: true},
+		"tmux, TMUX dropped":    {env: map[string]string{"TERM": "screen-256color"}, plain: true, dcs: true},
+		"tmux-256color":         {env: map[string]string{"TERM": "tmux-256color"}, plain: true, dcs: true},
+		"GNU screen":            {env: map[string]string{"TERM": "screen", "STY": "1.pts-0"}, screen: true},
+		"tmux, TMUX kept by su": {env: map[string]string{"TERM": "xterm", "TMUX": "/tmp/tmux-1000/default"}, plain: true, dcs: true},
+	} {
+		got := osc52Copy("hi", func(k string) string { return tc.env[k] })
+		if strings.HasPrefix(got, plain) != tc.plain || strings.Contains(got, "\x1bPtmux;") != tc.dcs ||
+			(strings.HasPrefix(got, "\x1bP\x1b]52") != tc.screen) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }

@@ -68,7 +68,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
-| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal. |
+| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
 
 ## Files
 
@@ -196,7 +196,8 @@ and a daemon runs (no password, or its control socket is missing), the card says
 **Temporary access**, **Daemon configuration** and **Record access** need the live daemon: their
 **Start** stays disabled, saying so, until it runs with a password (see [Daemon](#daemon)). Ctrl+S saves. Binaries, symlinks and
 files over 2 MiB are refused; **New file**, **New folder**, **Permissions**, **Owner** (a login
-user) and **Delete** work as in the terminal editor. Typing and using the session's controls is
+user) and **Delete** work as in the terminal editor (**Permissions** applies only a valid mode;
+**Owner** to another user leaves setuid and setgid cleared, and the status says so). Typing and using the session's controls is
 activity for the idle timeout. If the daemon ends the session (idle timeout, reload), the page
 says so and nothing more is written. **End session** narrows the grant (or locks the directory) and
 shows the post-edit audit.

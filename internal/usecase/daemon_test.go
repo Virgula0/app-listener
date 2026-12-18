@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1474,5 +1475,118 @@ func TestRepeatLogOncePerErrorAndOnRecovery(t *testing.T) {
 	if len(msgs) != 3 || !strings.Contains(msgs[0], "no such file") || !strings.Contains(msgs[1], "another") ||
 		!strings.Contains(msgs[2], "ok again") {
 		t.Fatalf("want one line per distinct error and one on recovery, got %q", msgs)
+	}
+}
+
+type fakeLockdownReporter struct {
+	mu      sync.Mutex
+	waiting [][]string
+	done    int
+}
+
+func (r *fakeLockdownReporter) Waiting(roots []string) map[string][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = append(r.waiting, roots)
+	return map[string][]string{"/vault": {"Discord (pid 4242, /x/Discord)"}}
+}
+
+func (r *fakeLockdownReporter) Done() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.done++
+}
+
+func (r *fakeLockdownReporter) snapshot() (waiting [][]string, done int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slicesClone(r.waiting), r.done
+}
+
+func slicesClone(in [][]string) [][]string { return append([][]string(nil), in...) }
+
+// A lockdown blocked by open files names the processes holding them, in the log and to the
+// reporter, and reports Done only once the vault locked: never before the guard could detach.
+func TestDaemonUseCaseStopNamesWhatHoldsAVault(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	vault := newFakeVault("/vault")
+	vault.busyForever["/vault"] = true
+	repo := newFakeGuardRepo()
+	rep := &fakeLockdownReporter{}
+	d, err := NewDaemonUseCase([]daemonconfig.Resource{resource("/vault")}, vault,
+		[]repository.GuardRepository{repo}, WithLockdownReporter(rep))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stopDone := make(chan struct{})
+	go func() {
+		d.Stop()
+		close(stopDone)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if w, _ := rep.snapshot(); len(w) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	waiting, done := rep.snapshot()
+	if len(waiting) == 0 || len(waiting[0]) != 1 || waiting[0][0] != "/vault" {
+		t.Fatalf("reporter asked about %v, want [[/vault]]", waiting)
+	}
+	if done != 0 {
+		t.Error("Done reported while the vault was still unlocked")
+	}
+	named := false
+	for _, e := range hook.AllEntries() {
+		if strings.Contains(e.Message, "/vault is still unlocked: waiting for Discord (pid 4242, /x/Discord)") {
+			named = true
+		}
+	}
+	if !named {
+		t.Error("the blocked lockdown's log does not name the holder")
+	}
+	vault.clearLockErrs("/vault")
+	select {
+	case <-stopDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not complete once the vault could be locked")
+	}
+	if _, done := rep.snapshot(); done != 1 {
+		t.Errorf("Done reported %d times, want once", done)
+	}
+}
+
+// Stop lets go of the daemon's own holds on each vault before its first Lock: one it kept would
+// leave the key busy and the lockdown waiting on the daemon itself.
+func TestDaemonStopReleasesHoldsBeforeLocking(t *testing.T) {
+	vault := newFakeVault("/a", "/b")
+	var released []string
+	locksAtRelease := -1
+	d, err := NewDaemonUseCase([]daemonconfig.Resource{resource("/a"), resource("/b")}, vault,
+		[]repository.GuardRepository{newFakeGuardRepo(), newFakeGuardRepo()},
+		WithVaultHoldRelease(func(root string) {
+			released = append(released, root)
+			if locksAtRelease < 0 {
+				locksAtRelease = vault.lockCallCount()
+			}
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	before := vault.lockCallCount()
+	d.Stop()
+	if !slices.Equal(released, []string{"/a", "/b"}) {
+		t.Errorf("released %v, want every root once: [/a /b]", released)
+	}
+	if locksAtRelease != before {
+		t.Errorf("%d Lock call(s) ran before the release", locksAtRelease-before)
 	}
 }

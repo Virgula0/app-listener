@@ -104,11 +104,25 @@ func SetSectionScoped(confText, path string, rules []ScopedRule) (string, error)
 	return strings.Join(slices.Concat(lines[:start], section, lines[end:]), "\n"), nil
 }
 
+// scopeFits: scope is one of the section's watchPaths, or with none strictly inside its path.
+func scopeFits(scope, sectionPath string, watchPaths []string) bool {
+	if len(watchPaths) > 0 {
+		return slices.Contains(watchPaths, scope)
+	}
+	return strings.HasPrefix(scope, sectionPath+"/")
+}
+
+// scopeDir: p is a real directory (no symlink at its end), as a whole-tree scope must be.
+func scopeDir(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.IsDir() && ConfSafePath(p)
+}
+
 // refreshScoped computes a refreshed section's scoped_binary lines from the catalog's fresh ones
 // (FilterExistingScoped) and the section's current ones, under the same rules as its whitelist: a
 // new line needs Admit, KeepExisting keeps a current line whose binary exists, and a retired line
-// goes. Every line keeps to a watch path the section declares.
-func refreshScoped(fresh, old []ScopedRule, watchPaths []string, entry *CandidateDir, u User,
+// goes. Every line keeps to a scope the section can hold (scopeFits).
+func refreshScoped(fresh, old []ScopedRule, sectionPath string, watchPaths []string, entry *CandidateDir, u User,
 	opts RefreshOptions) []ScopedRule {
 	same := func(a, b ScopedRule) bool { return a.Watch == b.Watch && a.Path == b.Path }
 	var out []ScopedRule
@@ -126,7 +140,7 @@ func refreshScoped(fresh, old []ScopedRule, watchPaths []string, entry *Candidat
 		}
 	}
 	return slices.DeleteFunc(out, func(r ScopedRule) bool {
-		return !slices.Contains(watchPaths, r.Watch) || entry.retiredScoped(u, r)
+		return !scopeFits(r.Watch, sectionPath, watchPaths) || entry.retiredScoped(u, r)
 	})
 }
 
@@ -157,19 +171,22 @@ func scopedChanges(a, b []ScopedRule) []string {
 }
 
 // scanSection re-expands a catalog section's whitelist and scoped lines through opts.Scan (which
-// may unlock the vault around it), the scoped ones refreshed against the section's current ones.
+// may unlock the vault around it), the scoped ones refreshed against the section's current ones;
+// present is which nested targets exist, seen in the same (unlocked) window.
 func scanSection(confText, sectionPath string, r *daemonconfig.Resource, c *Candidate,
-	opts RefreshOptions) (fresh []BinaryRule, scoped []ScopedRule, encrypted bool, err error) {
+	opts RefreshOptions) (fresh []BinaryRule, scoped []ScopedRule, present NestedPresence, encrypted bool, err error) {
 	watchPaths := SectionWatchPaths(confText, sectionPath)
 	fresh, encrypted, err = opts.Scan(r, func() []BinaryRule {
 		scoped = c.FilterExistingScoped(watchPaths)
+		present = c.Entry.NestedPresent(sectionPath)
 		return c.FilterExistingWhitelist()
 	})
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
-	scoped = refreshScoped(scoped, ParseSectionScoped(confText, sectionPath), watchPaths, &c.Entry, c.User, opts)
-	return fresh, scoped, encrypted, nil
+	scoped = refreshScoped(scoped, ParseSectionScoped(confText, sectionPath), sectionPath, watchPaths, &c.Entry,
+		c.User, opts)
+	return fresh, scoped, present, encrypted, nil
 }
 
 // setSectionLines writes a section's whitelist, then its scoped lines after it.

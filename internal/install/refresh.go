@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -117,7 +116,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	}
 	candidate := Candidate{User: *user, Entry: *entry, Path: sectionPath}
 	old, oldScoped := ParseSectionWhitelist(confText, sectionPath), ParseSectionScoped(confText, sectionPath)
-	fresh, scoped, encrypted, err := scanSection(confText, sectionPath, r, &candidate, opts)
+	fresh, scoped, present, encrypted, err := scanSection(confText, sectionPath, r, &candidate, opts)
 	if err != nil {
 		return "", change, false, err
 	}
@@ -128,6 +127,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 		fresh = keepExisting(fresh, r)
 	}
 	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool { return entry.retired(*user, b.Path) })
+	fresh = SortWhitelist(fresh) // keepExisting appends unsorted
 	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
 		return "", change, false, fmt.Errorf("live re-scan of %s produced an empty whitelist while the config "+
 			"lists binaries for it: the vault appears locked or this installer is not the running daemon's "+
@@ -146,7 +146,7 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	if err != nil {
 		return "", change, false, fmt.Errorf("moving the library directives of %s: %w", sectionPath, err)
 	}
-	migrated = SyncNarrows(migrated, sectionPath, entry, fresh)
+	migrated = SyncNarrows(migrated, sectionPath, entry, fresh, present)
 	change.Admitted, change.Dropped = lineChanges(fresh, old, scoped, oldScoped)
 	text = EnsureLibraryBlock(migrated, &block)
 	// Vanished lines: live view only. A locked vault hides every lib_dir inside it, and dropping a
@@ -247,7 +247,6 @@ func keepExisting(fresh []BinaryRule, r *daemonconfig.Resource) []BinaryRule {
 			fresh = append(fresh, rule)
 		}
 	}
-	sort.Slice(fresh, func(i, j int) bool { return fresh[i].Path < fresh[j].Path })
 	return fresh
 }
 

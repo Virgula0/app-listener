@@ -32,6 +32,12 @@ atomically. Binaries, symlinks and files over 2 MiB are refused.
 underlined. The open file stays in the editor while you browse the tree, and `Esc` closes it.
 `Ctrl+B` hides the tree and shows it again (`Alt+←` shows it too). Opening another file over unsaved changes asks first.
 A click selects a tree row and a second click opens it; a click in the editor places the cursor.
+In the tree, `m` changes the selected entry's mode and `c` its owner (a login user). The mode
+prompt starts with the current mode (setuid, setgid and sticky included): typing replaces it, and
+an invalid mode keeps the prompt open with the error. The kernel clears setuid and setgid on every chown. A
+chown to the entry's current owner puts them back, so a chmod done before it is kept. A chown to
+another user leaves them cleared and says so: a file one user wrote must not run as another. Chmod
+again after the chown if you mean it.
 
 The desktop window's Protected workspace offers the same actions; see [gui.md](gui.md#protected).
 It drives this binary through `edit-protected --backend`, a flag that speaks JSON lines on
@@ -236,7 +242,7 @@ diff/changelog viewers open at the first line.
 | `Tab` / `Shift+Tab` | Indent / dedent by four spaces |
 | `PgUp` / `PgDn` | Page |
 | `Ctrl+←` / `Ctrl+→` | Jump between words and punctuation, across lines (`Alt+←` / `Alt+→` too, except in edit-protected, where they switch panes) |
-| `Shift` + arrows, `Home`, `End` | Select; with `Ctrl+Shift`, `←`/`→` select by word and `Home`/`End` to the buffer's ends |
+| `Shift` + arrows, `Home`, `End` | Select; with `Ctrl+Shift` or `Alt+Shift`, `←`/`→` select by word and `Home`/`End` to the buffer's ends (`Alt+Shift` for terminals that keep `Ctrl+Shift+←`/`→`, like kitty's tab switching) |
 | Mouse drag | Select (the wheel scrolls) |
 | `Ctrl+A` | Select everything |
 | `Ctrl+C` | Copy the selection |
@@ -247,11 +253,18 @@ diff/changelog viewers open at the first line.
 | `Tab`, `Enter`, `Esc` (in a box) | Move between fields, activate, close |
 
 The editors capture the mouse, so a drag selects text in the editor only, never the tree or the
-line numbers. Most terminals still make their own selection with `Shift` held down. Copying uses
-the OSC 52 escape sequence, which puts the text on your desktop clipboard through `sudo`, `ssh`
-and tmux (with `set-clipboard on`) in terminals that support it (kitty, foot, Alacritty, WezTerm,
-iTerm2, Windows Terminal, ...). `Ctrl+V` pastes what was last copied in the editor; your terminal's
-paste (usually `Ctrl+Shift+V`) pastes from the desktop clipboard.
+line numbers. Most terminals still make their own selection with `Shift` held down. Copying puts
+the text on your desktop clipboard two ways:
+
+- the OSC 52 escape sequence, through `sudo`, `ssh` and tmux, in terminals that support it (kitty,
+  foot, Alacritty, WezTerm, iTerm2, Windows Terminal, ...). tmux passes it on only with
+  `set -g set-clipboard on` or `set -g allow-passthrough on`; its default (`external`) drops it.
+- the session's clipboard tool (`wl-copy`, else `xclip` or `xsel`), run as the user `sudo` or
+  `pkexec` ran the editor for, never as root, when that user's shell names a Wayland socket or X
+  display they own. Over `ssh` there is none, so only OSC 52 applies.
+
+`Ctrl+V` pastes what was last copied in the editor; your terminal's paste (usually
+`Ctrl+Shift+V`) pastes from the desktop clipboard.
 
 Matching is literal and smart-case: case-sensitive only when the query has an upper-case letter.
 Text is syntax-highlighted by file name or `#!` line (Go, Python, C, shell, JSON, YAML, TOML, INI,

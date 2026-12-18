@@ -36,7 +36,8 @@ directory when it is missing, so it is narrowed from the start.
 The reverse, a [`[readable]`](config-reference.md#readable-path) section, lets every process read
 one non-secret file inside a watch, while only the entry's own binaries may change it: Steam's
 `config/virtualgamepadinfo.txt`, which every game's SDL reads to recognize Steam Input
-controllers. It is added only while the file exists. A file the app saves by writing a temporary
+controllers. It is added only while the file exists, as the refresh saw it with the vault unlocked
+(`install catalog refresh` locks the vault again before rewriting `daemon.conf`). A file the app saves by writing a temporary
 file and renaming it over (Steam's `libraryfolders.vdf`) can't be one: the rename would move a
 file into the section, which only the daemon may do.
 
@@ -129,6 +130,13 @@ with the catalog, never in the guard. Add your own in
   they are guarded from the start. `pi install` then fails while the daemon runs: npm and git write
   the package, and they are not pi. A section written by an older installer lacks these `watch:`
   lines: add them with `sudo app-listener edit-protected config`.
+- **Electron crash handlers.** VS Code, VSCodium and Antigravity won't start when their
+  `chrome_crashpad_handler` can't open its database, `Crashpad` inside the guarded profile. The
+  catalog whitelists the handler on that directory alone
+  ([`scoped_binary`](config-reference.md#scoped_binary)). The installer and the daemon's own
+  catalog refresh create `Crashpad` when missing: the handler can't create it in the guarded
+  profile. A section written by an older installer gets the line at the next
+  `install catalog refresh`, if `Crashpad` exists.
 - **Copilot CLI `/ide`.** The VS Code Copilot extension writes lock files to `~/.copilot/ide`.
   Whitelist the VS Code binary on `~/.copilot` for that integration.
 - **Other clients of a guarded port.** A port entry whitelists the service and its own client: a

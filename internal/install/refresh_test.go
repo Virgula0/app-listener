@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -613,5 +614,223 @@ func TestRefreshCatalogScopedLineNeedsWatchPathAndAdmission(t *testing.T) {
 	}
 	if strings.Contains(text, handler) {
 		t.Errorf("refused admission still scoped the handler:\n%s", text)
+	}
+}
+
+// wholeTreeEntry adds to the catalog an Electron app whose location is guarded whole and whose crash
+// handler is scoped to its Crashpad, the shape of the VS Code entries (whose binaries are system
+// paths a test can't make).
+func wholeTreeEntry(t *testing.T) {
+	t.Helper()
+	saved := Catalog
+	Catalog = append(slices.Clone(Catalog), CandidateDir{Name: "Whole-tree test app",
+		RelPaths:  []string{".config/WholeApp"},
+		Whitelist: map[string][]string{"%HOME%/opt/wholeapp/wholeapp": nil},
+		ScopedWhitelist: map[string]map[string][]string{
+			".config/WholeApp/Crashpad": {"%HOME%/opt/wholeapp/chrome_crashpad_handler": nil},
+		}})
+	t.Cleanup(func() { Catalog = saved })
+}
+
+func wholeTreeVault(t *testing.T, handlerLine bool) (home, conf, app, handler, prof, crashpad string) {
+	t.Helper()
+	home = t.TempDir()
+	prof = filepath.Join(home, ".config/WholeApp")
+	crashpad = filepath.Join(prof, "Crashpad")
+	bin := filepath.Join(home, "opt/wholeapp")
+	for _, d := range []string{filepath.Join(prof, "User"), bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, handler = filepath.Join(bin, "wholeapp"), filepath.Join(bin, "chrome_crashpad_handler")
+	for _, f := range []string{app, handler} {
+		if err := os.WriteFile(f, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conf = "[watch \"" + prof + "\"]\n\"" + app + "\"\n"
+	if handlerLine {
+		conf += "\"" + handler + "\"\n"
+	}
+	return home, conf + "need_encryption: false\n", app, handler, prof, crashpad
+}
+
+// A location guarded whole gets its crash handler on its Crashpad subtree alone: the daemon's refresh
+// makes a missing Crashpad first (the handler can't), and a legacy whole-tree handler line goes.
+func TestRefreshCatalogScopesWholeTreeCrashpadHandler(t *testing.T) {
+	wholeTreeEntry(t)
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	for _, legacy := range []bool{true, false} {
+		home, conf, app, handler, prof, crashpad := wholeTreeVault(t, legacy)
+		cfg, err := daemonconfig.Parse([]byte(conf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		users := []User{{Name: "u", Home: home}}
+		text, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+		if err != nil {
+			t.Fatalf("legacy=%v: %v", legacy, err)
+		}
+		if fi, err := os.Lstat(crashpad); err != nil || !fi.IsDir() {
+			t.Fatalf("legacy=%v: Crashpad not made: %v", legacy, err)
+		}
+		if got := parsedAt(t, text, prof); !reflect.DeepEqual(got, []string{app}) {
+			t.Errorf("legacy=%v: the location whitelists %v, want the app alone:\n%s", legacy, got, text)
+		}
+		if got := parsedAt(t, text, crashpad); !reflect.DeepEqual(got, []string{app, handler}) {
+			t.Errorf("legacy=%v: Crashpad whitelists %v, want the app and its handler:\n%s", legacy, got, text)
+		}
+		if n := strings.Count(text, handler); n != 1 {
+			t.Errorf("legacy=%v: %s on %d lines, want one scoped line:\n%s", legacy, handler, n, text)
+		}
+		cfg2, err := daemonconfig.Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, _, err := RefreshCatalog(text, cfg2, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+		if err != nil || again != text {
+			t.Errorf("legacy=%v: second refresh err=%v changed\n%s\ninto\n%s", legacy, err, text, again)
+		}
+	}
+}
+
+// `install catalog refresh` (no KeepExisting) makes nothing in the tree: without a Crashpad it writes
+// no scoped line, which would not parse.
+func TestRefreshCatalogWholeTreeScopeNeedsItsDirectory(t *testing.T) {
+	wholeTreeEntry(t)
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	home, conf, _, handler, _, _ := wholeTreeVault(t, false)
+	cfg, err := daemonconfig.Parse([]byte(conf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Live: true, Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, handler) {
+		t.Errorf("handler written with no Crashpad:\n%s", text)
+	}
+}
+
+// A non-live refresh re-locks the vault before patching: a [readable] inside it must be judged by
+// what the unlocked scan saw, not by the locked view (where every plaintext name is gone). A target
+// that is really missing is still dropped.
+func TestRefreshCatalogKeepsReadableOfRelockedVault(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".local", "share", "Steam", "config")
+	pad := filepath.Join(root, "virtualgamepadinfo.txt")
+	steam := filepath.Join(home, ".local", "share", "Steam", "ubuntu12_32", "steam")
+	for _, d := range []string{root, filepath.Dir(steam)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(steam, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pad, []byte("pads"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	allow := []BinaryRule{{Path: steam}}
+	conf := GenerateConf([]Section{{Path: root, Allow: allow, Encrypt: true,
+		Narrows: []NarrowSection{{Path: pad, Allow: allow, Readable: true}}}}, nil)
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := root + ".locked"
+	relocking := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		fresh := expand()
+		return fresh, true, os.Rename(root, s) // the locked view: no plaintext name resolves
+	}
+	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: relocking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "[readable") || !strings.Contains(text, pad) {
+		t.Errorf("the [readable] of a re-locked vault was dropped:\n%s", text)
+	}
+
+	if err := os.Rename(s, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pad); err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), true, nil
+	}
+	text, _, err = RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "[readable") {
+		t.Errorf("a [readable] whose target is gone survived:\n%s", text)
+	}
+}
+
+// The installer (and `catalog diff`), the CLI's refresh and the daemon's (KeepExisting) write a
+// section's whitelist in one order: else each run of one proposes reordering what another wrote.
+func TestRefreshCatalogOrderStable(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".local", "share", "Steam", "config")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"steamrt64/gameoverlayui", "steamrt64/steam", "steamrt64/steamwebhelper",
+		"ubuntu12_32/gameoverlayui", "ubuntu12_32/steam", "ubuntu12_64/steamwebhelper"} {
+		p := filepath.Join(home, ".local", "share", "Steam", rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users := []User{{Name: "u", Home: home}}
+	entry, user := ResolveCatalogEntry(root, users)
+	if entry == nil {
+		t.Fatal("setup: no catalog entry for Steam's config")
+	}
+	// What the installer and `catalog diff` write (steps.go).
+	allow := (&Candidate{User: *user, Entry: *entry, Path: root}).FilterExistingWhitelist()
+	conf := GenerateConf([]Section{{Path: root, Allow: allow}}, nil)
+	confPath := filepath.Join(t.TempDir(), "daemon.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemonconfig.Load(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
+		return expand(), false, nil
+	}
+	cli, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cli != daemon {
+		t.Errorf("the CLI and the daemon refresh disagree:\n%s", UnifiedDiff(daemon, cli))
+	}
+	if !slices.IsSorted(ParseSectionWhitelist(cli, root)) {
+		t.Errorf("the refreshed whitelist is not in path order:\n%s", cli)
+	}
+	if got, want := ParseSectionWhitelist(cli, root), ParseSectionWhitelist(conf, root); !slices.Equal(got, want) {
+		t.Errorf("a refresh rewrites the installer's whitelist:\ninstaller %q\nrefresh   %q", want, got)
 	}
 }
