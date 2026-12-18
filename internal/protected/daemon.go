@@ -67,7 +67,8 @@ func FindDaemonProcesses(procRoot string) ([]int, error) {
 }
 
 // isDaemonCmdline: a NUL-separated /proc cmdline belongs to an app-listener daemon (exe is
-// app-listener, "daemon" among the args).
+// app-listener, "daemon" among the args). The one exception is `daemon logs` (a long-lived -f reader):
+// "logs" right after the first "daemon" always runs that subcommand, so it can't hide a daemon.
 func isDaemonCmdline(cmdline string) bool {
 	args := strings.Split(cmdline, "\x00")
 	if len(args) == 0 || args[0] == "" {
@@ -76,7 +77,11 @@ func isDaemonCmdline(cmdline string) bool {
 	if filepath.Base(args[0]) != "app-listener" {
 		return false
 	}
-	return slices.Contains(args[1:], "daemon")
+	i := slices.Index(args[1:], "daemon")
+	if i < 0 {
+		return false
+	}
+	return i+2 >= len(args) || args[i+2] != "logs"
 }
 
 // RequireDaemonStopped fatally refuses while a daemon runs: an active systemd unit or a daemon

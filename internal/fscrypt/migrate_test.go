@@ -721,3 +721,23 @@ func TestSwapInPlaintextDeletesCiphertext(t *testing.T) {
 		}
 	}
 }
+
+func TestMigratingCountsOnlyInFlightCalls(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	if err := os.MkdirAll(dir+BackupSuffix, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if Migrating() {
+		t.Fatal("migrating before any call")
+	}
+	_ = (&Vault{}).Encrypt(dir)
+	_ = (&Vault{}).Decrypt(dir)
+	if Migrating() {
+		t.Error("a returned Encrypt or Decrypt still counts as migrating")
+	}
+	migrating.Add(1)
+	defer migrating.Add(-1)
+	if !Migrating() {
+		t.Error("an in-flight migration is not reported")
+	}
+}

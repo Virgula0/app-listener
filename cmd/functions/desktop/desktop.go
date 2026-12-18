@@ -67,7 +67,7 @@ func installHooks() gui.InstallHooks {
 				return fmt.Errorf("unknown installer mode %d", req.Mode)
 			}
 			return install.RunWith(ui, install.Request{
-				Mode: mode, Binary: req.Binary, GUIBinary: req.GUIBinary, Live: req.Live,
+				Mode: mode, Binary: req.Binary, GUIBinary: req.GUIBinary,
 				AllowMetadataOutput: req.AllowMetadataOutput,
 			})
 		},

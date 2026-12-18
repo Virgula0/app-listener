@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -18,6 +19,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
+	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/protected"
 	"github.com/Virgula0/app-listener/internal/systemd"
@@ -332,6 +334,9 @@ func runRefreshCatalogOnly(autoConfirm, live bool) error {
 			return errors.New("live catalog refresh requires the daemon to be running: " +
 				"locked vaults hide plaintext names — use `install catalog refresh` without --live, or start the daemon first")
 		}
+		if err := requireDaemonExe("/proc"); err != nil {
+			return err
+		}
 		vault := fscrypt.New()
 		changed, err := refreshCatalogConfig(vault, autoConfirm, true)
 		if err != nil {
@@ -440,6 +445,33 @@ func runningExe() (string, error) {
 		self = resolved
 	}
 	return self, nil
+}
+
+// requireDaemonExe refuses a live refresh unless this process runs every running daemon's exe
+// (dev:ino): only that exe reads the unlocked vaults and may rewrite /etc/app-listener (selfguards
+// ModeReadOnly). Any other binary would re-scan denied trees and fail the write.
+func requireDaemonExe(procRoot string) error {
+	sd, si, err := ebpf.StatInode("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	pids, err := protected.FindDaemonProcesses(procRoot)
+	if err != nil {
+		return fmt.Errorf("scanning for the daemon: %w", err)
+	}
+	for _, pid := range pids {
+		d, i, err := ebpf.StatInode(filepath.Join(procRoot, strconv.Itoa(pid), "exe"))
+		if err != nil {
+			continue // exited since the scan
+		}
+		if d != sd || i != si {
+			return fmt.Errorf("a live catalog refresh must run as the running daemon's binary (pid %d): only it "+
+				"reads the unlocked vaults and may rewrite %s. Run `sudo %s install catalog refresh --live` "+
+				"(after an update, restart the daemon first), or refresh without --live", pid,
+				systemd.SystemConfigPath, filepath.Base(systemd.InstallBinaryPath))
+		}
+	}
+	return nil
 }
 
 // runningInstalledBinary reports whether this process runs installedBinaryPath's inode (dev:ino,

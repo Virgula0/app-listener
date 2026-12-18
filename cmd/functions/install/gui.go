@@ -17,13 +17,15 @@ import (
 type Mode int
 
 const (
-	ModeWizard         Mode = iota
-	ModeRefreshCatalog      // install catalog refresh (--live: Request.Live)
-	ModeDiffCatalog         // install catalog diff
-	ModeRestoreBackups      // install backups restore
-	ModeDeleteBackups       // install backups delete
-	ModeFacultatives        // install facultatives
-	ModeDeleteCatalog       // install catalog delete
+	ModeWizard Mode = iota
+	// ModeRefreshCatalog is install catalog refresh without --live: a live refresh reads the
+	// unlocked vaults and rewrites daemon.conf, which only the running daemon's exe may.
+	ModeRefreshCatalog
+	ModeDiffCatalog    // install catalog diff
+	ModeRestoreBackups // install backups restore
+	ModeDeleteBackups  // install backups delete
+	ModeFacultatives   // install facultatives
+	ModeDeleteCatalog  // install catalog delete
 )
 
 // Request is one GUI run.
@@ -35,7 +37,6 @@ type Request struct {
 	// GUIBinary is the verified desktop build of the same release, installed at
 	// systemd.GUIBinaryPath once the wizard completes ("" = none: not chosen, or the release has none).
 	GUIBinary           string
-	Live                bool
 	AllowMetadataOutput bool
 }
 
@@ -95,7 +96,7 @@ func runMode(req Request) error {
 		}
 		return installGUI(req.GUIBinary)
 	case ModeRefreshCatalog:
-		return runRefreshCatalogOnly(false, req.Live)
+		return runRefreshCatalogOnly(false, false)
 	case ModeDiffCatalog:
 		return runDiffCatalog()
 	case ModeRestoreBackups:

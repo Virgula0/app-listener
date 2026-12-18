@@ -4,8 +4,8 @@
 
 ```bash
 systemctl is-active app-listener-daemon              # expect: active
-journalctl -u app-listener-daemon -f                 # follow live
-sudo journalctl -u app-listener-daemon -f | grep -i denied
+sudo app-listener daemon logs -f                     # follow live
+sudo app-listener daemon logs --blocked -n 0         # every denial still in the journal
 sudo fscrypt status /home/alice/.ssh                 # Encrypted / Not encrypted
 ```
 

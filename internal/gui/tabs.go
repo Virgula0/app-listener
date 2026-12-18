@@ -27,6 +27,8 @@ type tabBar struct {
 	buttons  []*tabButton
 	pages    []fyne.CanvasObject
 	selected int
+	// onSelect, when set, runs after a page is shown.
+	onSelect func(i int)
 }
 
 func newTabBar(items ...tabItem) *tabBar {
@@ -58,6 +60,9 @@ func (t *tabBar) SelectIndex(i int) {
 		} else {
 			p.Hide()
 		}
+	}
+	if t.onSelect != nil {
+		t.onSelect(i)
 	}
 }
 

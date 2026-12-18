@@ -38,7 +38,9 @@ app-listener
 │   ├── lockdown                        lock every vault and exit
 │   ├── genkey                          create the fscrypt master key
 │   ├── login UID                       guard a user's runtime sections at login
-│   └── logout UID                      drop them once the user logged out
+│   ├── logout UID                      drop them once the user logged out
+│   └── logs [--blocked] [-f]           print the unit's journal
+│       └── clear                       delete the whole system journal
 ├── edit-protected                      edit a protected directory   edit-protected.md
 │   ├── forward (-w BIN | -b BIN)...    temporary access for other binaries
 │   ├── config [--from FILE]            edit the running daemon.conf
