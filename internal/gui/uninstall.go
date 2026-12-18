@@ -40,9 +40,12 @@ func (p *installPage) uninstallCard() fyne.CanvasObject {
 		container.NewVBox(boldLabel("Uninstall app-listener"), flag))
 	u.box = container.NewVBox(head,
 		mutedText("Ends the protection. Each encrypted folder is asked about: decrypt it permanently or keep it "+
-			"encrypted. Then the daemon unit, the binary, daemon.conf, the binary ledger and password, the "+
-			"per-user ssh-agent and Bun setup (asked first) are removed, and the migration backups are offered "+
-			"for deletion. Refused while the daemon runs."),
+			"encrypted. A decrypted folder's plaintext copy is swapped in before the encrypted original is "+
+			"deleted. Then the facultatives (the ssh-agent unit, the Bun redirect, Claude Code's managed "+
+			"settings, the browsers' file:// block; the ssh-agent unit is asked first), the daemon unit, the "+
+			"binary, daemon.conf, the binary ledger and password and the daemon's state files are removed. At "+
+			"the end the migration backups, and any encrypted original that couldn't be deleted "+
+			"(.app_listener.ciphertext), are offered for deletion. Refused while the daemon runs."),
 		u.keepGUI, mutedText("Removing it deletes "+systemd.GUIBinaryPath+"; this window keeps running until "+
 			"you close it."),
 		u.deleteKey, mutedText("--delete-key. Without the key, any folder left encrypted can never be unlocked "+

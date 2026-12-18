@@ -30,6 +30,8 @@ You rarely run it by hand: `install` deploys it as the `app-listener-daemon` sys
 | `daemon genkey` | Generate `/etc/app-listener/fscrypt.key` and exit (regenerating asks for confirmation) |
 | `daemon login <uid>` | Ask the running daemon to make and guard that user's [runtime sections](#runtime-sections-at-login); exit 0 with no daemon running, non-zero when it refused or timed out (75 s) |
 | `daemon logout <uid>` | Ask the running daemon to drop that user's runtime sections once their directory is gone; never fails |
+| `daemon logs [--blocked] [--grep TEXT] [-n N] [-f]` | Print the unit's journal, one `date time LEVEL message` line each (the logrus level and message read out of each line). `--blocked` keeps only denials (`DAEMON DENIED`, `DENIED-REPEAT` and the ephemeral guards' `DENIED op=` warnings), `--grep` only lines containing the text (case ignored), `-n` reads that many of the newest lines before filtering (default 200, 0 = all), `-f` keeps printing new ones. Needs root or the `systemd-journal` group, as `journalctl` does |
+| `daemon logs clear` | Delete the whole system journal (`journalctl --rotate`, then `--vacuum-time=1s`), after a confirmation. journald can't delete one unit's lines: every service's logs go, the daemon's denial records included, and it can't be undone. Root only |
 
 `--config <path>` applies to `daemon`, `check`, `lockdown` and `genkey`. Config resolution order: this flag, then
 `/etc/app-listener/daemon.conf`, then `daemon-samples/daemon.conf`.

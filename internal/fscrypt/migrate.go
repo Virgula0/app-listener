@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,6 +30,13 @@ const DecryptSuffix = ".app_listener.decrypt"
 // CiphertextSuffix names the encrypted original a directory decryption swapped out, left behind only
 // when it could not be deleted: the plaintext is already at the target, so it is safe to rm -rf.
 const CiphertextSuffix = ".app_listener.ciphertext"
+
+// migrating counts this process's encryptions and decryptions in progress.
+var migrating atomic.Int32
+
+// Migrating reports whether this process is encrypting or decrypting a path right now: exiting
+// leaves a half-done migration (a .app_listener.decrypt copy, or the original at its backup).
+func Migrating() bool { return migrating.Load() > 0 }
 
 // removeTree is os.RemoveAll; tests fail it partway.
 var removeTree = os.RemoveAll
@@ -142,6 +150,8 @@ func (v *Vault) Encrypt(path string) error {
 // EncryptWithProgress is Encrypt plus copy progress (copied/total bytes) via onBytes; unsupported
 // targets refused (classifyMigrationTarget).
 func (v *Vault) EncryptWithProgress(path string, onBytes func(copied, total int64)) error {
+	migrating.Add(1)
+	defer migrating.Add(-1)
 	backup := path + BackupSuffix
 	if _, err := os.Lstat(backup); err == nil {
 		return fmt.Errorf("backup %s already exists: a previous migration was interrupted; restore or remove it manually before retrying", backup)
@@ -306,6 +316,8 @@ func (v *Vault) Decrypt(path string) error {
 // DecryptWithProgress is Decrypt plus copy progress via onBytes (see classifyMigrationTarget for
 // supported targets).
 func (v *Vault) DecryptWithProgress(path string, onBytes func(copied, total int64)) error {
+	migrating.Add(1)
+	defer migrating.Add(-1)
 	target, err := classifyMigrationTarget(path)
 	if err != nil {
 		return err

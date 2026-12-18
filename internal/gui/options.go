@@ -31,7 +31,6 @@ const (
 type InstallRequest struct {
 	Mode                InstallMode
 	Binary, GUIBinary   string
-	Live                bool
 	AllowMetadataOutput bool
 }
 

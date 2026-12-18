@@ -28,6 +28,9 @@ import (
 
 var exportFormats = []string{"CSV", "JSON"}
 
+// formatText is the plain-text log export (one journal.Format line per row).
+const formatText = "Text"
+
 // encodeTable renders a table as CSV (header row first) or as a JSON array of objects keyed by
 // column title.
 func encodeTable(format string, headers []string, rows [][]string) ([]byte, error) {
@@ -106,19 +109,37 @@ func writeUserFile(path string, data []byte) error {
 // (filters applied).
 func (s *shell) exportTable(baseName string, t *dataTable) {
 	headers, rows := t.texts()
-	format := newRadioGroup(exportFormats, nil)
+	s.exportRows("Export table", baseName, exportFormats, len(rows), func(format string) ([]byte, error) {
+		return encodeTable(format, headers, rows)
+	})
+}
+
+// formatExt is the file extension of an export format.
+func formatExt(format string) string {
+	if format == formatText {
+		return ".log"
+	}
+	return "." + strings.ToLower(format)
+}
+
+// exportRows asks for one of formats, a folder and a file name, then writes encode's output for
+// that format (n rows) as the invoking user.
+func (s *shell) exportRows(title, baseName string, formats []string, n int, encode func(string) ([]byte, error)) {
+	format := newRadioGroup(formats, nil)
 	format.Horizontal = true
 	format.Required = true
-	format.Selected = exportFormats[0]
+	format.Selected = formats[0]
 	folder := widget.NewEntry()
 	folder.SetText(invokingHome())
 	name := widget.NewEntry()
 	stem := baseName + "-" + time.Now().Format("20060102-150405")
-	name.SetText(stem + ".csv")
+	name.SetText(stem + formatExt(formats[0]))
 	format.OnChanged = func(f string) {
-		ext := "." + strings.ToLower(f)
-		base := strings.TrimSuffix(strings.TrimSuffix(name.Text, ".csv"), ".json")
-		name.SetText(base + ext)
+		base := name.Text
+		for _, other := range formats {
+			base = strings.TrimSuffix(base, formatExt(other))
+		}
+		name.SetText(base + formatExt(f))
 	}
 	browse := newButton("Folder…", icon(kindFolder), func() {
 		s.pickPath(pickFolder, "Export folder", folder.Text, folder.SetText)
@@ -128,13 +149,13 @@ func (s *shell) exportTable(baseName string, t *dataTable) {
 		widget.NewFormItem("Folder", container.NewBorder(nil, nil, nil, browse, folder)),
 		widget.NewFormItem("File name", name),
 	)
-	note := mutedText(fmt.Sprintf("%d rows, as currently filtered. The file is owned by you, not root.", len(rows)))
-	d := dialog.NewCustomConfirm("Export table", "Export", "Cancel", scrollable(container.NewVBox(form, note)),
+	note := mutedText(fmt.Sprintf("%d rows, as currently filtered. The file is owned by you, not root.", n))
+	d := dialog.NewCustomConfirm(title, "Export", "Cancel", scrollable(container.NewVBox(form, note)),
 		func(ok bool) {
 			if !ok {
 				return
 			}
-			data, err := encodeTable(format.Selected, headers, rows)
+			data, err := encode(format.Selected)
 			if err != nil {
 				showErrorDialog(err, s.win)
 				return
@@ -145,7 +166,7 @@ func (s *shell) exportTable(baseName string, t *dataTable) {
 					showErrorDialog(fmt.Errorf("export to %s: %w", path, err), s.win)
 					return
 				}
-				showInformation("Exported", fmt.Sprintf("Wrote %d rows to %s.", len(rows), path), s.win)
+				showInformation("Exported", fmt.Sprintf("Wrote %d rows to %s.", n, path), s.win)
 			})
 		}, s.win)
 	s.showSized(d, fyne.NewSize(640, 300))

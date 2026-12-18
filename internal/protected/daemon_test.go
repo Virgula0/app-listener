@@ -68,6 +68,12 @@ func TestIsDaemonCmdline(t *testing.T) {
 		{"app-listener", false},
 		{"", false},
 		{"bash\x00daemon", false},
+		{"app-listener\x00daemon\x00logs\x00-f\x00--grep\x00daemon", false},
+		{"app-listener\x00daemon\x00logs\x00clear", false},
+		// Flags first: cobra may still route to logs, but only a "logs" right after "daemon" is never
+		// a daemon, so this one stays counted (fail closed).
+		{"app-listener\x00daemon\x00--headless\x00logs", true},
+		{"app-listener\x00--dump-log\x00logs\x00daemon\x00--headless", true},
 	}
 	for _, c := range cases {
 		if got := isDaemonCmdline(c.cmdline); got != c.want {

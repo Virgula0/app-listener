@@ -76,11 +76,13 @@ var installActions = []installAction{
 			"after a completed one, uninstall first to run it again.", true},
 	{InstallRefreshCatalog, "arrow-clockwise", theme.ColorNameSuccess, "Refresh catalog whitelists",
 		"install catalog refresh", "Re-expand the catalog's whitelists for every guarded folder, show the " +
-			"diff and rewrite daemon.conf. Your own sections are kept. Live reloads the running daemon instead of " +
-			"stopping it.", false},
+			"diff and rewrite daemon.conf. Your own sections are kept. A running daemon is stopped for it and " +
+			"started again: a live refresh (--live) works only from a terminal, run by the daemon's own binary.",
+		false},
 	{InstallDiffCatalog, "plus", theme.ColorNameSuccess, "Protect new catalog folders", "install catalog diff",
 		"Find the critical folders on this host that daemon.conf doesn't guard yet, pick some, and encrypt and " +
-			"guard them like a fresh install. Needs the daemon stopped; asks at the end whether to start it.", false},
+			"guard them like a fresh install. Facultatives are offered only for the folders added. Needs the " +
+			"daemon stopped; asks at the end whether to start it.", false},
 	{InstallDeleteCatalog, "shield-slash", theme.ColorNameError, "Stop protecting folders", "install catalog delete",
 		"Pick guarded sections of daemon.conf to remove, and permanently decrypt their encrypted folders (a vault " +
 			"another section still uses stays encrypted). Needs the daemon stopped; asks at the end whether to " +
@@ -94,8 +96,9 @@ var installActions = []installAction{
 	{InstallFacultatives, "plugs-connected", theme.ColorNamePrimary, "Install facultatives",
 		"install facultatives", "Pick the optional setup to install: the ssh-agent unit and the Bun $TMPDIR " +
 			"redirect for every user, Claude Code's managed settings and the browsers' file:// block for the " +
-			"system. Offered whether or not " +
-			"daemon.conf guards what it serves. The daemon keeps running.", false},
+			"system. Offered whether or not daemon.conf guards what it serves; one already set up is marked " +
+			"installed. Setting up the ssh-agent also offers to disable that user's other ssh agents, and a user " +
+			"logged in meanwhile must log out fully. The daemon keeps running.", false},
 }
 
 // installPage is the Install workspace: the headless build the daemon will run, the installer's
@@ -123,7 +126,7 @@ type installPage struct {
 	binInfo, binIntro, binNote   *widget.Label
 	binBtn                       *handButton
 	source                       binSource
-	meta, live, withGUI          *handCheck
+	meta, withGUI                *handCheck
 	gates                        []actionGate
 	uninst                       uninstallCard
 }
@@ -157,8 +160,6 @@ func (p *installPage) view() fyne.CanvasObject {
 	p.windowT = newStatusTile("sidebar-simple", "Desktop build")
 
 	p.meta = newCheck("Log denied metadata inspections", nil)
-	p.live = newCheck("Live: keep the daemon running", func(bool) { p.renderActions() })
-	p.live.Checked = true
 	p.withGUI = newCheck("Also install the desktop build (app-listener-gui)", nil)
 	p.withGUI.Checked = true
 
@@ -258,9 +259,6 @@ func (p *installPage) actionGrid() fyne.CanvasObject {
 		if a.needsBin {
 			bottom.Add(mutedText("Needs the headless build above."))
 		}
-		if a.mode == InstallRefreshCatalog {
-			bottom.Add(p.live)
-		}
 		note := warnText()
 		bottom.Add(note)
 		bottom.Add(container.NewHBox(btn))
@@ -351,9 +349,8 @@ func (p *installPage) renderInstalled() {
 }
 
 // renderActions refuses up front what the installer would: the wizard after a completed install
-// (protected.RequireNoInstallCert); the wizard and a stopped-flow refresh stop a systemd daemon
-// themselves but not one outside systemd; a live refresh needs the unit active; the catalog diff and
-// delete and the restore need no daemon at all.
+// (protected.RequireNoInstallCert); the wizard and the refresh stop a systemd daemon themselves but
+// not one outside systemd; the catalog diff and delete and the restore need no daemon at all.
 func (p *installPage) renderActions() {
 	for _, g := range p.gates {
 		note := ""
@@ -375,14 +372,9 @@ func (p *installPage) actionNote(a *installAction) string {
 	case InstallRestoreBackups:
 		return daemonStopNote(p.daemonUp, p.daemonProc)
 	case InstallRefreshCatalog:
-		if p.live.Checked {
-			if !p.daemonUp {
-				return "Live needs the daemon running under systemd (locked folders hide their file names): " +
-					"start it on the Daemon page, or untick Live to refresh with it stopped."
-			}
-			return ""
+		if !p.daemonUp && p.daemonProc {
+			return outsideSystemdNote
 		}
-		fallthrough
 	case InstallWizard:
 		switch {
 		case p.certErr != nil:
@@ -507,8 +499,7 @@ func (p *installPage) startAction(a *installAction) {
 	if a.needsBin && p.bin == nil {
 		return
 	}
-	req := InstallRequest{Mode: a.mode, AllowMetadataOutput: p.meta.Checked,
-		Live: a.mode == InstallRefreshCatalog && p.live.Checked}
+	req := InstallRequest{Mode: a.mode, AllowMetadataOutput: p.meta.Checked}
 	if p.bin != nil {
 		req.Binary = p.bin.path
 		if p.withGUI.Checked {

@@ -21,6 +21,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/Virgula0/app-listener/internal/fscrypt"
 	"github.com/Virgula0/app-listener/internal/wm"
 	"github.com/Virgula0/app-listener/internal/workbench"
 )
@@ -164,6 +165,9 @@ func Run(opts *Options) (err error) {
 	if s.install != nil {
 		s.install.cleanup()
 	}
+	if s.daemon != nil && s.daemon.logs != nil {
+		s.daemon.logs.stop()
+	}
 	return nil
 }
 
@@ -195,12 +199,29 @@ func (s *shell) confirmClose() {
 		s.win.Close()
 		return
 	}
-	showConfirm("Quit during a run?", "Closing the window stops the installer or updater midway. "+
-		"Steps already completed stay applied; re-run it afterwards to resume.", func(ok bool) {
+	title, msg := closeRunWarning()
+	showConfirm(title, msg, func(ok bool) {
 		if ok {
 			s.win.Close()
 		}
 	}, s.win)
+}
+
+// migrating reports an encryption or decryption in progress in this process (a test seam).
+var migrating = fscrypt.Migrating
+
+// closeRunWarning is the close confirmation's text during a run; a migration in progress gets its own,
+// since quitting mid-copy leaves a half-done folder to clean up before a re-run.
+func closeRunWarning() (title, msg string) {
+	if migrating() {
+		return "A folder is being encrypted or decrypted", "Closing the window stops it halfway. A " +
+			"decryption leaves a partial plaintext copy at <folder>" + fscrypt.DecryptSuffix + " (delete it " +
+			"before running the uninstaller again) and the folder's key loaded until it is locked or the next " +
+			"reboot; an encryption leaves the original at <folder>" + fscrypt.BackupSuffix + " (Restore " +
+			"backups puts it back). Wait for this step to finish if you can."
+	}
+	return "Quit during a run?", "Closing the window stops the installer or updater midway. " +
+		"Steps already completed stay applied; re-run it afterwards to resume."
 }
 
 // reprobe re-runs the system checks off the UI goroutine.
@@ -523,6 +544,8 @@ func (s *shell) focusSearch() {
 		e = s.filesPg.current.searchEntry()
 	case s.current == pageNetwork && s.netPg != nil:
 		e = s.netPg.searchEntry()
+	case s.current == pageDaemon && s.daemon != nil && s.daemon.tabs != nil && s.daemon.tabs.SelectedIndex() == 1:
+		e = s.daemon.logs.search
 	}
 	if e != nil {
 		s.win.Canvas().Focus(e)

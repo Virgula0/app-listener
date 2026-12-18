@@ -3,12 +3,9 @@
 package gui
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +16,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/Virgula0/app-listener/internal/logging"
+	"github.com/Virgula0/app-listener/internal/journal"
 	"github.com/Virgula0/app-listener/internal/protected"
 	"github.com/Virgula0/app-listener/internal/systemd"
 	"github.com/Virgula0/app-listener/internal/wizard"
@@ -37,6 +34,8 @@ type daemonPage struct {
 	startBtn, stopBtn    *handButton
 	note                 *widget.Label
 	box                  *fyne.Container
+	tabs                 *tabBar
+	logs                 *logsView
 }
 
 // daemonEUID is the uid systemctl runs as (a test seam).
@@ -88,7 +87,14 @@ func (d *daemonPage) view() fyne.CanvasObject {
 			"Running: live edits, temporary access, configuration edits and recording (Protected), and a live "+
 				"catalog refresh (Install). Stopped: the catalog diff, restoring backups and uninstalling."))),
 	)))
-	root := d.mount(over, "Back to Daemon")
+	d.logs = newLogsView(d.s)
+	d.tabs = newTabBar(tabItem{"Control", "gear", over}, tabItem{"Logs", "list-bullets", d.logs.root})
+	d.tabs.onSelect = func(i int) {
+		if i == 1 {
+			d.logs.show()
+		}
+	}
+	root := d.mount(d.tabs.root, "Back to Daemon")
 	d.refresh()
 	d.s.every(2*time.Second, func() {
 		if d.s.current == pageDaemon && !d.running {
@@ -236,43 +242,11 @@ func (d *daemonPage) watch(ui wizard.UI, progress map[string]float64, op func() 
 
 // tailJournal mirrors the unit's journal lines since into the run log until ctx ends.
 func (d *daemonPage) tailJournal(ctx context.Context, since time.Time) {
-	//nolint:gosec // fixed program and arguments
-	cmd := exec.CommandContext(ctx, "journalctl", "-u", systemd.DaemonServiceName, "-f", "--lines=all",
-		"--since=@"+strconv.FormatInt(since.Unix(), 10), "-o", "cat", "--no-pager")
-	out, err := cmd.StdoutPipe()
-	if err == nil {
-		err = cmd.Start()
-	}
+	err := followJournal(ctx, journal.Options{Since: since, Follow: true}, func(e journal.Entry) {
+		line := logLine{level: e.Level, at: e.Time, text: e.Text}
+		fyne.Do(func() { d.run.appendLog(line) })
+	})
 	if err != nil {
 		log.Warnf("daemon journal unavailable: %v", err)
-		return
 	}
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := journalLine(sc.Text())
-		fyne.Do(func() { d.run.appendLog(line) })
-	}
-	_ = cmd.Wait()
-}
-
-// journalLine reads a daemon journal line: logrus logfmt (level=, msg=) or a headless event line.
-func journalLine(raw string) logLine {
-	l := logLine{level: log.InfoLevel, at: time.Now(), text: raw}
-	if _, rest, ok := strings.Cut(raw, "level="); ok {
-		lvl, _, _ := strings.Cut(rest, " ")
-		if parsed, err := log.ParseLevel(lvl); err == nil {
-			l.level = parsed
-		}
-		if _, msg, ok := strings.Cut(rest, "msg="); ok {
-			if q, err := strconv.QuotedPrefix(msg); err == nil {
-				msg, _ = strconv.Unquote(q)
-			}
-			l.text = msg
-		}
-	} else if strings.Contains(raw, " DENIED ") {
-		l.level = log.WarnLevel
-	}
-	l.text = logging.SanitizeText(l.text)
-	return l
 }

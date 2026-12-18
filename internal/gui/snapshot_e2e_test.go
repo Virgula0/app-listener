@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"errors"
 	"github.com/Virgula0/app-listener/internal/editbackend"
 	"image/png"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
+	"github.com/Virgula0/app-listener/internal/journal"
 	"github.com/Virgula0/app-listener/internal/networkguard"
 	"github.com/Virgula0/app-listener/internal/repository"
 	"github.com/Virgula0/app-listener/internal/wizard"
@@ -128,6 +130,7 @@ func TestSnapshots(t *testing.T) {
 		snapInstall(t, s, filepath.Join(dir, v.name+"-Install-"))
 		snapUpdate(t, s, filepath.Join(dir, v.name+"-Update-"))
 		snapProtected(t, s, snapLink, filepath.Join(dir, v.name+"-Protected-"))
+		snapDaemonLogs(t, s, filepath.Join(dir, v.name+"-Daemon-"))
 		w.Close()
 	}
 }
@@ -411,6 +414,50 @@ func snapUpdate(t *testing.T, s *shell, prefix string) {
 	ui.showText("Changelog up to v0.4.0", "## v0.4.0\n\n- gui: updater page\n- guard: fixes", func() {})
 	save(t, prefix+"Changelog.png", s.win)
 	s.win.Canvas().Overlays().Top().Hide()
+}
+
+// snapDaemonLogs renders the Daemon page's Logs tab over sample journal lines.
+func snapDaemonLogs(t *testing.T, s *shell, prefix string) {
+	t.Helper()
+	prev := followJournal
+	followJournal = func(ctx context.Context, _ journal.Options, _ func(journal.Entry)) error {
+		<-ctx.Done()
+		return nil
+	}
+	daemonEUID = func() int { return 0 }
+	t.Cleanup(func() { followJournal, daemonEUID = prev, os.Geteuid })
+	s.show(pageDaemon)
+	s.daemon.logs.renderClear()
+	d := s.daemon
+	d.tabs.SelectIndex(1)
+	at := time.Date(2026, 12, 18, 9, 41, 0, 0, time.Local)
+	var es []journal.Entry
+	for i, text := range []string{
+		"Started app-listener-daemon.service.",
+		"guard attached for /home/alice/.ssh (whitelist: 3 binaries)",
+		"DAEMON ALLOWED  op=OPEN  comm=ssh  pid=4120  uid=alice  resource=/home/alice/.ssh  path=/home/alice/.ssh/id_ed25519",
+		"DAEMON DENIED  op=OPEN  comm=python3  commFullPath=/usr/bin/python3.13  pid=4188  uid=alice  " +
+			"resource=/home/alice/.ssh  path=/home/alice/.ssh/id_ed25519",
+		"catalog refresh: nothing changed",
+		"DAEMON DENIED-REPEAT  op=PTRACE  comm=gdb  commFullPath=/usr/bin/gdb  pid=4301  " +
+			"resource=/home/alice/.mozilla  path=/proc/2210/mem  repeats=12  window=1m0s",
+	} {
+		level := log.InfoLevel
+		if strings.Contains(text, "DENIED") {
+			level = log.WarnLevel
+		}
+		es = append(es, journal.Entry{Time: at.Add(time.Duration(i) * 7 * time.Second), Level: level, Text: text})
+	}
+	es = append(es, journal.Entry{Time: at.Add(time.Minute), Level: log.ErrorLevel, Text: "reload failed: " +
+		"daemon.conf line 12: unknown directive"})
+	d.logs.append(es)
+	save(t, prefix+"Logs.png", s.win)
+	d.logs.blocked.SetChecked(true)
+	d.logs.table.Select(widget.TableCellID{Row: 0, Col: 0})
+	save(t, prefix+"Logs-Blocked.png", s.win)
+	d.logs.blocked.SetChecked(false)
+	d.tabs.SelectIndex(0)
+	d.logs.stop()
 }
 
 func snapProtected(t *testing.T, s *shell, link *fakeLink, prefix string) {

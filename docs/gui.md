@@ -68,7 +68,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
-| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
+| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
 
 ## Files
 
@@ -344,7 +344,7 @@ load it.
 | Action | CLI equivalent | Needs the staged build |
 |---|---|---|
 | Install wizard | `install` | yes |
-| Refresh catalog whitelists (Live: keep the daemon running, on by default) | `install catalog refresh` (`--live`) | no |
+| Refresh catalog whitelists | `install catalog refresh` | no |
 | Protect new catalog folders | `install catalog diff` | no |
 | Stop protecting folders | `install catalog delete` | no |
 | Restore backups | `install backups restore` | no |
@@ -362,8 +362,10 @@ each one; Restore is refused while the daemon runs, Delete is not.
 A card whose action the installer would refuse says why and keeps **Start** disabled: Restore,
 Protect new catalog folders and Stop protecting folders while any daemon runs (stop it first on the
 [Daemon](#daemon) page, which locks its folders again; the two catalog actions then ask at the end
-whether to start it); the wizard and a non-live refresh stop a systemd daemon themselves, so only a daemon running
-outside systemd disables them; a live refresh needs the daemon running under systemd. The install
+whether to start it); the wizard and the refresh stop a systemd daemon themselves (the refresh starts
+it again), so only a daemon running outside systemd disables them. The window has no live refresh:
+`install catalog refresh --live` reads the unlocked vaults and rewrites `/etc/app-listener`, which
+only the running daemon's own binary may, so run it from a terminal. The install
 wizard is also disabled once an installation has completed (`/etc/app-listener/install-complete`,
 see [installation](installation.md#the-install-wizard)): uninstall first to run it again. No action
 here stops the daemon for you.
@@ -377,7 +379,10 @@ any one there (when the option above is checked); a canceled or failed wizard in
 Starting an action switches to its run view: the steps reached so far, a progress bar for long
 copies (migration, backups, the download), and the log. A canceled prompt stops the run where it
 is; steps already completed stay applied, as in the terminal. Closing the window during a run asks
-first.
+first. While a folder is being encrypted or decrypted the question says what quitting leaves: a
+partial `<folder>.app_listener.decrypt` copy (delete it before running the uninstaller again) and the
+folder's key still loaded, or the original at `<folder>.app_listener.backup` (Restore backups puts it
+back).
 
 No action starts while a guard runs in this window (a Files target or the network guard): the
 installer moves and encrypts protected folders, restarts the daemon and downloads from GitHub,
@@ -396,8 +401,11 @@ the same run view (and under the same rules) as the actions above:
 Like the terminal, it is refused while the daemon runs (under systemd or not): the button is
 disabled until you stop it on the [Daemon](#daemon) page (or `sudo systemctl stop
 app-listener-daemon`), which locks its folders again. Uninstall never stops the daemon itself. **Uninstall** first shows a summary to confirm,
-then each encrypted folder is asked about (decrypt permanently, or keep encrypted), and the
-per-user ssh-agent setup and the backup cleanup ask as in the terminal. Removing the desktop build
+then each encrypted folder is asked about (decrypt permanently, or keep encrypted; the plaintext
+copy is swapped in before the encrypted original is deleted), and the per-user ssh-agent setup, the
+backup cleanup and the `.app_listener.ciphertext` leftovers ask as in the terminal. The facultatives
+(ssh-agent unit, Bun redirect, Claude Code's managed settings, the browsers' `file://` block) and the
+daemon's state files go with the install, as in the terminal. Removing the desktop build
 deletes `/usr/local/sbin/app-listener-gui`; the open window keeps running until you close it.
 
 The **Remove facultatives** card below it runs `uninstall facultatives`: it lists the optional
@@ -431,3 +439,24 @@ finishes, the Install and Protected pages re-read the daemon, so the actions tha
 | stopped | Install: Protect new catalog folders, Stop protecting folders, Restore backups, Uninstall; Protected: offline edits. |
 
 In the terminal the same actions refuse with an error naming the state they need.
+
+### Logs
+
+The **Logs** tab (next to **Control**) is `daemon logs -f`: the newest 5000 lines of the unit's
+journal, then every new one, one row each with its time, level and message (denials in bold red).
+It starts reading the first time the tab is opened and keeps the newest 5000 lines.
+
+| Control | CLI equivalent |
+|---|---|
+| Filter field (Ctrl+F) | `--grep TEXT` (case ignored; the level matches too) |
+| Blocked only | `--blocked` |
+| Pause / Resume | none: new lines are still kept while paused, and shown on Resume |
+| Copy | the shown lines, as `daemon logs` prints them, to the clipboard |
+| Export | the shown lines as a Text (`.log`), CSV or JSON file in a folder you pick, owned by you |
+| Clear | `daemon logs clear` |
+
+Selecting a row shows the whole line under the table, with **Copy line**. **Clear** needs root and
+asks first: journald can't delete one service's lines, so it deletes the whole system journal
+(`journalctl --rotate`, then `--vacuum-time=1s`), every service's logs included, along with the
+daemon's records of what it denied. It can't be undone. The tab then reads the journal again from
+empty.
