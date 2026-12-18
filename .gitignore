@@ -44,3 +44,4 @@ graphify-out/
 
 # Claude Code per-machine settings (graphify hooks use this machine's absolute exe path)
 .claude/settings.local.json
+.claude/worktrees
