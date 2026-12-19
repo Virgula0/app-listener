@@ -22,16 +22,19 @@ type netWatch struct {
 	r   *run
 	src NetSource // nil when the network probes did not attach
 
-	mu       sync.Mutex
-	watched  map[forensics.InodeKey]bool
-	tainted  map[uint32]bool
+	mu      sync.Mutex
+	watched map[forensics.InodeKey]bool
+	tainted map[uint32]bool
+	// exes is each live process's exe from its FORK or EXEC (kernel-reported), for guard events
+	// that carry none (process-gate denials).
+	exes     map[uint32]forensics.InodeKey
 	degraded map[string]bool
 	stopped  bool
 }
 
 func newNetWatch(r *run, src NetSource) *netWatch {
 	return &netWatch{r: r, src: src, watched: map[forensics.InodeKey]bool{}, tainted: map[uint32]bool{},
-		degraded: map[string]bool{}}
+		exes: map[uint32]forensics.InodeKey{}, degraded: map[string]bool{}}
 }
 
 // touch: pid touched a resource while running exe (the kernel-reported key).
@@ -42,6 +45,9 @@ func (w *netWatch) touch(pid uint32, exe forensics.InodeKey) {
 		return
 	}
 	w.tainted[pid] = true
+	if exe.IsZero() {
+		exe = w.exes[pid]
+	}
 	w.addLocked(exe)
 }
 
@@ -50,6 +56,9 @@ func (w *netWatch) lineage(ev *ebpf.LineageEvent) {
 	defer w.mu.Unlock()
 	if w.stopped {
 		return
+	}
+	if exe := (forensics.InodeKey{Dev: ev.ExeDev, Ino: ev.ExeIno}); ev.Type != ebpf.LineageExit && !exe.IsZero() {
+		w.exes[ev.PID] = exe
 	}
 	switch ev.Type {
 	case ebpf.LineageFork:
@@ -62,6 +71,7 @@ func (w *netWatch) lineage(ev *ebpf.LineageEvent) {
 		}
 	case ebpf.LineageExit:
 		delete(w.tainted, ev.PID)
+		delete(w.exes, ev.PID)
 	}
 }
 

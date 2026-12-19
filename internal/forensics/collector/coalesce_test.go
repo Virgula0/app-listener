@@ -67,21 +67,6 @@ func TestCoalesce_InterleavedOpClosesRun(t *testing.T) {
 	}
 }
 
-// The guard's copy of a read and the monitor's come from different ring buffers: their arrival
-// order means nothing, so each keeps its own run.
-func TestCoalesce_EnginesKeepSeparateRuns(t *testing.T) {
-	var out sink
-	c := newCoalescer(time.Second)
-	for i := range 4 {
-		c.add(ptr(rec(forensics.KindFile, "READ", 10, 100, int64(i))), t0, out.put)
-		c.add(ptr(rec(forensics.KindGuard, "READ", 10, 0, int64(i))), t0, out.put)
-	}
-	c.flushAll(out.put)
-	if len(out) != 2 || out[0].Count != 4 || out[1].Count != 4 {
-		t.Fatalf("rows %+v: want one run per engine, 4 events each", out)
-	}
-}
-
 // An EOF read (or any unsized one) never merges into sized reads: a sum must stay exact or be
 // absent, never a guess.
 func TestCoalesce_UnknownBytesStaysUnknown(t *testing.T) {
@@ -133,7 +118,7 @@ func TestCoalesce_CountSaturates(t *testing.T) {
 	c := newCoalescer(time.Second)
 	r := rec(forensics.KindFile, "READ", 10, 1, 1)
 	c.add(&r, t0, out.put)
-	c.runs[r.Proc.PID][0].n = ^uint32(0)
+	c.runs[r.Proc.PID][identity(&r)].n = ^uint32(0)
 	c.add(&r, t0, out.put)
 	c.flushAll(out.put)
 	if len(out) != 2 || out[0].Count != ^uint32(0) || out[1].Count > 1 {
@@ -173,8 +158,8 @@ func TestCoalesce_FlushedBeforeRotation(t *testing.T) {
 	}
 }
 
-// One splice(2) reports two nested READs (__do_splice, do_splice): their hooks alternate, so a
-// chunked splice stays one row per probe call and rules' twin pairing still sees each pair.
+// One splice(2) reports two nested READs (__do_splice, do_splice): they are never merged, so
+// rules' twin pairing (equal sizes) still sees each pair.
 func TestCoalesce_SpliceTwinsKeptApart(t *testing.T) {
 	var out sink
 	c := newCoalescer(time.Second)
@@ -193,5 +178,37 @@ func TestCoalesce_SpliceTwinsKeptApart(t *testing.T) {
 		if want := []string{"__do_splice", "do_splice"}[i%2]; out[i].Hook != want || out[i].Count > 1 {
 			t.Fatalf("row %d %+v: want hook %s, unmerged", i, out[i], want)
 		}
+	}
+}
+
+// A process's alternating events each merge into their own run.
+func TestCoalesce_ConcurrentRunsMerge(t *testing.T) {
+	var out sink
+	c := newCoalescer(time.Second)
+	recv, send := rec(forensics.KindNet, "RECV", 10, 50, 0), rec(forensics.KindNet, "SEND", 10, 20, 0)
+	stat := rec(forensics.KindFile, "STAT", 10, 0, 0)
+	for i := range 3 {
+		recv.Wall, send.Wall, stat.Wall = int64(3*i), int64(3*i+1), int64(3*i+2)
+		c.add(&recv, t0, out.put)
+		c.add(&send, t0, out.put)
+		c.add(ptr(rec(forensics.KindFile, "READ", 10, 100, int64(3*i+2))), t0, out.put)
+		c.add(&stat, t0, out.put)
+	}
+	c.flushAll(out.put)
+	if len(out) != 4 || out[0].Op != "RECV" || out[0].Count != 3 || out[0].Bytes != 150 || out[0].Wall != 0 ||
+		out[1].Op != "SEND" || out[1].Count != 3 || out[2].Op != "READ" || out[2].Bytes != 300 || out[3].Count != 3 {
+		t.Fatalf("rows %+v: want RECV, SEND, READ, STAT, 3 events each", out)
+	}
+}
+
+// A WRITE closes the process's READ runs of every engine, not its other runs.
+func TestCoalesce_WriteClosesReadRuns(t *testing.T) {
+	var out sink
+	c := newCoalescer(time.Second)
+	c.add(ptr(rec(forensics.KindGuard, "READ", 10, 0, 1)), t0, out.put)
+	c.add(ptr(rec(forensics.KindNet, "SEND", 10, 5, 1)), t0, out.put)
+	c.add(ptr(rec(forensics.KindFile, "WRITE", 10, 9, 2)), t0, out.put)
+	if len(out) != 1 || out[0].Kind != forensics.KindGuard || out[0].Op != "READ" {
+		t.Fatalf("rows %+v: want only the guard READ closed by the write", out)
 	}
 }

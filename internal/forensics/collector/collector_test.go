@@ -375,3 +375,24 @@ func TestCollector_KernelDropsNoted(t *testing.T) {
 		t.Fatalf("drops %d, want 42 from the monitor + 3 from the network probes", seg.Drops)
 	}
 }
+
+// A process-gate denial carries no exe: the process's exec, seen by the lineage probes, names it.
+func TestNetWatch_GateWithoutExeUsesLineage(t *testing.T) {
+	eng := &fakeEngines{monErr: errors.New("x")}
+	c, _, _ := newTestCollector(t, eng, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	r := c.active
+	ps := forensics.InodeKey{Dev: 2049, Ino: 77}
+	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageExec, PID: 10, ExeDev: ps.Dev, ExeIno: ps.Ino})
+	r.net.touch(10, forensics.InodeKey{})
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.net.watched(); !slices.Equal(got, []forensics.InodeKey{ps}) || slices.Contains(seg.Degraded, ProbeNetworkUnnamed) {
+		t.Fatalf("watched %v, degraded %v: want the exec's exe watched, no unnamed degrade", got, seg.Degraded)
+	}
+}

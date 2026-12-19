@@ -242,12 +242,23 @@ forensics: monitor probes unavailable for segment 3 (...): collection continues 
 forensics: network: sys_enter_connect probe unavailable for segment 3: collection continues without it, enforcement is unaffected
 ```
 
-Repeats are stored as one row: identical events of one process from one engine that follow each
-other within a second (the same op, file or endpoint, outcome, hook and reason) become a row that
-keeps the first event's time and carries their count and summed bytes. Any other event of that
-process from the same engine ends the row, so the order of a read, a write and a read again is
-kept. A denied event never shares a row with an allowed one, and an event of unknown size never
-with sized ones. Rows are written up to a second late meanwhile.
+Repeats are stored as one row: identical events of one process (the same op, file or endpoint,
+outcome, hook and reason) within five seconds become a row that keeps the first event's time and
+carries their count and summed bytes. A process may have several such rows open at once (its sends
+and receives each merge), but a write ends its open read rows, so reads after a write are never
+counted before it. A denied event never shares a row with an allowed one, and an event of unknown
+size never with sized ones. Rows are written up to five seconds late meanwhile.
+
+Two kinds of events are left out by design, and counted in the daemon log when the segment is
+sealed (`not stored: ...`):
+
+- the guard's copy of an allowed access the file monitor also recorded (same process, op and path,
+  while the monitor was recording it). Denials, gates and suspect marks are always kept, and so is
+  any access the monitor did not see;
+- the lineage (fork, exec, exit) of processes that did nothing recorded, and none of whose
+  descendants did, such as a shell loop spawning `awk` and `sleep`. A process's lineage is kept,
+  with its ancestors', as soon as it or a descendant produces any other event, and the children of
+  a process that touched a resource or was denied are always kept.
 
 Events lost are counted per segment, never lost silently: those the collector can't keep up with,
 and those the kernel probes drop when their ring buffer is full.

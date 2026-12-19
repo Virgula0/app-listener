@@ -186,31 +186,39 @@ func (r *run) write() {
 	t := time.NewTicker(flushEvery)
 	defer t.Stop()
 	batch := make([]forensics.Record, 0, batchSize)
-	co := newCoalescer(coalesceAge)
+	co, lf := newCoalescer(coalesceAge), newLineageFilter()
 	put := func(rec *forensics.Record) {
 		if batch = append(batch, *rec); len(batch) >= batchSize {
 			r.flush(batch)
 			batch = make([]forensics.Record, 0, batchSize)
 		}
 	}
+	var now time.Time
+	coalesce := func(rec *forensics.Record) { co.add(rec, now, put) }
 	for {
 		select {
 		case rot := <-r.rotations:
+			lf.keepAll(coalesce)
 			co.flushAll(put)
 			r.flush(batch)
 			batch = make([]forensics.Record, 0, batchSize)
 			r.flushDrops()
+			r.logLeftOut(co, lf)
 			rot.done <- r.rotate(rot.ctx, rot.phase)
 		case rec, ok := <-r.in:
 			if !ok {
+				lf.end()
 				co.flushAll(put)
 				r.flush(batch)
 				r.flushDrops()
+				r.logLeftOut(co, lf)
 				return
 			}
-			co.add(&rec, time.Now(), put)
-		case now := <-t.C:
+			now = time.Now()
+			lf.add(&rec, coalesce)
+		case now = <-t.C:
 			co.expire(now, put)
+			lf.prune(now.UnixNano())
 			if len(batch) > 0 {
 				r.flush(batch)
 				batch = make([]forensics.Record, 0, batchSize)
@@ -218,6 +226,16 @@ func (r *run) write() {
 			r.flushDrops()
 		}
 	}
+}
+
+// logLeftOut reports, per segment, the events not stored by design (never lost: see mirror and
+// lineageFilter), then resets the counts.
+func (r *run) logLeftOut(co *coalescer, lf *lineageFilter) {
+	if co.mirror.dropped > 0 || lf.dropped > 0 {
+		log.Infof("forensics: segment %d: not stored: %d guard copies of file monitor events, %d lineage "+
+			"records of processes that did nothing recorded", r.seg.Load(), co.mirror.dropped, lf.dropped)
+	}
+	co.mirror.dropped, lf.dropped = 0, 0
 }
 
 // flush appends batch; rows the store refused count as drops (a Verify holding the connection
