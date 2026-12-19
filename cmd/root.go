@@ -8,6 +8,7 @@ import (
 	"github.com/Virgula0/app-listener/cmd/functions/daemon"
 	"github.com/Virgula0/app-listener/cmd/functions/desktop"
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
+	"github.com/Virgula0/app-listener/cmd/functions/forensics"
 	"github.com/Virgula0/app-listener/cmd/functions/guard"
 	"github.com/Virgula0/app-listener/cmd/functions/install"
 	"github.com/Virgula0/app-listener/cmd/functions/monitor"
@@ -199,7 +200,7 @@ func init() {
 	)
 	for group, cmds := range map[string][]*cobra.Command{
 		"modes":  {monitor.MonitorCmd, guard.GuardCmd, network.NetworkCmd},
-		"daemon": {daemon.DaemonCmd, editprotected.EditProtectedCmd, trust.TrustCmd},
+		"daemon": {daemon.DaemonCmd, editprotected.EditProtectedCmd, trust.TrustCmd, forensics.ForensicsCmd},
 		"setup":  {install.InstallCmd, uninstall.UninstallCmd, update.UpdateCmd},
 	} {
 		for _, c := range cmds {

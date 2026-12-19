@@ -3,6 +3,7 @@ package rules
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
@@ -170,17 +171,58 @@ func isStagingWrite(r *forensics.Record, o *Options) bool {
 		o.Classify(r) != graph.ClassSecret
 }
 
+// spliceTwinGap bounds the KTime gap between the two READs one splice(2) reports (the do_splice
+// and __do_splice fexits nest, so the outer one follows within the inner handler's run).
+const spliceTwinGap = 20 * time.Microsecond
+
+type procFile struct {
+	proc forensics.ProcKey
+	file forensics.InodeKey
+}
+
+// spliceTwins tells a splice's second READ record from a new read: one __do_splice and one
+// do_splice record of the same engine, process, file and size, KTime-adjacent. An unknown hook never
+// pairs (a fixed-buffer read loop looks the same), so this needs Record.Hook set by the collector.
+type spliceTwins map[procFile]*forensics.Record
+
+func nestedSplice(a, b string) bool {
+	return a == "__do_splice" && b == "do_splice" || a == "do_splice" && b == "__do_splice"
+}
+
+func (s spliceTwins) twin(r *forensics.Record) bool {
+	k := procFile{r.Proc, r.File}
+	prev := s[k]
+	if prev == nil || !nestedSplice(prev.Hook, r.Hook) || prev.Kind != r.Kind ||
+		prev.Bytes != r.Bytes || r.Bytes <= 0 || prev.KTime == 0 || r.KTime == 0 {
+		s[k] = r
+		return false
+	}
+	gap := time.Duration(int64(r.KTime) - int64(prev.KTime)) //nolint:gosec // boottime ns fits int64
+	if gap < 0 {
+		gap = -gap
+	}
+	if gap > spliceTwinGap {
+		s[k] = r
+		return false
+	}
+	delete(s, k)
+	return true
+}
+
 // stagingWrites: a file outside the secret class whose allowed writes total about the secret bytes
 // read before its first write. Any unknown size on either side: no claim.
 func stagingWrites(ev []forensics.Record, o *Options) []Hit {
 	var reads sizeSum
+	twins := spliceTwins{}
 	files := map[forensics.InodeKey]*staged{}
 	var order []*staged
 	for i := range ev {
 		r := &ev[i]
 		switch {
 		case graph.IsSecretRead(r, o.Classify):
-			reads.add(r)
+			if !twins.twin(r) {
+				reads.add(r)
+			}
 		case len(reads.ids) > 0 && isStagingWrite(r, o):
 			f := files[r.File]
 			if f == nil {

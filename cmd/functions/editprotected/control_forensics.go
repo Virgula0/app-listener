@@ -1,0 +1,104 @@
+package editprotected
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
+)
+
+// forensicsTimeout bounds one forensics frame round trip: sealing a segment or rendering a report
+// walks the whole dataset.
+const forensicsTimeout = 5 * time.Minute
+
+// ForensicsSession is an authenticated control connection in its forensics phase (wire frames).
+// Safe for concurrent use: frames are serialized.
+type ForensicsSession struct {
+	mu sync.Mutex
+	s  *liveSession
+	// broken: a frame failed mid-way, so the stream can't be resynced and END is not sent.
+	broken bool
+}
+
+// DialForensics connects to the daemon control socket and authenticates with password.
+func DialForensics(password string) (*ForensicsSession, error) {
+	s, err := dialLiveSession()
+	if err != nil {
+		return nil, err
+	}
+	return startForensics(s, password)
+}
+
+// NewForensicsSession authenticates with password over conn, a dialed control connection; it
+// owns conn from here on.
+func NewForensicsSession(conn net.Conn, password string) (*ForensicsSession, error) {
+	return startForensics(&liveSession{conn: conn, r: bufio.NewReader(conn)}, password)
+}
+
+func startForensics(s *liveSession, password string) (*ForensicsSession, error) {
+	// A line break would let the password smuggle protocol lines past AUTH.
+	if strings.ContainsAny(password, "\r\n") {
+		s.End()
+		return nil, errors.New("the password contains a line break")
+	}
+	// The watch-path list AUTH returns is not needed here: discard it.
+	if _, err := s.Authenticate(password); err != nil {
+		s.End()
+		return nil, fmt.Errorf("authentication failed: %w", err)
+	}
+	return &ForensicsSession{s: s}, nil
+}
+
+// Do sends one request and reads its answer. An ERR line comes back as *wire.RemoteError and
+// leaves the session usable; any other error ends it.
+func (f *ForensicsSession) Do(req *wire.Request) (*wire.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.s.conn == nil || f.broken {
+		return nil, errors.New("the forensics session is closed")
+	}
+	_ = f.s.conn.SetDeadline(time.Now().Add(forensicsTimeout))
+	defer func() {
+		if f.s.conn != nil {
+			_ = f.s.conn.SetDeadline(time.Time{})
+		}
+	}()
+	if err := wire.WriteRequest(f.s.conn, req); err != nil {
+		f.broken = true
+		return nil, fmt.Errorf("sending the forensics request: %w", err)
+	}
+	resp, err := wire.ReadResponse(f.s.r)
+	if err != nil {
+		if _, remote := errors.AsType[*wire.RemoteError](err); !remote {
+			f.broken = true
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+// Close sends END (unless a frame broke the stream) and closes the connection.
+func (f *ForensicsSession) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.s.conn == nil {
+		return nil
+	}
+	var err error
+	if !f.broken {
+		_ = f.s.conn.SetDeadline(time.Now().Add(controlIOTimeout))
+		err = wire.WriteEnd(f.s.conn)
+	}
+	f.s.End()
+	return err
+}
+
+// PromptForensicsPassword asks for the edit-protected password on the terminal.
+func PromptForensicsPassword() (string, error) {
+	return promptPasswordWith("Edit-protected password", "Forensics data discloses protected paths")
+}

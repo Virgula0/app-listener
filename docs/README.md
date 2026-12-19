@@ -50,6 +50,17 @@ app-listener
 ├── trust                               confirm refused binaries     binary-trust.md
 │   ├── list
 │   └── add PATH...
+├── forensics                           record and review activity   forensics.md
+│   ├── dataset start [--name N] [--retention D]
+│   ├── dataset stop                    seal the current segment
+│   ├── dataset resume ID               append a segment
+│   ├── dataset ls
+│   ├── dataset rm ID
+│   ├── findings ls [--since T] [--severity S]
+│   ├── verdict FINDING benign|malicious|ignore-exe
+│   ├── report finding ID --format F -o FILE
+│   ├── report episode ID --dataset D --format F -o FILE
+│   └── report dataset ID --format F -o FILE
 ├── install                             the install wizard           installation.md
 │   ├── binary                          deploy only the binary
 │   ├── catalog refresh [--live]        re-expand the catalog whitelists
@@ -76,6 +87,8 @@ The desktop window is the separate `app-listener-gui` binary: `sudo app-listener
 - [Self-updating apps and the catalog](catalog.md): the built-in list of sensitive directories and
   how apps like Discord or VS Code keep updating while guarded.
 - [edit-protected](edit-protected.md): changing protected files and the daemon config safely.
+- [Forensics](forensics.md): recording activity around the protected directories into datasets,
+  findings, verdicts and reports (detection only).
 - [Limitations](limitations.md): what the daemon cannot stop, and side effects to expect.
 
 ## Operating

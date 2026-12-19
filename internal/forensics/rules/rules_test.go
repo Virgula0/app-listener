@@ -140,3 +140,34 @@ func TestRule_StagingWriteSizedLikeSecret(t *testing.T) {
 		t.Fatalf("hits %+v: want one citing the read and the two writes to inode 500", h)
 	}
 }
+
+func TestRule_SpliceDoubleReadCountedOnce(t *testing.T) {
+	read := func(id int64, ktime uint64, hook string) forensics.Record {
+		r := secretRead(id, sec)
+		r.Kind, r.KTime, r.Hook = forensics.KindFile, ktime, hook
+		return r
+	}
+	write := func(id int64, bytes int64) forensics.Record {
+		r := base(id, forensics.KindFile, "WRITE", 2*sec)
+		r.File, r.Path, r.Bytes, r.KTime = forensics.InodeKey{Dev: 259, Ino: 500}, "/tmp/x", bytes, 9_000_000
+		return r
+	}
+	// do_splice and __do_splice report one splice(2) of the key twice, microseconds apart.
+	twin := []forensics.Record{read(1, 1_000_000, "do_splice"), read(2, 1_002_000, "__do_splice"), write(3, 548)}
+	h := hitsOf(twin, Options{}, DetectorStagingWrite)
+	if len(h) != 1 || !slices.Equal(h[0].Evidence, []int64{1, 3}) {
+		t.Fatalf("hits %+v: want one citing the read once and the write", h)
+	}
+
+	for name, pair := range map[string][]forensics.Record{
+		"5 ms apart":          {read(1, 1_000_000, "do_splice"), read(2, 6_000_000, "__do_splice")},
+		"two real splices":    {read(1, 1_000_000, "do_splice"), read(2, 1_002_000, "do_splice")},
+		"hooks not reported":  {read(1, 1_000_000, ""), read(2, 1_002_000, "")},
+		"one hook unreported": {read(1, 1_000_000, "do_splice"), read(2, 1_002_000, "")},
+	} {
+		h = hitsOf(append(pair, write(3, 822)), Options{}, DetectorStagingWrite)
+		if len(h) != 1 || !slices.Equal(h[0].Evidence, []int64{1, 2, 3}) {
+			t.Fatalf("%s: hits %+v: want one citing both reads and the write", name, h)
+		}
+	}
+}

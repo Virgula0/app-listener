@@ -139,6 +139,15 @@ choose, started at boot and kept in step with package upgrades and self-updating
 VS Code or Steam. You set it up with `sudo app-listener install`, and change protected files later
 with `sudo app-listener edit-protected`.
 
+**`forensics`** has the running daemon record what happens around the protected directories into
+datasets and flag suspicious episodes, such as a secret read followed by a network connection.
+Detection only: it never changes what the guard allows. See [forensics](docs/forensics.md).
+
+```bash
+sudo app-listener forensics dataset start --name baseline
+sudo app-listener forensics findings ls
+```
+
 ## Limits
 
 app-listener decides *which program* may read a file, not *why*. If the AWS CLI is allowed into

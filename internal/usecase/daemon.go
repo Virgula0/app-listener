@@ -119,6 +119,8 @@ type daemonUseCase struct {
 	lockdown LockdownReporter
 	// releaseHolds: WithVaultHoldRelease.
 	releaseHolds func(root string)
+	// taps multiplexes the guards' event-tap slots (WithEventTaps).
+	taps *EventTaps
 }
 
 // LockdownReporter is told what keeps Stop's lockdown waiting. Display only: the lockdown waits
@@ -138,6 +140,15 @@ type DaemonOption func(*daemonUseCase)
 func WithLockdownReporter(r LockdownReporter) DaemonOption {
 	return func(d *daemonUseCase) { d.lockdown = r }
 }
+
+// WithEventTaps shares t's tap multiplexer: the config guards join it as configTapOwner, across
+// reloads.
+func WithEventTaps(t *EventTaps) DaemonOption {
+	return func(d *daemonUseCase) { d.taps = t }
+}
+
+// configTapOwner names the config guards' set in EventTaps.
+const configTapOwner = "config"
 
 // WithVaultHoldRelease has Stop call release for each encryption root before locking it: files the
 // daemon itself holds there would keep the key busy and the lockdown waiting on itself.
@@ -160,7 +171,19 @@ func NewDaemonUseCase(resources []daemonconfig.Resource, vault repository.Vault,
 	for _, o := range opts {
 		o(d)
 	}
+	if d.taps == nil {
+		d.taps = NewEventTaps()
+	}
+	d.taps.SetGuards(configTapOwner, tapTargets(resources, guards))
 	return d, nil
+}
+
+func tapTargets(resources []daemonconfig.Resource, guards []repository.GuardRepository) []TapTarget {
+	out := make([]TapTarget, len(guards))
+	for i, g := range guards {
+		out[i] = TapTarget{Resource: resources[i].Path, Guard: g}
+	}
+	return out
 }
 
 // ConcurrencyLimit bounds a resource-indexed fan-out to core count and never more than the work
@@ -797,6 +820,8 @@ func (d *daemonUseCase) commitReload(resources []daemonconfig.Resource, guards [
 		newStops[i] = stop
 		go d.forwardEvents(resources[i].Path, guards[i], stop)
 	}
+	// Taps move to the new guards before the old ones detach: a live subscriber misses nothing.
+	d.taps.SetGuards(configTapOwner, tapTargets(resources, guards))
 
 	for _, oldStop := range d.stops {
 		close(oldStop)
@@ -879,6 +904,7 @@ func (d *daemonUseCase) Stop() {
 		// the tree unlocked and unguarded, so shutdown never gives up.
 		d.lockUntilAllKeyless(resources, guards, roots)
 
+		d.taps.SetGuards(configTapOwner, nil)
 		for _, g := range guards {
 			if d.handOver.Load() {
 				g.HandOver()

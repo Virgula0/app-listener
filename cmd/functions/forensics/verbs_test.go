@@ -1,0 +1,168 @@
+package forensics
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
+)
+
+func TestForensicsCmd_Verbs(t *testing.T) {
+	created := time.Date(2026, 12, 1, 9, 30, 0, 0, time.Local)
+	createdText := created.Format("2006-01-02 15:04")
+	episodeStart := time.Date(2026, 12, 18, 22, 5, 1, 0, time.Local)
+	base := &store.Dataset{ID: "d1", Config: store.DatasetConfig{Name: "base"}}
+	cases := []struct {
+		name   string
+		args   []string
+		want   wire.Request
+		resp   wire.Response
+		stdout string
+		// table: stdout compared column-wise (see columns) instead.
+		table  []string
+		stderr string
+	}{
+		{
+			name:   "start named with retention in days",
+			args:   []string{"dataset", "start", "--name", "base", "--retention", "30d"},
+			want:   wire.Request{Op: wire.OpDatasetStart, Name: "base", RetentionSec: 30 * 86400},
+			resp:   wire.Response{Dataset: base, Segment: &store.Segment{ID: 4, Dataset: "d1"}},
+			stdout: "collecting dataset base (d1), segment 4\n",
+		},
+		{
+			name:   "start defaults",
+			args:   []string{"dataset", "start"},
+			want:   wire.Request{Op: wire.OpDatasetStart},
+			resp:   wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
+			stdout: "collecting dataset d9, segment 1\n",
+		},
+		{
+			name:   "start with a go duration",
+			args:   []string{"dataset", "start", "--retention", "36h"},
+			want:   wire.Request{Op: wire.OpDatasetStart, RetentionSec: 36 * 3600},
+			resp:   wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
+			stdout: "collecting dataset d9, segment 1\n",
+		},
+		{
+			name: "stop",
+			args: []string{"dataset", "stop"},
+			want: wire.Request{Op: wire.OpDatasetStop},
+			resp: wire.Response{
+				Segment: &store.Segment{
+					ID: 4, Dataset: "d1", Rows: 120, Drops: 2, Hash: "abc", Sealed: true,
+					Degraded: []string{"fexit/vfs_read", "bad\x1bprobe"},
+				},
+				Notes: []string{"pruned 1 segment\x1b[2J"},
+			},
+			stdout: "sealed segment 4 of dataset d1: 120 rows, 2 dropped, hash abc\n" +
+				"degraded probes: fexit/vfs_read, bad?probe\n",
+			stderr: "note: pruned 1 segment?[2J\n",
+		},
+		{
+			name:   "resume",
+			args:   []string{"dataset", "resume", "d1"},
+			want:   wire.Request{Op: wire.OpDatasetResume, Dataset: "d1"},
+			resp:   wire.Response{Dataset: base, Segment: &store.Segment{ID: 5, Dataset: "d1"}},
+			stdout: "collecting dataset base (d1), segment 5\n",
+		},
+		{
+			name: "ls",
+			args: []string{"dataset", "ls"},
+			want: wire.Request{Op: wire.OpDatasetLs},
+			resp: wire.Response{Datasets: []store.Dataset{
+				{
+					ID: "d1", Config: store.DatasetConfig{Name: "base"}, Created: created,
+					Segments: 3, Rows: 1200, Size: 1536, Hash: "h1", Open: 7,
+				},
+				{
+					ID: "d2", Config: store.DatasetConfig{Name: "ev\x1b[31mil\tx"}, Created: created,
+					Segments: 1, Size: 5 << 30, Pruned: 2,
+				},
+			}},
+			table: []string{
+				"NAME|ID|CREATED|SEGMENTS|ROWS|SIZE|HASH|OPEN|PRUNED",
+				"base|d1|" + createdText + "|3|1200|1.5 KiB|h1|7|0",
+				"ev?[31mil?x|d2|" + createdText + "|1|0|5.0 GiB|-|-|2",
+			},
+		},
+		{
+			name:   "ls empty",
+			args:   []string{"dataset", "ls"},
+			want:   wire.Request{Op: wire.OpDatasetLs},
+			stdout: "no datasets\n",
+		},
+		{
+			name:   "rm",
+			args:   []string{"dataset", "rm", "d1"},
+			want:   wire.Request{Op: wire.OpDatasetRm, Dataset: "d1"},
+			stdout: "removed dataset d1\n",
+		},
+		{
+			name: "findings ls filtered",
+			args: []string{"findings", "ls", "--since", "2026-12-01", "--severity", "high"},
+			want: wire.Request{
+				Op: wire.OpFindingsLs, Severity: doc.SeverityHigh,
+				Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).UTC(),
+			},
+			resp: wire.Response{Findings: []*doc.Finding{
+				{
+					ID: 12, Severity: doc.SeverityCritical, Sources: []doc.Source{doc.SourceRule},
+					Episode: graph.Episode{Start: episodeStart.UnixNano()},
+					Reasons: []doc.Reason{{Text: "read ~/.ssh/id_ed25519\x1b]0;x\x07 then connected out"}},
+					Facts:   []doc.Fact{{Text: "not the title"}},
+				},
+				{
+					ID: 11, Severity: doc.SeverityHigh, Sources: []doc.Source{doc.SourceRule, doc.SourceModel},
+					Episode: graph.Episode{Start: episodeStart.UnixNano()},
+					Facts:   []doc.Fact{{Text: "npm opened ~/.npmrc"}},
+				},
+				{ID: 10, Severity: doc.SeverityHigh, Episode: graph.Episode{Start: episodeStart.UnixNano()}},
+			}},
+			table: []string{
+				"ID|TIME|SEVERITY|SOURCE|TITLE",
+				"12|" + episodeStart.Format(time.DateTime) + "|critical|rule|read ~/.ssh/id_ed25519?]0;x? then connected out",
+				"11|" + episodeStart.Format(time.DateTime) + "|high|rule,model|npm opened ~/.npmrc",
+				"10|" + episodeStart.Format(time.DateTime) + "|high|-|-",
+			},
+		},
+		{
+			name:   "findings since a span ago",
+			args:   []string{"findings", "ls", "--since", "7d"},
+			want:   wire.Request{Op: wire.OpFindingsLs, Since: testNow.Add(-7 * 24 * time.Hour)},
+			stdout: "no findings\n",
+		},
+		{
+			name:   "findings since RFC 3339",
+			args:   []string{"findings", "ls", "--since", "2026-12-18T10:00:00+02:00"},
+			want:   wire.Request{Op: wire.OpFindingsLs, Since: time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)},
+			stdout: "no findings\n",
+		},
+		{
+			name:   "verdict",
+			args:   []string{"verdict", "7", "ignore-exe"},
+			want:   wire.Request{Op: wire.OpVerdict, Finding: 7, Verdict: doc.VerdictIgnoreExe},
+			stdout: "finding 7 marked ignore-exe\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &tc.resp, "" })
+			stdout, stderr, err := runCmd(tc.args...)
+			require.NoError(t, err)
+			require.Equal(t, []*wire.Request{&tc.want}, d.wait())
+			require.True(t, d.ended, "END sent")
+			require.Equal(t, 1, d.prompts)
+			if tc.table != nil {
+				require.Equal(t, tc.table, columns(stdout))
+			} else {
+				require.Equal(t, tc.stdout, stdout)
+			}
+			require.Equal(t, tc.stderr, stderr)
+		})
+	}
+}
