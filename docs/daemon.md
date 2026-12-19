@@ -242,6 +242,13 @@ forensics: monitor probes unavailable for segment 3 (...): collection continues 
 forensics: network: sys_enter_connect probe unavailable for segment 3: collection continues without it, enforcement is unaffected
 ```
 
+Repeats are stored as one row: identical events of one process from one engine that follow each
+other within a second (the same op, file or endpoint, outcome, hook and reason) become a row that
+keeps the first event's time and carries their count and summed bytes. Any other event of that
+process from the same engine ends the row, so the order of a read, a write and a read again is
+kept. A denied event never shares a row with an allowed one, and an event of unknown size never
+with sized ones. Rows are written up to a second late meanwhile.
+
 Events lost are counted per segment, never lost silently: those the collector can't keep up with,
 and those the kernel probes drop when their ring buffer is full.
 Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);

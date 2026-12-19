@@ -70,7 +70,7 @@ func TestCollector_BaselineStopRotatesWithoutGap(t *testing.T) {
 	}
 	var total int64
 	for _, s := range segs {
-		total += s.Rows + s.Drops
+		total += eventsIn(t, st, &s) + s.Drops
 		if !s.Sealed || len(s.Degraded) != 2 {
 			t.Fatalf("segment %+v: want sealed, with both degraded engines", s)
 		}

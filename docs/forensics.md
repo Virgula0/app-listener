@@ -142,7 +142,8 @@ database file.
 
 `dataset stats ID` shows what fills a dataset: its rows grouped by kind and op, by program
 (keyed on the executable's `dev:ino`; the name is one row's, display only) and op, and by resource
-and op, each with its share of the rows. `--top N` sets the groups per table (default 15, at most
+and op, each with its share of the rows. A row may stand for several repeated events (see
+[collection](daemon.md#forensics-collection)). `--top N` sets the groups per table (default 15, at most
 200). It reads the whole dataset, so on a big one it takes a few seconds, and collection queues
 behind it meanwhile.
 

@@ -186,24 +186,31 @@ func (r *run) write() {
 	t := time.NewTicker(flushEvery)
 	defer t.Stop()
 	batch := make([]forensics.Record, 0, batchSize)
+	co := newCoalescer(coalesceAge)
+	put := func(rec *forensics.Record) {
+		if batch = append(batch, *rec); len(batch) >= batchSize {
+			r.flush(batch)
+			batch = make([]forensics.Record, 0, batchSize)
+		}
+	}
 	for {
 		select {
 		case rot := <-r.rotations:
+			co.flushAll(put)
 			r.flush(batch)
 			batch = make([]forensics.Record, 0, batchSize)
 			r.flushDrops()
 			rot.done <- r.rotate(rot.ctx, rot.phase)
 		case rec, ok := <-r.in:
 			if !ok {
+				co.flushAll(put)
 				r.flush(batch)
 				r.flushDrops()
 				return
 			}
-			if batch = append(batch, rec); len(batch) >= batchSize {
-				r.flush(batch)
-				batch = make([]forensics.Record, 0, batchSize)
-			}
-		case <-t.C:
+			co.add(&rec, time.Now(), put)
+		case now := <-t.C:
+			co.expire(now, put)
 			if len(batch) > 0 {
 				r.flush(batch)
 				batch = make([]forensics.Record, 0, batchSize)

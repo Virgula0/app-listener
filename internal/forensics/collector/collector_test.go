@@ -194,7 +194,7 @@ func TestCollector_StoresMonitorAndSealsInterrupted(t *testing.T) {
 
 // The tap's overflow lands in Segment.Drops, never silently.
 func TestCollector_TapOverflowCountsDrops(t *testing.T) {
-	c, _, g := newTestCollector(t, &fakeEngines{monErr: errors.New("x"), netErr: errors.New("x")}, nil)
+	c, st, g := newTestCollector(t, &fakeEngines{monErr: errors.New("x"), netErr: errors.New("x")}, nil)
 	ctx := context.Background()
 	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
 		t.Fatal(err)
@@ -209,9 +209,25 @@ func TestCollector_TapOverflowCountsDrops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seg.Rows+seg.Drops != n {
-		t.Fatalf("rows %d + drops %d != %d events: some were lost uncounted", seg.Rows, seg.Drops, n)
+	if got := eventsIn(t, st, &seg) + seg.Drops; got != n {
+		t.Fatalf("%d events stored + %d dropped != %d: some were lost uncounted", got-seg.Drops, seg.Drops, n)
 	}
+}
+
+// eventsIn counts the events seg's rows stand for (a coalesced row is Count of them).
+func eventsIn(t *testing.T, st *store.DB, seg *store.Segment) int64 {
+	t.Helper()
+	recs, err := st.Records(context.Background(), store.Query{Dataset: seg.Dataset, AfterID: seg.FirstID - 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	for i := range recs {
+		if recs[i].ID <= seg.LastID {
+			n += int64(max(recs[i].Count, 1))
+		}
+	}
+	return n
 }
 
 // Analysis runs at stop over the segment's window; each finding is reported once.
