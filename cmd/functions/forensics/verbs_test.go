@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
@@ -30,35 +31,35 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 		{
 			name:   "start named with retention in days",
 			args:   []string{"dataset", "start", "--name", "base", "--retention", "30d"},
-			want:   wire.Request{Op: wire.OpDatasetStart, Name: "base", RetentionSec: 30 * 86400},
+			want:   wire.Request{Op: wire.OpDatasetStart, Name: "base", RetentionSec: 30 * 86400, Progress: true},
 			resp:   wire.Response{Dataset: base, Segment: &store.Segment{ID: 4, Dataset: "d1"}},
 			stdout: "collecting dataset base (d1), baseline segment 4\n",
 		},
 		{
 			name: "start with a baseline cap",
 			args: []string{"dataset", "start", "--baseline-max", "3d"},
-			want: wire.Request{Op: wire.OpDatasetStart, BaselineMaxSec: 3 * 86400},
+			want: wire.Request{Op: wire.OpDatasetStart, BaselineMaxSec: 3 * 86400, Progress: true},
 			resp: wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
 			stdout: "collecting dataset d9, baseline segment 1\n",
 		},
 		{
 			name:   "start defaults",
 			args:   []string{"dataset", "start"},
-			want:   wire.Request{Op: wire.OpDatasetStart},
+			want:   wire.Request{Op: wire.OpDatasetStart, Progress: true},
 			resp:   wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
 			stdout: "collecting dataset d9, baseline segment 1\n",
 		},
 		{
 			name:   "start with a go duration",
 			args:   []string{"dataset", "start", "--retention", "36h"},
-			want:   wire.Request{Op: wire.OpDatasetStart, RetentionSec: 36 * 3600},
+			want:   wire.Request{Op: wire.OpDatasetStart, RetentionSec: 36 * 3600, Progress: true},
 			resp:   wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
 			stdout: "collecting dataset d9, baseline segment 1\n",
 		},
 		{
 			name: "baseline stop",
 			args: []string{"dataset", "baseline", "stop"},
-			want: wire.Request{Op: wire.OpDatasetBaselineStop},
+			want: wire.Request{Op: wire.OpDatasetBaselineStop, Progress: true},
 			resp: wire.Response{Dataset: base, Segment: &store.Segment{ID: 6, Phase: store.PhaseDetection},
 				Notes: []string{"the baseline is 5m0s"}},
 			stdout: "collecting dataset base (d1), detection segment 6\n",
@@ -67,14 +68,14 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 		{
 			name:   "baseline restart",
 			args:   []string{"dataset", "baseline", "restart"},
-			want:   wire.Request{Op: wire.OpDatasetBaselineRestart},
+			want:   wire.Request{Op: wire.OpDatasetBaselineRestart, Progress: true},
 			resp:   wire.Response{Dataset: base, Segment: &store.Segment{ID: 7}},
 			stdout: "collecting dataset base (d1), baseline segment 7\n",
 		},
 		{
 			name: "stop",
 			args: []string{"dataset", "stop"},
-			want: wire.Request{Op: wire.OpDatasetStop},
+			want: wire.Request{Op: wire.OpDatasetStop, Progress: true},
 			resp: wire.Response{
 				Segment: &store.Segment{
 					ID: 4, Dataset: "d1", Rows: 120, Drops: 2, Hash: "abc", Sealed: true,
@@ -89,7 +90,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 		{
 			name:   "resume",
 			args:   []string{"dataset", "resume", "d1"},
-			want:   wire.Request{Op: wire.OpDatasetResume, Dataset: "d1"},
+			want:   wire.Request{Op: wire.OpDatasetResume, Dataset: "d1", Progress: true},
 			resp: wire.Response{Dataset: base, Segment: &store.Segment{ID: 5, Dataset: "d1", Phase: store.PhaseDetection},
 				Notes: []string{"the baseline reached its cap (336h0m0s): collecting in detection"}},
 			stdout: "collecting dataset base (d1), detection segment 5\n",
@@ -109,11 +110,40 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 					Created: created, Segments: 1, Size: 5 << 30, Pruned: 2, Phase: store.PhaseDetection,
 					BaselineSec: 3 * 86400,
 				},
-			}},
+				{ID: "d3", Created: created, Segments: 2, Open: 9, BaselineSec: 60},
+			}, Active: &wire.Activity{Dataset: "d1", State: wire.StateStopping,
+				Progress: &forensics.Progress{Stage: "sealing segment 7", Done: 600, Total: 1200}}},
 			table: []string{
-				"NAME|ID|CREATED|PHASE|BASELINE|SEGMENTS|ROWS|SIZE|HASH|OPEN|PRUNED",
-				"base|d1|" + createdText + "|baseline|2h5m/14d|3|1200|1.5 KiB|h1|7|0",
-				"ev?[31mil?x|d2|" + createdText + "|detection|3d/1d12h|1|0|5.0 GiB|-|-|2",
+				"NAME|ID|STATUS|CREATED|PHASE|BASELINE|SEGMENTS|ROWS|SIZE|HASH|OPEN|PRUNED",
+				"base|d1|stopping: sealing segment 7 50%|" + createdText + "|baseline|2h5m/14d|3|1200|1.5 KiB|h1|7|0",
+				"ev?[31mil?x|d2|stopped|" + createdText + "|detection|3d/1d12h|1|0|5.0 GiB|-|-|2",
+				"-|d3|interrupted|" + createdText + "|baseline|1m/14d|2|0|0 B|-|9|0",
+			},
+		},
+		{
+			name: "ls collecting",
+			args: []string{"dataset", "ls"},
+			want: wire.Request{Op: wire.OpDatasetLs},
+			resp: wire.Response{Datasets: []store.Dataset{{ID: "d1", Created: created, Open: 4}},
+				Active: &wire.Activity{Dataset: "d1", State: wire.StateCollecting}},
+			table: []string{
+				"NAME|ID|STATUS|CREATED|PHASE|BASELINE|SEGMENTS|ROWS|SIZE|HASH|OPEN|PRUNED",
+				"-|d1|collecting|" + createdText + "|baseline|0m/14d|0|0|0 B|-|4|0",
+			},
+		},
+		{
+			name: "stats",
+			args: []string{"dataset", "stats", "d1", "--top", "5"},
+			want: wire.Request{Op: wire.OpDatasetStats, Dataset: "d1", Limit: 5},
+			resp: wire.Response{Volume: &store.Volume{Rows: 200,
+				ByOp: []store.VolumeGroup{{Kind: forensics.KindNet, Op: "RECV", Rows: 150}},
+				ByExe: []store.VolumeGroup{{Kind: forensics.KindNet, Op: "RECV", Exe: forensics.InodeKey{Dev: 2049, Ino: 7},
+					Comm: "fire\x1bfox", Rows: 100}},
+				ByResource: []store.VolumeGroup{{Kind: forensics.KindGuard, Op: "READ", Resource: "firefox", Rows: 50}}}},
+			table: []string{
+				"dataset d1: 200 rows", "", "by op", "KIND|OP|ROWS|SHARE", "net|RECV|150|75.0%",
+				"", "by program", "KIND|OP|EXE|COMM|DEV:INO|ROWS|SHARE", "net|RECV|-|fire?fox|2049:7|100|50.0%",
+				"", "by resource", "KIND|OP|RESOURCE|ROWS|SHARE", "guard|READ|firefox|50|25.0%",
 			},
 		},
 		{
@@ -197,5 +227,15 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			}
 			require.Equal(t, tc.stderr, stderr)
 		})
+	}
+}
+
+func TestRenderProgress(t *testing.T) {
+	if got := renderProgress("sealing segment 3", 600, 1200, 0, 3*time.Second); got !=
+		"sealing segment 3  [############            ]  50%  600/1200  3s" {
+		t.Fatalf("bar: %q", got)
+	}
+	if got := renderProgress("stopping the probes", 0, 0, 1, 0); got != "/ stopping the probes  0s" {
+		t.Fatalf("spinner: %q", got)
 	}
 }

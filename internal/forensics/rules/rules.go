@@ -79,8 +79,12 @@ func (o *Options) defaults() {
 // Evaluate runs every detector over ep's records (looked up in recs by ID, process keys resolved
 // against all of recs).
 func Evaluate(ep *graph.Episode, recs []forensics.Record, opts Options) []Hit {
+	return EvaluateEvidence(graph.Select(ep, recs), opts)
+}
+
+// EvaluateEvidence is Evaluate over an episode's records already selected (graph.Selector).
+func EvaluateEvidence(ev []forensics.Record, opts Options) []Hit {
 	opts.defaults()
-	ev := graph.Select(ep, recs)
 	var hits []Hit
 	hits = append(hits, newEndpoints(ev, &opts)...)
 	hits = append(hits, bypassClasses(ev, &opts)...)

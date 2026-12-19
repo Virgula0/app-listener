@@ -82,10 +82,15 @@ func Run(ctx context.Context, st store.Store, dataset string, from, to int64) ([
 	}
 	resolved := graph.ResolveProcs(recs)
 	ev := evaluation{st: st, dataset: dataset, past: past, hist: h.idx, detection: detectionIDs(segs),
-		marks: markRecords(resolved), recs: resolved}
+		marks: markRecords(resolved), sel: graph.NewSelector(resolved)}
 	var out []*doc.Finding
 	eps := episode.Build(resolved, episode.Options{})
 	for i := range eps {
+		// A stopping collector cancels: its own final run covers what this one skips.
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		forensics.ReportProgress(ctx, "analyzing episodes", int64(i), int64(len(eps)))
 		f, err := ev.episode(ctx, &eps[i])
 		if err != nil {
 			return out, err
@@ -137,7 +142,7 @@ type evaluation struct {
 	hist      *rules.HistoryIndex
 	detection func(id int64) bool
 	marks     marks
-	recs      []forensics.Record
+	sel       *graph.Selector
 }
 
 // episode evaluates one episode and saves its finding (nil when none, or when every hit grouped).
@@ -146,13 +151,13 @@ func (e *evaluation) episode(ctx context.Context, ep *graph.Episode) (*doc.Findi
 		return nil, nil
 	}
 	hist := e.hist.Before(ep.Start)
-	hits := rules.Evaluate(ep, e.recs, rules.Options{History: hist})
+	ev := e.sel.Select(ep)
+	hits := rules.EvaluateEvidence(ev, rules.Options{History: hist})
 	hits = slices.DeleteFunc(hits, func(h rules.Hit) bool { return !e.claimable(&h, hist) })
 	hits = e.past.seen.fresh(ep, hits, e.marks)
 	if len(hits) == 0 {
 		return nil, nil
 	}
-	ev := graph.Select(ep, e.recs)
 	if len(e.past.ignored) > 0 {
 		hits = unignored(hits, ev, e.past.ignored)
 	}
@@ -160,7 +165,7 @@ func (e *evaluation) episode(ctx context.Context, ep *graph.Episode) (*doc.Findi
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
-	f := explain.Build(ep, e.recs, hits, explain.Options{Dataset: e.dataset})
+	f := explain.BuildEvidence(ep, ev, hits, explain.Options{Dataset: e.dataset})
 	if _, err := e.st.SaveFinding(ctx, &f); err != nil {
 		return nil, err
 	}

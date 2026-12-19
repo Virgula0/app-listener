@@ -10,6 +10,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
 )
 
 // Handler serves one decoded request; the daemon routes dataset ops to the collector and the rest
@@ -52,6 +54,14 @@ func WriteRequest(w io.Writer, req *Request) error {
 func WriteResponse(w io.Writer, resp *Response) error {
 	return writeFrame(w, "OK", resp)
 }
+
+// WriteProgress sends "PROGRESS <k>\n" and the JSON body, before the answer to a request that
+// set Progress.
+func WriteProgress(w io.Writer, p forensics.Progress) error {
+	return writeFrame(w, progressVerb, p)
+}
+
+const progressVerb = "PROGRESS"
 
 // WriteError sends "ERR <reason>\n", line breaks flattened, cut to maxErrLine.
 func WriteError(w io.Writer, reason string) error {
@@ -113,11 +123,29 @@ func RequestAfterHeader(r *bufio.Reader, header string) (*Request, error) {
 	return &req, nil
 }
 
-// ReadResponse reads one daemon frame; an ERR line comes back as *RemoteError.
+// ReadResponse reads one daemon frame; an ERR line comes back as *RemoteError. A PROGRESS frame
+// is malformed here: only ReadResponseProgress, for a request that set Progress, accepts them.
 func ReadResponse(r *bufio.Reader) (*Response, error) {
+	return readResponse(r, nil)
+}
+
+// ReadResponseProgress is ReadResponse that first hands each PROGRESS frame to onProgress.
+func ReadResponseProgress(r *bufio.Reader, onProgress func(forensics.Progress)) (*Response, error) {
+	if onProgress == nil {
+		onProgress = func(forensics.Progress) {}
+	}
+	return readResponse(r, onProgress)
+}
+
+func readResponse(r *bufio.Reader, onProgress func(forensics.Progress)) (*Response, error) {
 	line, err := readLine(r, maxErrLine)
 	if err != nil {
 		return nil, err
+	}
+	for onProgress != nil && strings.HasPrefix(line, progressVerb+" ") {
+		if line, err = readProgress(r, line, onProgress); err != nil {
+			return nil, err
+		}
 	}
 	if line == "ERR" {
 		return nil, &RemoteError{Reason: "refused"}
@@ -137,6 +165,24 @@ func ReadResponse(r *bufio.Reader) (*Response, error) {
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// readProgress reads the body of the PROGRESS frame header opened, hands it to onProgress and
+// returns the next line.
+func readProgress(r *bufio.Reader, header string, onProgress func(forensics.Progress)) (string, error) {
+	if len(header) > maxHeader {
+		return "", fmt.Errorf("%w: header longer than %d bytes", ErrFrame, maxHeader)
+	}
+	n, err := frameLen(header, progressVerb)
+	if err != nil {
+		return "", err
+	}
+	var p forensics.Progress
+	if err := readBody(r, n, &p); err != nil {
+		return "", err
+	}
+	onProgress(p)
+	return readLine(r, maxErrLine)
 }
 
 // ReadHeader reads one header line of at most maxHeader bytes, newline stripped.

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"database/sql"
 	"errors"
 	"os"
@@ -779,4 +780,77 @@ func TestFindings_FilterDatasetEpisode(t *testing.T) {
 	check("episode across datasets", FindingFilter{Episode: "ep-1"}, b1, a1)
 	check("dataset and episode", FindingFilter{Dataset: a.ID, Episode: "ep-1"}, a1)
 	check("dataset limit applies after the filter", FindingFilter{Dataset: a.ID, Limit: 1}, a2)
+}
+
+// Seal hashes a big segment in chunks before its write transaction (ls and appends go on); a row
+// appended meanwhile must still land under the sealed hash, never outside it.
+func TestSeal_RowAppendedDuringWalkIsSealed(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	ds := newDataset(t, s)
+	seg, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(ctx, seg.ID, records(digestBatch+5)); err != nil {
+		t.Fatal(err)
+	}
+	var reports []forensics.Progress
+	sealCtx := forensics.WithProgress(ctx, func(p forensics.Progress) {
+		reports = append(reports, p)
+		if len(reports) == 1 {
+			if err := s.Append(ctx, seg.ID, records(1)); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	sealed, err := s.Seal(sealCtx, seg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealed.Rows != digestBatch+6 {
+		t.Fatalf("sealed %d rows, want %d", sealed.Rows, digestBatch+6)
+	}
+	if err := s.Verify(ctx, ds.ID); err != nil {
+		t.Fatalf("verify after a concurrent append: %v", err)
+	}
+	if len(reports) < 2 || reports[0].Stage != fmt.Sprintf("sealing segment %d", seg.ID) ||
+		reports[0].Done != digestBatch || reports[0].Total != digestBatch+5 {
+		t.Fatalf("progress %+v", reports)
+	}
+}
+
+// Volume groups by the exe's dev:ino, not its name: two binaries named alike stay apart.
+func TestVolume_GroupsByOpExeResource(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	ds := newDataset(t, s)
+	mk := func(kind forensics.Kind, op string, ino uint64, res string) forensics.Record {
+		return forensics.Record{Kind: kind, Op: op, Wall: 1, Exe: forensics.InodeKey{Dev: 1 << 40, Ino: ino},
+			ExePath: "/usr/bin/firefox", Comm: "firefox", Resource: res}
+	}
+	var recs []forensics.Record
+	for range 5 {
+		recs = append(recs, mk(forensics.KindNet, "RECV", 7, ""))
+	}
+	recs = append(recs, mk(forensics.KindNet, "RECV", 8, ""), mk(forensics.KindGuard, "READ", 7, "firefox"),
+		mk(forensics.KindGuard, "READ", 7, "firefox"))
+	collect(t, s, ds.ID, recs)
+	v, err := s.Volume(ctx, ds.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Rows != 8 || len(v.ByOp) != 2 || v.ByOp[0].Op != "RECV" || v.ByOp[0].Rows != 6 {
+		t.Fatalf("by op %+v (rows %d)", v.ByOp, v.Rows)
+	}
+	if len(v.ByExe) != 3 || v.ByExe[0].Rows != 5 || v.ByExe[0].Exe.Ino != 7 || v.ByExe[0].Exe.Dev != 1<<40 ||
+		v.ByExe[0].Comm != "firefox" {
+		t.Fatalf("by exe %+v", v.ByExe)
+	}
+	if len(v.ByResource) != 1 || v.ByResource[0].Resource != "firefox" || v.ByResource[0].Rows != 2 {
+		t.Fatalf("by resource %+v", v.ByResource)
+	}
+	if _, err := s.Volume(ctx, "nope", 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown dataset: %v", err)
+	}
 }

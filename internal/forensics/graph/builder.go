@@ -232,11 +232,40 @@ func (b *builder) countResourceFiles() {
 
 // Select is ep's records from recs, process keys resolved against all of recs, in time order.
 func Select(ep *Episode, recs []forensics.Record) []forensics.Record {
-	want := make(map[int64]bool, len(ep.Records))
-	for _, id := range ep.Records {
-		want[id] = true
+	return NewSelector(recs).Select(ep)
+}
+
+// Selector is Select over one record set for many episodes: it resolves the set once. Per-episode
+// Select over a whole window was quadratic in its size.
+type Selector struct {
+	recs []forensics.Record
+	byID map[int64][]int
+}
+
+// NewSelector resolves recs' process keys (ResolveProcs) and indexes them by ID.
+func NewSelector(recs []forensics.Record) *Selector {
+	s := &Selector{recs: ResolveProcs(recs), byID: make(map[int64][]int, len(recs))}
+	for i := range s.recs {
+		s.byID[s.recs[i].ID] = append(s.byID[s.recs[i].ID], i)
 	}
-	out := slices.DeleteFunc(ResolveProcs(recs), func(r forensics.Record) bool { return !want[r.ID] })
+	return s
+}
+
+// Select is ep's records, in time order.
+func (s *Selector) Select(ep *Episode) []forensics.Record {
+	seen := make(map[int64]bool, len(ep.Records))
+	var idx []int
+	for _, id := range ep.Records {
+		if !seen[id] {
+			seen[id] = true
+			idx = append(idx, s.byID[id]...)
+		}
+	}
+	slices.Sort(idx)
+	out := make([]forensics.Record, len(idx))
+	for i, j := range idx {
+		out[i] = s.recs[j]
+	}
 	SortRecords(out)
 	return out
 }

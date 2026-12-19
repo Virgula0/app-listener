@@ -51,6 +51,10 @@ func (s *IntegrationSuite) stopForensicsDaemon(c testcontainers.Container) strin
 	s.exec(c, []string{"sh", "-c", "pkill -TERM -f 'app-listener daemon' || true"})
 	s.Require().Truef(s.awaitLog(c, "shutdown complete", daemonShutdownTimeout),
 		"daemon did not stop, log:\n%s", s.readDaemonLog(c))
+	// The log line precedes the exit; until then its self guard still refuses forensics.db.
+	code, out := s.exec(c, []string{"sh", "-c", "for i in $(seq 100); do pgrep -f '[a]pp-listener daemon' >/dev/null || " +
+		"exit 0; sleep 0.1; done; exit 1"})
+	s.Require().Equalf(0, code, "daemon still running 10s after shutdown complete: %s", out)
 	for line := range strings.SplitSeq(s.readDaemonLog(c), "\n") {
 		if strings.Contains(line, "forensics: sealed segment") {
 			return line

@@ -139,3 +139,25 @@ func TestFrame_BodyChecks(t *testing.T) {
 		}
 	}
 }
+
+// PROGRESS frames precede the answer only for a request that asked; anywhere else they are
+// malformed (a daemon can't slip frames into a reply that never expects them).
+func TestFrame_ProgressOnlyWhenAsked(t *testing.T) {
+	var buf bytes.Buffer
+	for _, p := range []forensics.Progress{{Stage: "sealing segment 3", Done: 5, Total: 10}, {Stage: "applying retention"}} {
+		if err := WriteProgress(&buf, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteResponse(&buf, &Response{Notes: []string{"done"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got []forensics.Progress
+	resp, err := ReadResponseProgress(reader(buf.String()), func(p forensics.Progress) { got = append(got, p) })
+	if err != nil || len(resp.Notes) != 1 || len(got) != 2 || got[0].Done != 5 || got[1].Stage != "applying retention" {
+		t.Fatalf("progress read: %+v %+v %v", resp, got, err)
+	}
+	if _, err := ReadResponse(reader(buf.String())); !errors.Is(err, ErrFrame) {
+		t.Fatalf("unrequested PROGRESS: %v, want ErrFrame", err)
+	}
+}

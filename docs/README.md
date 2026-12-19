@@ -56,7 +56,8 @@ app-listener
 │   ├── dataset baseline restart        record the baseline again
 │   ├── dataset stop                    seal the current segment
 │   ├── dataset resume ID               append a segment, same phase
-│   ├── dataset ls
+│   ├── dataset ls                      with each dataset's status
+│   ├── dataset stats ID [--top N]      what fills a dataset
 │   ├── dataset rm ID
 │   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
 │   ├── findings ls [--since T] [--severity S]

@@ -3,12 +3,17 @@ package collector
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
@@ -153,5 +158,91 @@ func TestCollector_BaselineCapSwitchesToDetection(t *testing.T) {
 	}
 	if _, seg, err := c.Resume(ctx, ds.ID); err != nil || seg.Phase != store.PhaseDetection {
 		t.Fatalf("resume: %+v, %v; want detection", seg, err)
+	}
+}
+
+// Each analysis covers only the time since the last one that completed (a failed one is
+// retried), never the whole segment again: that window, and every tick, grew without bound.
+func TestCollector_TickAnalyzesOnlyNewTime(t *testing.T) {
+	var mu sync.Mutex
+	var windows [][2]int64
+	ran := make(chan struct{}, 4)
+	analyze := func(_ context.Context, _ store.Store, _ string, from, to int64) ([]*doc.Finding, error) {
+		mu.Lock()
+		windows = append(windows, [2]int64{from, to})
+		n := len(windows)
+		mu.Unlock()
+		ran <- struct{}{}
+		if n == 2 {
+			return nil, errors.New("store busy")
+		}
+		return nil, nil
+	}
+	c, _, _ := newTestCollector(t, noEngines(), analyze)
+	tick := &fakeTicker{c: make(chan struct{})}
+	c.cfg.Tick = func() Ticker { return tick }
+	ctx := context.Background()
+	_, seg, err := c.Start(ctx, store.DatasetConfig{Name: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		tick.c <- struct{}{}
+		<-ran
+	}
+	if _, err := c.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(windows) != 4 {
+		t.Fatalf("analyze ran %d times, want 3 ticks + stop", len(windows))
+	}
+	want := []int64{seg.Start.UnixNano(), windows[0][1], windows[0][1], windows[2][1]}
+	for i, w := range windows {
+		if w[0] != want[i] || w[1] < w[0] {
+			t.Fatalf("run %d window %v, want from %d (all: %v)", i, w, want[i], windows)
+		}
+	}
+}
+
+// A stop reports its stages to the caller, and ls (which never waits for the stop) shows the
+// dataset stopping meanwhile, then idle.
+func TestCollector_StopReportsProgressAndActivity(t *testing.T) {
+	c, _, _ := newTestCollector(t, noEngines(), nil)
+	ctx := context.Background()
+	ds, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := func() *wire.Activity {
+		resp, err := c.Handle(ctx, &wire.Request{Op: wire.OpDatasetLs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.Active
+	}
+	if a := ls(); a == nil || a.Dataset != ds.ID || a.State != wire.StateCollecting {
+		t.Fatalf("collecting activity %+v", a)
+	}
+	var stages []string
+	var during []*wire.Activity
+	stopCtx := forensics.WithProgress(ctx, func(p forensics.Progress) {
+		stages = append(stages, p.Stage)
+		during = append(during, ls())
+	})
+	seg, err := c.Stop(stopCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"stopping the probes", fmt.Sprintf("sealing segment %d", seg.ID), "applying retention"}
+	if !slices.Equal(stages, want) {
+		t.Fatalf("stages %q, want %q", stages, want)
+	}
+	if a := during[1]; a == nil || a.State != wire.StateStopping || a.Progress == nil || a.Progress.Stage != want[1] {
+		t.Fatalf("ls while sealing: %+v", a)
+	}
+	if a := ls(); a != nil {
+		t.Fatalf("activity after stop %+v, want none", a)
 	}
 }

@@ -160,7 +160,7 @@ func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.
 	case wire.OpPing:
 		return &wire.Response{}, nil
 	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm,
-		wire.OpDatasetBaselineStop, wire.OpDatasetBaselineRestart:
+		wire.OpDatasetBaselineStop, wire.OpDatasetBaselineRestart, wire.OpDatasetStats:
 		return r.dataset.Handle(ctx, req)
 	}
 	if r.analysis == nil {
@@ -197,7 +197,12 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 		if req.Op != wire.OpPing {
 			log.Infof("daemon: control: forensics %s", logging.SanitizeText(req.Op))
 		}
-		resp, herr := h.Handle(ctx, req)
+		hctx := ctx
+		if req.Progress {
+			hctx = forensics.WithProgress(ctx, progressWriter(conn))
+		}
+		resp, herr := h.Handle(hctx, req)
+		_ = conn.SetDeadline(time.Now().Add(controlSelectTimeout))
 		if herr != nil {
 			err = wire.WriteError(conn, herr.Error())
 		} else {
@@ -208,6 +213,31 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 		}
 		if header, err = wire.ReadHeader(reader); err != nil {
 			return
+		}
+	}
+}
+
+// progressInterval spaces PROGRESS frames; a new stage is always sent.
+const progressInterval = 250 * time.Millisecond
+
+// progressWriter sends PROGRESS frames on conn, each restarting the deadline: a long stop keeps
+// its connection for as long as it reports. Called only from the request's handler (rotations
+// run on the writer goroutine while the handler waits), but locked all the same.
+func progressWriter(conn net.Conn) func(forensics.Progress) {
+	var mu sync.Mutex
+	var last time.Time
+	var stage string
+	failed := false
+	return func(p forensics.Progress) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failed || (p.Stage == stage && time.Since(last) < progressInterval) {
+			return
+		}
+		last, stage = time.Now(), p.Stage
+		_ = conn.SetDeadline(last.Add(controlSelectTimeout))
+		if err := wire.WriteProgress(conn, p); err != nil {
+			failed = true
 		}
 	}
 }

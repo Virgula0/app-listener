@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/collector"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
@@ -263,5 +264,43 @@ func TestForensicsRouter_BaselineVerbsSwitchPhase(t *testing.T) {
 		t.Fatalf("baseline restart: %+v", back)
 	}
 	fc.do(&wire.Request{Op: wire.OpDatasetStop})
+	send(t, c, "END\n")
+}
+
+type progressHandler struct{}
+
+func (progressHandler) Handle(ctx context.Context, _ *wire.Request) (*wire.Response, error) {
+	forensics.ReportProgress(ctx, "sealing segment 1", 1, 3)
+	forensics.ReportProgress(ctx, "sealing segment 1", 2, 3) // inside progressInterval: dropped
+	forensics.ReportProgress(ctx, "applying retention", 0, 0)
+	return &wire.Response{Notes: []string{"sealed"}}, nil
+}
+
+// A request that asked for progress gets the handler's stages (throttled within one stage) before
+// its answer; one that did not gets the answer alone.
+func TestControl_ForensicsProgressFramesOnlyWhenAsked(t *testing.T) {
+	c, r := serveAuthed(t, forensicsCS(progressHandler{}))
+	send(t, c, "AUTH\nright\n")
+	if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "OK") {
+		t.Fatalf("right password got %q", line)
+	}
+	frame := func(progress bool) string {
+		var b bytes.Buffer
+		if err := wire.WriteRequest(&b, &wire.Request{Op: wire.OpDatasetStop, Progress: progress}); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	send(t, c, frame(true))
+	var stages []string
+	resp, err := wire.ReadResponseProgress(r, func(p forensics.Progress) { stages = append(stages, p.Stage) })
+	if err != nil || len(resp.Notes) != 1 || !reflect.DeepEqual(stages, []string{"sealing segment 1", "applying retention"}) {
+		t.Fatalf("with progress: %+v %q %v", resp, stages, err)
+	}
+	send(t, c, frame(false))
+	if resp, err = wire.ReadResponse(r); err != nil || len(resp.Notes) != 1 {
+		t.Fatalf("without progress: %+v %v", resp, err)
+	}
 	send(t, c, "END\n")
 }

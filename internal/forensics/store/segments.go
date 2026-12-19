@@ -271,24 +271,48 @@ type rowDigest struct {
 	first, last int64
 }
 
-// digestRows is sha256 over the segment's rows as stored, chained to g.prev (git-style).
-func digestRows(ctx context.Context, q querier, g *segmentRow) (rowDigest, error) {
+// digestBatch bounds one read of digestRows: outside a transaction each chunk holds the store's
+// one connection only that long, so appends and ls go on while a big segment is hashed.
+const digestBatch = 20_000
+
+// digestRows is sha256 over the segment's rows as stored, chained to g.prev (git-style). stage
+// names the walk in progress reports (rows done of the segment's row count).
+func digestRows(ctx context.Context, q querier, g *segmentRow, stage string) (rowDigest, error) {
 	var d rowDigest
-	rows, err := q.QueryContext(ctx, `SELECT `+recordCols+` FROM records WHERE segment = ? ORDER BY id`, g.id)
-	if err != nil {
-		return d, err
-	}
-	defer rows.Close()
 	h := sha256.New()
 	e := integrity.NewEncoder(h)
 	e.String("app-listener forensics rows v1")
 	e.Bytes(g.prev)
 	e.String(g.dataset)
 	e.Int(g.id)
+	for {
+		n, err := digestChunk(ctx, q, g.id, e, &d)
+		if err != nil {
+			return d, err
+		}
+		forensics.ReportProgress(ctx, stage, d.n, max(g.rows, d.n))
+		if n < digestBatch {
+			break
+		}
+	}
+	e.Int(d.n)
+	d.sum = h.Sum(nil)
+	return d, nil
+}
+
+// digestChunk encodes the next chunk of segment's rows after d.last into e.
+func digestChunk(ctx context.Context, q querier, segment int64, e *integrity.Encoder, d *rowDigest) (int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+recordCols+` FROM records WHERE segment = ? AND id > ? ORDER BY id
+		LIMIT ?`, segment, d.last, digestBatch)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
 	for rows.Next() {
 		r, err := scanRecord(rows)
 		if err != nil {
-			return d, err
+			return n, err
 		}
 		if d.first == 0 {
 			d.first = r.ID
@@ -298,50 +322,79 @@ func digestRows(ctx context.Context, q querier, g *segmentRow) (rowDigest, error
 		encodeRecord(e, &r)
 		d.size += e.Len() - before
 		d.n++
+		n++
 	}
-	if err := rows.Err(); err != nil {
-		return d, err
-	}
-	e.Int(d.n)
-	d.sum = h.Sum(nil)
-	return d, nil
+	return n, rows.Err()
 }
 
 // Seal closes the open segment: its hash chains to the dataset's verified head, the MAC binds
-// both, and the head advances.
+// both, and the head advances. The rows are hashed before the write transaction (a long segment
+// would hold the store for the whole walk); the transaction re-checks that the head and the rows
+// are still what was hashed (rows are append-only: same count and last id = same rows) and
+// otherwise hashes again inside it.
 func (s *DB) Seal(ctx context.Context, segment int64) (Segment, error) {
+	pre, err := openSegment(ctx, s.db, segment)
+	if err != nil {
+		return Segment{}, err
+	}
+	d, err := s.verifiedDataset(ctx, s.db, pre.dataset)
+	if err != nil {
+		return Segment{}, err
+	}
+	pre.prev = d.head
+	stage := fmt.Sprintf("sealing segment %d", segment)
+	dg, err := digestRows(ctx, s.db, &pre, stage)
+	if err != nil {
+		return Segment{}, err
+	}
 	var out Segment
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		g, err := openSegment(ctx, tx, segment)
-		if err != nil {
-			return err
-		}
-		d, err := s.verifiedDataset(ctx, tx, g.dataset)
-		if err != nil {
-			return err
-		}
-		g.prev = d.head
-		dg, err := digestRows(ctx, tx, &g)
-		if err != nil {
-			return err
-		}
-		g.hash, g.rows, g.size = dg.sum, dg.n, dg.size
-		g.end = max(s.now().UnixNano(), g.start)
-		g.mac = s.key.MAC(g.macMessage())
-		if _, err := tx.ExecContext(ctx, `UPDATE segments SET end_ns = ?, rows = ?, size = ?, prev = ?, hash = ?,
-			mac = ?, sealed = 1 WHERE id = ?`, g.end, g.rows, g.size, g.prev, g.hash, g.mac, g.id); err != nil {
-			return err
-		}
-		d.head = g.hash
-		if err := s.saveDatasetChain(ctx, tx, &d); err != nil {
-			return err
-		}
-		g.sealed = true
-		out = g.public()
-		out.FirstID, out.LastID = dg.first, dg.last
-		return nil
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		out, err = s.sealTx(ctx, tx, segment, pre.prev, &dg, stage)
+		return err
 	})
 	return out, err
+}
+
+// sealTx seals segment inside tx with dg, hashed against prev before the transaction; it hashes
+// again when the head moved or rows were appended since.
+func (s *DB) sealTx(ctx context.Context, tx *sql.Tx, segment int64, prev []byte, dg *rowDigest, stage string,
+) (Segment, error) {
+	g, err := openSegment(ctx, tx, segment)
+	if err != nil {
+		return Segment{}, err
+	}
+	d, err := s.verifiedDataset(ctx, tx, g.dataset)
+	if err != nil {
+		return Segment{}, err
+	}
+	g.prev = d.head
+	var n, last int64
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(id), 0) FROM records WHERE segment = ?`,
+		segment).Scan(&n, &last)
+	if err != nil {
+		return Segment{}, err
+	}
+	if !bytes.Equal(g.prev, prev) || n != dg.n || last != dg.last {
+		if *dg, err = digestRows(ctx, tx, &g, stage); err != nil {
+			return Segment{}, err
+		}
+	}
+	g.hash, g.rows, g.size = dg.sum, dg.n, dg.size
+	g.end = max(s.now().UnixNano(), g.start)
+	g.mac = s.key.MAC(g.macMessage())
+	if _, err = tx.ExecContext(ctx, `UPDATE segments SET end_ns = ?, rows = ?, size = ?, prev = ?, hash = ?,
+		mac = ?, sealed = 1 WHERE id = ?`, g.end, g.rows, g.size, g.prev, g.hash, g.mac, g.id); err != nil {
+		return Segment{}, err
+	}
+	d.head = g.hash
+	err = s.saveDatasetChain(ctx, tx, &d)
+	if err != nil {
+		return Segment{}, err
+	}
+	g.sealed = true
+	out := g.public()
+	out.FirstID, out.LastID = dg.first, dg.last
+	return out, nil
 }
 
 // Segments lists dataset's segments, oldest first, with their record id ranges.
@@ -407,7 +460,7 @@ func (s *DB) checkSegment(ctx context.Context, q querier, g *segmentRow, expecte
 }
 
 func checkRows(ctx context.Context, q querier, g *segmentRow) error {
-	dg, err := digestRows(ctx, q, g)
+	dg, err := digestRows(ctx, q, g, fmt.Sprintf("verifying segment %d", g.id))
 	if err != nil {
 		return err
 	}

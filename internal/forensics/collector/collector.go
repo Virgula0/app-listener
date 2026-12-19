@@ -107,6 +107,10 @@ type Collector struct {
 	active *run
 	closed bool
 
+	// act is what ls reports; its own lock, since a stop holds mu for the whole seal.
+	actMu sync.Mutex
+	act   *wire.Activity
+
 	logMu  sync.Mutex
 	logged map[int64]bool
 }
@@ -119,6 +123,12 @@ func New(cfg *Config) *Collector {
 	}
 	return c
 }
+
+// dataset stats list sizes.
+const (
+	defaultStatsTop = 15
+	maxStatsTop     = 200
+)
 
 var (
 	errCollecting = errors.New("a dataset is already collecting: stop it first")
@@ -162,17 +172,32 @@ func (c *Collector) Handle(ctx context.Context, req *wire.Request) (*wire.Respon
 		if err != nil {
 			return nil, err
 		}
-		return &wire.Response{Datasets: all}, nil
+		return &wire.Response{Datasets: all, Active: c.activity()}, nil
 	case wire.OpDatasetRm:
 		return &wire.Response{}, c.remove(ctx, req.Dataset)
+	case wire.OpDatasetStats:
+		return c.stats(ctx, req)
 	}
 	return nil, fmt.Errorf("unknown dataset op %q", req.Op)
+}
+
+func (c *Collector) stats(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	top := req.Limit
+	if top <= 0 || top > maxStatsTop {
+		top = defaultStatsTop
+	}
+	v, err := c.cfg.Store.Volume(ctx, req.Dataset, top)
+	if err != nil {
+		return nil, err
+	}
+	return &wire.Response{Volume: &v}, nil
 }
 
 // Start creates a dataset and begins its first segment.
 func (c *Collector) Start(ctx context.Context, cfg store.DatasetConfig) (store.Dataset, store.Segment, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.settleLocked()
 	if err := c.readyLocked(ctx); err != nil {
 		return store.Dataset{}, store.Segment{}, err
 	}
@@ -193,6 +218,7 @@ func (c *Collector) Resume(ctx context.Context, id string) (store.Dataset, store
 func (c *Collector) resume(ctx context.Context, id string) (store.Dataset, store.Segment, []string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.settleLocked()
 	if err := c.readyLocked(ctx); err != nil {
 		return store.Dataset{}, store.Segment{}, nil, err
 	}
@@ -243,6 +269,7 @@ func (c *Collector) switchLocked(ctx context.Context, to store.Phase) (store.Dat
 	if r == nil {
 		return store.Dataset{}, store.Segment{}, nil, errIdle
 	}
+	defer c.settleLocked()
 	if store.Phase(r.phase.Load()) == to { //nolint:gosec // a Phase
 		return store.Dataset{}, store.Segment{}, nil, fmt.Errorf("the dataset is already in its %s phase", to)
 	}
@@ -259,7 +286,7 @@ func (c *Collector) switchLocked(ctx context.Context, to store.Phase) (store.Dat
 			"will raise findings the first time they connect", time.Duration(ds.BaselineSec)*time.Second,
 			forensics.BaselineWarnBelow))
 	}
-	res := r.switchPhase(to)
+	res := r.switchPhase(c.track(ctx, r.ds, wire.StateSwitching), to)
 	if res.err != nil {
 		if res.sealed.ID != 0 {
 			c.abortLocked(r)
@@ -270,6 +297,44 @@ func (c *Collector) switchLocked(ctx context.Context, to store.Phase) (store.Dat
 		res.sealed.ID, res.sealed.Rows, res.sealed.Drops, res.sealed.Hash))
 	out, err := c.cfg.Store.Dataset(ctx, r.ds)
 	return out, res.opened, notes, err
+}
+
+// track marks ds as in state (ls) and returns ctx with its progress also shown there; the caller
+// holds mu and defers settleLocked.
+func (c *Collector) track(ctx context.Context, ds, state string) context.Context {
+	c.setActivity(&wire.Activity{Dataset: ds, State: state})
+	return forensics.WithProgress(ctx, func(p forensics.Progress) {
+		c.actMu.Lock()
+		defer c.actMu.Unlock()
+		if c.act != nil && c.act.Dataset == ds {
+			c.act.Progress = &p
+		}
+	})
+}
+
+// settleLocked sets the activity back to what c.active says, once a tracked op ends.
+func (c *Collector) settleLocked() {
+	if c.active == nil {
+		c.setActivity(nil)
+		return
+	}
+	c.setActivity(&wire.Activity{Dataset: c.active.ds, State: wire.StateCollecting})
+}
+
+func (c *Collector) setActivity(a *wire.Activity) {
+	c.actMu.Lock()
+	defer c.actMu.Unlock()
+	c.act = a
+}
+
+func (c *Collector) activity() *wire.Activity {
+	c.actMu.Lock()
+	defer c.actMu.Unlock()
+	if c.act == nil {
+		return nil
+	}
+	a := *c.act
+	return &a
 }
 
 // abort tears down a run whose phase switch sealed its segment but could not open the next.
@@ -308,7 +373,7 @@ func (c *Collector) readyLocked(ctx context.Context) error {
 		if err := c.cfg.Store.NoteDegraded(ctx, ds.Open, probeInterrupted); err != nil {
 			return fmt.Errorf("dataset %s: marking interrupted segment %d: %w", ds.ID, ds.Open, err)
 		}
-		if _, err := c.cfg.Store.Seal(ctx, ds.Open); err != nil {
+		if _, err := c.cfg.Store.Seal(c.track(ctx, ds.ID, wire.StateStopping), ds.Open); err != nil {
 			return fmt.Errorf("dataset %s: sealing interrupted segment %d: %w", ds.ID, ds.Open, err)
 		}
 		log.Warnf("forensics: sealed segment %d of dataset %s, left open by an interrupted run", ds.Open, ds.ID)
@@ -321,6 +386,7 @@ func (c *Collector) openLocked(ctx context.Context, id string, phase store.Phase
 	if err != nil {
 		return store.Dataset{}, store.Segment{}, err
 	}
+	forensics.ReportProgress(c.track(ctx, id, wire.StateStarting), "attaching the probes", 0, 0)
 	c.active = c.begin(id, &seg)
 	ds, err := c.cfg.Store.Dataset(ctx, id)
 	if err != nil {
@@ -337,6 +403,7 @@ func (c *Collector) Stop(ctx context.Context) (store.Segment, error) {
 	if c.active == nil {
 		return store.Segment{}, errIdle
 	}
+	defer c.settleLocked()
 	return c.stopLocked(ctx)
 }
 
@@ -348,6 +415,7 @@ func (c *Collector) Close() {
 	if c.active == nil {
 		return
 	}
+	defer c.settleLocked()
 	if _, err := c.stopLocked(context.Background()); err != nil {
 		log.Errorf("forensics: sealing the open segment at shutdown: %v", err)
 	}
@@ -355,13 +423,16 @@ func (c *Collector) Close() {
 
 func (c *Collector) stopLocked(ctx context.Context) (store.Segment, error) {
 	r := c.active
+	ctx = c.track(ctx, r.ds, wire.StateStopping)
 	c.active = nil
+	forensics.ReportProgress(ctx, "stopping the probes", 0, 0)
 	r.end()
 	c.analyze(ctx, r)
 	seg, err := c.cfg.Store.Seal(ctx, r.seg.Load())
 	if err != nil {
 		return store.Segment{}, err
 	}
+	forensics.ReportProgress(ctx, "applying retention", 0, 0)
 	c.prune(ctx, r.ds)
 	log.Infof("forensics: sealed segment %d of dataset %s (%d rows, %d dropped, degraded: %s)", seg.ID, r.ds,
 		seg.Rows, seg.Drops, degradedText(seg.Degraded))
@@ -396,16 +467,22 @@ func (c *Collector) remove(ctx context.Context, id string) error {
 	return c.cfg.Store.RemoveDataset(ctx, id)
 }
 
-// analyze runs the analysis over r's segment so far and reports each finding seen first now.
+// analyze runs the analysis over what r collected since the last run that completed (Analyze's
+// lookback rebuilds episodes open at that point) and reports each finding seen first now. Never
+// from the segment's start: that window grows without bound, and so does every tick.
 func (c *Collector) analyze(ctx context.Context, r *run) {
 	if c.cfg.Analyze == nil {
 		return
 	}
-	found, err := c.cfg.Analyze(ctx, c.cfg.Store, r.ds, r.start, time.Now().UnixNano())
+	to := time.Now().UnixNano()
+	found, err := c.cfg.Analyze(ctx, c.cfg.Store, r.ds, r.analyzed.Load(), to)
 	if err != nil {
-		log.Warnf("forensics: analyzing dataset %s: %v", r.ds, err)
+		if ctx.Err() == nil {
+			log.Warnf("forensics: analyzing dataset %s: %v", r.ds, err)
+		}
 		return
 	}
+	r.analyzed.Store(to)
 	for _, f := range found {
 		if f != nil && c.firstSight(f.ID) && c.cfg.OnFinding != nil {
 			c.cfg.OnFinding(f)
@@ -428,9 +505,11 @@ type run struct {
 	c  *Collector
 	ds string
 	// seg and phase change only on the writer (rotate); 0 = no segment after a failed rotation.
-	seg       atomic.Int64
-	phase     atomic.Uint32
-	start     int64
+	seg   atomic.Int64
+	phase atomic.Uint32
+	start int64
+	// analyzed: wall ns the last completed analysis reached (start before any).
+	analyzed  atomic.Int64
 	resources []string
 	env       *Env
 	selfPID   uint32

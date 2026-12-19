@@ -28,6 +28,7 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		writer: make(chan struct{}), ticker: make(chan struct{}), rotations: make(chan rotation)}
 	r.seg.Store(seg.ID)
 	r.phase.Store(uint32(seg.Phase))
+	r.analyzed.Store(r.start)
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.env = &Env{BootID: c.cfg.BootID, FileKey: c.cfg.FileKey, ResourceOf: resourceOf(resources)}
 	if r.env.FileKey == nil {
@@ -191,7 +192,7 @@ func (r *run) write() {
 			r.flush(batch)
 			batch = make([]forensics.Record, 0, batchSize)
 			r.flushDrops()
-			rot.done <- r.rotate(rot.phase)
+			rot.done <- r.rotate(rot.ctx, rot.phase)
 		case rec, ok := <-r.in:
 			if !ok {
 				r.flush(batch)
@@ -291,6 +292,8 @@ func (r *run) tick() {
 
 // rotation asks the writer to seal the open segment and open one of phase in its place.
 type rotation struct {
+	// ctx carries the caller's progress reporter only: a rotation is never canceled half-way.
+	ctx   context.Context
 	phase store.Phase
 	done  chan rotated
 }
@@ -302,8 +305,8 @@ type rotated struct {
 
 // switchPhase runs a rotation on the writer, so no batch lands in the wrong segment; producers
 // keep queueing meanwhile (a full queue drops and counts, as always).
-func (r *run) switchPhase(phase store.Phase) rotated {
-	rot := rotation{phase: phase, done: make(chan rotated, 1)}
+func (r *run) switchPhase(ctx context.Context, phase store.Phase) rotated {
+	rot := rotation{ctx: context.WithoutCancel(ctx), phase: phase, done: make(chan rotated, 1)}
 	select {
 	case r.rotations <- rot:
 	case <-r.writer:
@@ -315,8 +318,7 @@ func (r *run) switchPhase(phase store.Phase) rotated {
 // rotate seals the open segment and opens the next. Writer goroutine only. If the open fails the
 // run has no segment: it keeps segment id 0 (every append fails and counts as drops) until the
 // collector tears it down.
-func (r *run) rotate(phase store.Phase) rotated {
-	ctx := context.Background()
+func (r *run) rotate(ctx context.Context, phase store.Phase) rotated {
 	sealed, err := r.c.cfg.Store.Seal(ctx, r.seg.Load())
 	if err != nil {
 		return rotated{err: fmt.Errorf("sealing segment %d: %w", r.seg.Load(), err)}
@@ -357,7 +359,7 @@ func (r *run) enforceBaselineCap() {
 		return
 	}
 	log.Warnf("forensics: dataset %s: the baseline %s; switching to detection", r.ds, why)
-	if res := r.switchPhase(store.PhaseDetection); res.err != nil {
+	if res := r.switchPhase(context.Background(), store.PhaseDetection); res.err != nil {
 		log.Errorf("forensics: dataset %s: ending the baseline: %v", r.ds, res.err)
 		if res.opened.ID == 0 && res.sealed.ID != 0 {
 			go r.c.abort(r)

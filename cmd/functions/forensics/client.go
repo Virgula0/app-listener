@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/logging"
 	"github.com/Virgula0/app-listener/internal/protected"
@@ -30,6 +31,7 @@ const (
 // session is one authenticated forensics connection (editprotected.ForensicsSession).
 type session interface {
 	Do(req *wire.Request) (*wire.Response, error)
+	DoProgress(req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error)
 	Close() error
 }
 
@@ -72,6 +74,16 @@ func gate() error {
 
 // exchange sends req over one authenticated session and prints the daemon's notes to stderr.
 func exchange(cmd *cobra.Command, req *wire.Request) (*wire.Response, error) {
+	return exchangeWith(cmd, req, false)
+}
+
+// exchangeProgress is exchange for a long dataset op: the daemon reports its stages, drawn on a
+// terminal stderr, and each report keeps the session inside its deadline.
+func exchangeProgress(cmd *cobra.Command, req *wire.Request) (*wire.Response, error) {
+	return exchangeWith(cmd, req, true)
+}
+
+func exchangeWith(cmd *cobra.Command, req *wire.Request, progress bool) (*wire.Response, error) {
 	if err := gate(); err != nil {
 		return nil, err
 	}
@@ -84,7 +96,14 @@ func exchange(cmd *cobra.Command, req *wire.Request) (*wire.Response, error) {
 		return nil, err
 	}
 	defer func() { _ = s.Close() }()
-	resp, err := s.Do(req)
+	var resp *wire.Response
+	if progress {
+		line := newProgressLine(cmd.ErrOrStderr())
+		resp, err = s.DoProgress(req, line.update)
+		line.finish()
+	} else {
+		resp, err = s.Do(req)
+	}
 	if err != nil {
 		return nil, err
 	}

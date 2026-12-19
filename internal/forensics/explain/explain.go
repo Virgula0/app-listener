@@ -35,10 +35,14 @@ var severityRank = map[doc.Severity]int{
 // Build is the finding for hits on ep; recs must hold ep's records (and may hold more, for
 // process-key resolution).
 func Build(ep *graph.Episode, recs []forensics.Record, hits []rules.Hit, opts Options) doc.Finding {
+	return BuildEvidence(ep, graph.Select(ep, recs), hits, opts)
+}
+
+// BuildEvidence is Build over ep's records already selected (graph.Selector).
+func BuildEvidence(ep *graph.Episode, ev []forensics.Record, hits []rules.Hit, opts Options) doc.Finding {
 	if opts.Classify == nil {
 		opts.Classify = graph.DefaultClassify
 	}
-	ev := graph.Select(ep, recs)
 	byID := make(map[int64]*forensics.Record, len(ev))
 	for i := range ev {
 		byID[ev[i].ID] = &ev[i]

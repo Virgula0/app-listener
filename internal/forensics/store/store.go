@@ -185,6 +185,8 @@ type Store interface {
 	Prune(ctx context.Context, dataset string, now time.Time) (removed int, err error)
 
 	Records(ctx context.Context, q Query) ([]forensics.Record, error)
+	// Volume groups dataset's rows (what fills it), at most top groups per list.
+	Volume(ctx context.Context, dataset string, top int) (Volume, error)
 
 	SaveFinding(ctx context.Context, f *doc.Finding) (int64, error)
 	Finding(ctx context.Context, id int64) (*doc.Finding, error)

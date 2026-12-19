@@ -31,7 +31,7 @@ func TestForensicsCmd_Tree(t *testing.T) {
 	root := newForensicsCmd()
 	require.Equal(t, "forensics", root.Name())
 	require.Equal(t, []string{"analyze", "dataset", "findings", "report", "verdict"}, subNames(root))
-	require.Equal(t, []string{"baseline", "ls", "resume", "rm", "start", "stop"}, subNames(find(t, root, "dataset")))
+	require.Equal(t, []string{"baseline", "ls", "resume", "rm", "start", "stats", "stop"}, subNames(find(t, root, "dataset")))
 	require.Equal(t, []string{"restart", "stop"}, subNames(find(t, root, "dataset", "baseline")))
 	require.Equal(t, []string{"ls"}, subNames(find(t, root, "findings")))
 	require.Equal(t, []string{"dataset", "episode", "finding"}, subNames(find(t, root, "report")))

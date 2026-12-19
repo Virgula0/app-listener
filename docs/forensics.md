@@ -37,7 +37,8 @@ app-listener forensics
 │   │   └── restart                        go back to recording the baseline
 │   ├── stop                               seal the segment being collected
 │   ├── resume ID                          append a new segment, in the phase it was in
-│   ├── ls                                 list the datasets
+│   ├── ls                                 list the datasets, with what each one is doing
+│   ├── stats ID [--top N]                 show what fills a dataset
 │   └── rm ID                              remove a dataset
 ├── analyze [--dataset D] [--finding N]   investigate findings interactively
 │     [--serve[=host:port] --user U --password P [--tls-cert F --tls-key F]]
@@ -115,11 +116,34 @@ it connects.
 overflow, never hidden) and its hash, plus any probe that would not attach (collection went on
 without it).
 
-`dataset ls` lists each dataset's name, id, creation time, phase (`baseline` or `detection`), the
-baseline time so far against its cap (`2h5m/14d`), segments, rows, size on disk, hash, the segment
-being collected (`OPEN`, `-` when none) and how many segments retention or the size cap removed
-(`PRUNED`). A pruned segment's events are deleted; its sealed hash stays in the chain, so the rest
-still verifies.
+`start`, `resume`, `stop` and the `baseline` verbs show their progress on the terminal while the
+daemon works: stopping the probes, analyzing the last events, sealing (rows hashed so far against
+the segment's rows), applying retention. A stop takes longer the bigger the segment, since sealing
+hashes every row. The command waits as long as the daemon keeps reporting; it gives up only after
+5 minutes without a report. Progress goes to stderr, and only when stderr is a terminal.
+
+`dataset ls` lists each dataset's name, id, status, creation time, phase (`baseline` or
+`detection`), the baseline time so far against its cap (`2h5m/14d`), segments, rows, size, hash,
+the segment being collected (`OPEN`, `-` when none) and how many segments retention or the size cap
+removed (`PRUNED`). A pruned segment's events are deleted; its sealed hash stays in the chain, so
+the rest still verifies. `SIZE` is the rows' canonical encoding (what the size cap counts), not the
+database file.
+
+`STATUS` is one of:
+
+| Status | Meaning |
+|---|---|
+| `collecting` | The daemon is recording into this dataset. |
+| `starting`, `switching phase` | `start`/`resume` is attaching the probes, or a `baseline` verb is sealing one segment and opening the next. |
+| `stopping: <stage> N%` | A `stop` is under way. `ls` answers while it runs, from another terminal. |
+| `interrupted` | The daemon stopped (or was killed) while collecting. The open segment is sealed, marked `interrupted`, at the next `start` or `resume`. |
+| `stopped` | Nothing is being collected. |
+
+`dataset stats ID` shows what fills a dataset: its rows grouped by kind and op, by program
+(keyed on the executable's `dev:ino`; the name is one row's, display only) and op, and by resource
+and op, each with its share of the rows. `--top N` sets the groups per table (default 15, at most
+200). It reads the whole dataset, so on a big one it takes a few seconds, and collection queues
+behind it meanwhile.
 
 `dataset rm ID` removes the dataset with its segments, findings and verdicts. It is refused while
 the dataset is collecting: `stop` it first.
@@ -135,8 +159,10 @@ the dataset is collecting: `stop` it first.
 
 ## Findings
 
-The daemon runs its deterministic rules over the dataset being collected periodically and when
-the segment is sealed, and stores the findings.
+The daemon runs its deterministic rules over the dataset being collected every minute and when
+the segment is sealed, and stores the findings. Each run covers the events since the last one plus
+the episode window before them (10 minutes), so an episode that spans two runs is judged whole and
+its finding saved once.
 
 ```bash
 sudo app-listener forensics findings ls --since 7d --severity high

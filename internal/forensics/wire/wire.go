@@ -2,6 +2,7 @@
 // succeeded (forensics data discloses protected paths), as phase 2 of a connection:
 //
 //	client -> FORENSICS <n>\n<n bytes: JSON Request>
+//	server -> [PROGRESS <k>\n<k bytes: JSON forensics.Progress>]... (only if Request.Progress)
 //	server -> OK <m>\n<m bytes: JSON Response> | ERR <reason>\n
 //	... more FORENSICS frames on the same connection ...
 //	client -> END\n
@@ -31,6 +32,8 @@ const (
 	OpDatasetResume = "dataset_resume"
 	OpDatasetLs     = "dataset_ls"
 	OpDatasetRm     = "dataset_rm"
+	// OpDatasetStats groups a dataset's rows by op, exe and resource (what fills it).
+	OpDatasetStats = "dataset_stats"
 	// OpDatasetBaselineStop ends the collecting dataset's baseline (detection follows, still
 	// collecting); OpDatasetBaselineRestart goes back to the baseline.
 	OpDatasetBaselineStop    = "dataset_baseline_stop"
@@ -75,7 +78,25 @@ type Request struct {
 	Limit         int                `json:"limit,omitempty"`
 	// Format is OpReport's html | csv | json | yaml; the client writes the bytes (safeio).
 	Format string `json:"format,omitempty"`
+	// Progress asks for PROGRESS frames while a long op runs (each one also restarts the deadline).
+	Progress bool `json:"progress,omitempty"`
 }
+
+// Activity is what the collector is doing with one dataset (dataset ls's STATUS column).
+type Activity struct {
+	Dataset string `json:"dataset"`
+	// State is StateCollecting, StateStarting, StateSwitching or StateStopping.
+	State    string              `json:"state"`
+	Progress *forensics.Progress `json:"progress,omitempty"`
+}
+
+// Activity states.
+const (
+	StateCollecting = "collecting"
+	StateStarting   = "starting"
+	StateSwitching  = "switching phase"
+	StateStopping   = "stopping"
+)
 
 // Response is one server frame.
 type Response struct {
@@ -89,4 +110,8 @@ type Response struct {
 	// Report is OpReport's rendered document.
 	Report []byte   `json:"report,omitempty"`
 	Notes  []string `json:"notes,omitempty"`
+	// Active is dataset ls's collector activity; nil when no dataset collects.
+	Active *Activity `json:"active,omitempty"`
+	// Volume is OpDatasetStats's answer.
+	Volume *store.Volume `json:"volume,omitempty"`
 }

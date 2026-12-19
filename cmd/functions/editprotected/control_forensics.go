@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -57,6 +58,23 @@ func startForensics(s *liveSession, password string) (*ForensicsSession, error) 
 // Do sends one request and reads its answer. An ERR line comes back as *wire.RemoteError and
 // leaves the session usable; any other error ends it.
 func (f *ForensicsSession) Do(req *wire.Request) (*wire.Response, error) {
+	return f.do(req, nil)
+}
+
+// DoProgress is Do with req.Progress set: onProgress sees each PROGRESS frame, and each one
+// restarts forensicsTimeout (a long stop or start holds the session as long as it reports).
+func (f *ForensicsSession) DoProgress(req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error) {
+	r := *req
+	r.Progress = true
+	return f.do(&r, func(p forensics.Progress) {
+		_ = f.s.conn.SetDeadline(time.Now().Add(forensicsTimeout))
+		if onProgress != nil {
+			onProgress(p)
+		}
+	})
+}
+
+func (f *ForensicsSession) do(req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.s.conn == nil || f.broken {
@@ -72,7 +90,13 @@ func (f *ForensicsSession) Do(req *wire.Request) (*wire.Response, error) {
 		f.broken = true
 		return nil, fmt.Errorf("sending the forensics request: %w", err)
 	}
-	resp, err := wire.ReadResponse(f.s.r)
+	var resp *wire.Response
+	var err error
+	if req.Progress {
+		resp, err = wire.ReadResponseProgress(f.s.r, onProgress)
+	} else {
+		resp, err = wire.ReadResponse(f.s.r)
+	}
 	if err != nil {
 		if _, remote := errors.AsType[*wire.RemoteError](err); !remote {
 			f.broken = true
