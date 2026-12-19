@@ -857,10 +857,9 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/kwalletd5": nil, "/usr/bin/kwalletd6": nil, "/usr/bin/kwalletmanager5": nil, "/usr/bin/kwalletmanager6": nil}},
 
 	// --- VPNs ---------------------------------------------------------------------
-	{Name: "NordVPN home datadir", RelPaths: []string{".config/nordvpn"},
-		Whitelist: map[string][]string{"/usr/bin/nordvpn": nil}},
-	{Name: "NordVPN common root files", AbsPaths: []string{"/var/lib/nordvpn/data"},
-		Whitelist: map[string][]string{"/usr/bin/nordvpn": nil}},
+	// NordVpn does not save the data anymore in ~/.config/nordvpn
+	{Name: "NordVPN", AbsPaths: []string{"/var/lib/nordvpn/data"},
+		Whitelist: map[string][]string{"/usr/sbin/nordvpnd": nil}},
 	{Name: "Mullvad VPN config", RelPaths: []string{".config/mullvad"},
 		Whitelist: map[string][]string{"/usr/bin/mullvad": nil}},
 	// A Python app: its lines never match (see Google Cloud SDK).
