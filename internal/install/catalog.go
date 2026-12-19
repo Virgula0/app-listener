@@ -857,7 +857,7 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/kwalletd5": nil, "/usr/bin/kwalletd6": nil, "/usr/bin/kwalletmanager5": nil, "/usr/bin/kwalletmanager6": nil}},
 
 	// --- VPNs ---------------------------------------------------------------------
-	{Name: "NordVPN config", RelPaths: []string{".config/nordvpn"},
+	{Name: "NordVPN config", RelPaths: []string{".config/nordvpn", "/var/lib/nordvpn/data"},
 		Whitelist: map[string][]string{"/usr/bin/nordvpn": nil}},
 	{Name: "Mullvad VPN config", RelPaths: []string{".config/mullvad"},
 		Whitelist: map[string][]string{"/usr/bin/mullvad": nil}},
