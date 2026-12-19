@@ -186,9 +186,16 @@ output come from the monitored programs, so control characters in them are shown
 
 Repeats are grouped: once a rule fired for an executable, the same rule firing again for the same
 executable within the next hour is counted on that finding instead of raising a new one. Its title
-then starts with the count, `(+7 similar)`, and reports name the newest. A browser that meets a new
-site every few seconds after reading its profile makes one finding an hour, not hundreds. A
-different executable, or the same one after the hour, raises its own.
+then starts with the count, `(+7 similar)`, and reports name the newest. A different executable,
+or the same one after the hour, raises its own.
+
+A program that reached at least 32 distinct endpoints during the baseline (a browser) is an
+**open-world talker**: a new endpoint alone is usual for it. For such a program, "secret read, then
+a new endpoint" fires only when the read is not its own habit: a resource it never read during the
+baseline (a browser reading `~/.ssh`), or a read by another program in the same process tree. A
+browser reading its own profile and then meeting new sites raises nothing. Every read in the
+window counts, so reading its profile after `~/.ssh` does not hide the `~/.ssh` read, and the
+finding says why the endpoint still counts. Without a baseline nothing is open-world.
 
 ### Verdicts
 

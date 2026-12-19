@@ -189,10 +189,11 @@ func (e *evaluation) groupRepeats(ctx context.Context, ep *graph.Episode, hits [
 	ev []forensics.Record,
 ) ([]rules.Hit, error) {
 	var own []rules.Hit
-	for _, h := range hits {
+	for i := range hits {
+		h := &hits[i]
 		g, ok := e.past.groups.covering(h.Detector, actingExe(h.Evidence, ev), ep.Start)
 		if !ok {
-			own = append(own, h)
+			own = append(own, *h)
 			continue
 		}
 		rp := store.Repeat{Finding: g.finding, Episode: ep.ID, Detector: h.Detector, Wall: ep.Start,

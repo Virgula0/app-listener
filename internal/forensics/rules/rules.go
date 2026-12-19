@@ -25,13 +25,19 @@ const (
 	// A staging write's total is within [min, max] x the secret bytes read: max admits base64.
 	DefaultStagingMinRatio = 0.9
 	DefaultStagingMaxRatio = 1.4
+	// DefaultOpenWorldEndpoints: an exe that contacted this many distinct endpoints in the history
+	// is an open-world talker (a browser), whose new endpoints alone say nothing.
+	DefaultOpenWorldEndpoints = 32
 )
 
-// History answers "has this exe contacted this endpoint before" over Window, the span a "new"
-// claim relies on.
+// History answers what an exe did before, over Window: the span a "new" claim relies on.
 type History interface {
 	Window() doc.Window
 	SeenEndpoint(exe forensics.InodeKey, endpoint string) bool
+	// Endpoints is how many distinct endpoints exe contacted.
+	Endpoints(exe forensics.InodeKey) int
+	// ReadResource reports an allowed read of resource by exe.
+	ReadResource(exe forensics.InodeKey, resource string) bool
 }
 
 // Options tune Evaluate. nil History: only the episode's own earlier contacts count as seen, and
@@ -43,6 +49,8 @@ type Options struct {
 	MinBypassClasses  int
 	StagingMinRatio   float64
 	StagingMaxRatio   float64
+	// OpenWorldEndpoints is the History contact count that makes an exe open-world.
+	OpenWorldEndpoints int
 }
 
 // Hit is one detector firing on an episode.
@@ -56,6 +64,9 @@ type Hit struct {
 	Window doc.Window
 	// Classes are the distinct bypass classes denied (DetectorBypassClasses), sorted.
 	Classes []string
+	// OpenWorld is the open-world contact exe's History endpoint count (new-endpoint hits; 0 when
+	// the exe is not open-world).
+	OpenWorld int
 }
 
 func (o *Options) defaults() {
@@ -73,6 +84,9 @@ func (o *Options) defaults() {
 	}
 	if o.StagingMaxRatio <= 0 {
 		o.StagingMaxRatio = DefaultStagingMaxRatio
+	}
+	if o.OpenWorldEndpoints <= 0 {
+		o.OpenWorldEndpoints = DefaultOpenWorldEndpoints
 	}
 }
 

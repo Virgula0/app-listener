@@ -2,6 +2,7 @@ package explain
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -276,5 +277,29 @@ func TestExplain_TitleNamesExeNotThread(t *testing.T) {
 			t.Errorf("guardFirst=%v: title %q cites the unsized copy of a read whose size is known",
 				guardFirst, f.Title)
 		}
+	}
+}
+
+// An open-world exe's hit says why its new endpoint still counts: it never read that resource in
+// the history, which is stated with its window.
+func TestExplain_OpenWorldStatesWindow(t *testing.T) {
+	var past []forensics.Record
+	for i := range rules.DefaultOpenWorldEndpoints + 3 {
+		past = append(past, forensics.Record{ID: int64(900 + i), Kind: forensics.KindNet, Op: "CONNECT", Wall: t0 - day,
+			Proc: forensics.ProcKey{BootID: "b0", PID: 5}, Exe: nodeExe, Endpoint: "10.0.0." + strconv.Itoa(i) + ":443",
+			Outcome: forensics.OutcomeAllowed})
+	}
+	w := doc.Window{From: t0 - 41*day, To: t0}
+	f := explainOf(t, stealer(true), rules.NewHistory(past, w))
+	var reason *doc.Reason
+	for i := range f.Reasons {
+		if f.Reasons[i].Detector == rules.DetectorSecretThenNewEndpoint {
+			reason = &f.Reasons[i]
+		}
+	}
+	want := "contacted " + strconv.Itoa(rules.DefaultOpenWorldEndpoints+3) + " distinct endpoints in the history window"
+	if reason == nil || !strings.Contains(reason.Text, want) || !strings.Contains(reason.Text, "never read resource ssh there") ||
+		reason.Window != w {
+		t.Fatalf("reason %+v: want %q and the ssh resource named, with the window", reason, want)
 	}
 }

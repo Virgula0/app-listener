@@ -41,13 +41,13 @@ func newEndpoints(ev []forensics.Record, o *Options) []Hit {
 	if o.History != nil {
 		window = o.History.Window()
 	}
-	var lastRead *forensics.Record
+	var reads secretReads
 	var hits []Hit
 	for i := range ev {
 		r := &ev[i]
 		exe := exes.of(r)
 		if graph.IsSecretRead(r, o.Classify) {
-			lastRead = latestRead(lastRead, r)
+			reads.add(exe, r)
 			continue
 		}
 		if !isContact(r) || exe.IsZero() {
@@ -56,17 +56,74 @@ func newEndpoints(ev []forensics.Record, o *Options) []Hit {
 		k := exeEndpoint{exe, r.Endpoint}
 		known := seen[k] || o.History != nil && o.History.SeenEndpoint(exe, r.Endpoint)
 		seen[k] = true
-		if known || lastRead == nil {
+		if known {
 			continue
 		}
-		if d, _ := Interval(lastRead, r); d < 0 || d > o.NewEndpointWithin {
+		openWorld := o.openWorld(exe)
+		read := reads.cite(r, exe, openWorld > 0, o)
+		if read == nil {
 			continue
 		}
 		hits = append(hits, Hit{Detector: DetectorSecretThenNewEndpoint, Severity: doc.SeverityHigh,
-			Tags: []string{"credential-access", "exfiltration"}, Evidence: []int64{lastRead.ID, r.ID},
-			Window: window})
+			Tags: []string{"credential-access", "exfiltration"}, Evidence: []int64{read.ID, r.ID},
+			Window: window, OpenWorld: openWorld})
 	}
 	return hits
+}
+
+// openWorld is exe's History endpoint count when it makes exe open-world, else 0. No History, no
+// exemption.
+func (o *Options) openWorld(exe forensics.InodeKey) int {
+	if o.History == nil {
+		return 0
+	}
+	if n := o.History.Endpoints(exe); n >= o.OpenWorldEndpoints {
+		return n
+	}
+	return 0
+}
+
+// secretReads is an episode's latest secret read, overall and per reader exe and resource.
+type secretReads struct {
+	last *forensics.Record
+	by   map[exeResource]*forensics.Record
+}
+
+func (s *secretReads) add(exe forensics.InodeKey, r *forensics.Record) {
+	s.last = latestRead(s.last, r)
+	if s.by == nil {
+		s.by = map[exeResource]*forensics.Record{}
+	}
+	k := exeResource{exe, r.Resource}
+	s.by[k] = latestRead(s.by[k], r)
+}
+
+func readWithin(read, contact *forensics.Record, o *Options) bool {
+	d, _ := Interval(read, contact)
+	return d >= 0 && d <= o.NewEndpointWithin
+}
+
+// cite is the read a new-endpoint hit on contact rests on, nil for none. An open-world exe's own
+// reads of resources it read in History are its habit (a browser's profile), so only a foreign
+// read counts for it: by another exe, or of a resource it never read there. Every read in the
+// window is considered, so a later habitual read never hides a foreign one.
+func (s *secretReads) cite(contact *forensics.Record, exe forensics.InodeKey, openWorld bool, o *Options) *forensics.Record {
+	if !openWorld {
+		if s.last != nil && readWithin(s.last, contact, o) {
+			return s.last
+		}
+		return nil
+	}
+	var best *forensics.Record
+	for k, r := range s.by {
+		if k.exe == exe && k.resource != "" && o.History.ReadResource(exe, k.resource) {
+			continue
+		}
+		if readWithin(r, contact, o) && (best == nil || cmp.Or(cmp.Compare(r.Wall, best.Wall), cmp.Compare(r.ID, best.ID)) > 0) {
+			best = r
+		}
+	}
+	return best
 }
 
 // sameReadGap bounds how far apart two engines' records of one read are (the guard's copy has no

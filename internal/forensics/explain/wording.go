@@ -130,6 +130,9 @@ func reason(h *rules.Hit, byID map[int64]*forensics.Record, opts *Options) doc.R
 	case rules.DetectorSecretThenNewEndpoint:
 		out.Window = h.Window
 		out.Text = newEndpointText(last.Endpoint, exeOf(last, byID), h.Window)
+		if h.OpenWorld > 0 {
+			out.Text += openWorldText(h, byID)
+		}
 	case rules.DetectorBypassClasses:
 		out.Text = strconv.Itoa(len(h.Classes)) + " distinct bypass classes denied: " + strings.Join(h.Classes, ", ")
 	case rules.DetectorSelfDelete:
@@ -153,6 +156,22 @@ func newEndpointText(endpoint string, exe forensics.InodeKey, w doc.Window) stri
 	}
 	return "endpoint " + endpoint + " never contacted by exe " + exe.String() + " in the history window " +
 		windowText(w)
+}
+
+// openWorldText says why an open-world exe's new endpoint still counts: the read it follows is not
+// that exe's habit in the history.
+func openWorldText(h *rules.Hit, byID map[int64]*forensics.Record) string {
+	read, contact := byID[h.Evidence[0]], byID[h.Evidence[len(h.Evidence)-1]]
+	exe := exeOf(contact, byID)
+	text := "; it contacted " + strconv.Itoa(h.OpenWorld) + " distinct endpoints in the history window, so a new " +
+		"one alone is usual for it, but "
+	if readExe := exeOf(read, byID); readExe != exe {
+		return text + "the secret was read by another exe, " + readExe.String()
+	}
+	if read.Resource == "" {
+		return text + "it never read " + object(read) + " there"
+	}
+	return text + "it never read resource " + read.Resource + " there"
 }
 
 // windowText is "<from> to <to> (<span>)", UTC.
