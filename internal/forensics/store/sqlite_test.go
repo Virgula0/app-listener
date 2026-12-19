@@ -3,9 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -852,5 +852,41 @@ func TestVolume_GroupsByOpExeResource(t *testing.T) {
 	}
 	if _, err := s.Volume(ctx, "nope", 10); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown dataset: %v", err)
+	}
+}
+
+// A big dataset's records go in batches with progress (rows removed of its rows); a refused
+// remove deletes nothing.
+func TestRemoveDataset_BatchedWithProgress(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	ds := newDataset(t, s)
+	seg, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(ctx, seg.ID, records(removeBatch+7)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDataset(ctx, ds.ID, false); !errors.Is(err, ErrActive) {
+		t.Fatalf("remove with an open segment: %v, want ErrActive", err)
+	}
+	if recs, err := s.Records(ctx, Query{Dataset: ds.ID}); err != nil || len(recs) != removeBatch+7 {
+		t.Fatalf("a refused remove deleted rows: %d left, %v", len(recs), err)
+	}
+	var reports []forensics.Progress
+	rmCtx := forensics.WithProgress(ctx, func(p forensics.Progress) { reports = append(reports, p) })
+	if err := s.RemoveDataset(rmCtx, ds.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) < 2 || reports[0].Done != removeBatch || reports[0].Total != removeBatch+7 ||
+		reports[len(reports)-1].Done != removeBatch+7 {
+		t.Fatalf("progress %+v", reports)
+	}
+	if recs, err := s.Records(ctx, Query{Dataset: ds.ID}); err != nil || len(recs) != 0 {
+		t.Fatalf("%d records left, %v", len(recs), err)
+	}
+	if _, err := s.Dataset(ctx, ds.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dataset still listed: %v", err)
 	}
 }

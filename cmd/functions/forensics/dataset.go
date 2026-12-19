@@ -261,7 +261,7 @@ func runDatasetStats(cmd *cobra.Command, args []string) error {
 }
 
 func runDatasetRm(cmd *cobra.Command, args []string) error {
-	if _, err := exchange(cmd, &wire.Request{Op: wire.OpDatasetRm, Dataset: args[0]}); err != nil {
+	if _, err := exchangeProgress(cmd, &wire.Request{Op: wire.OpDatasetRm, Dataset: args[0]}); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "removed dataset %s\n", clean(args[0]))

@@ -36,10 +36,10 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			stdout: "collecting dataset base (d1), baseline segment 4\n",
 		},
 		{
-			name: "start with a baseline cap",
-			args: []string{"dataset", "start", "--baseline-max", "3d"},
-			want: wire.Request{Op: wire.OpDatasetStart, BaselineMaxSec: 3 * 86400, Progress: true},
-			resp: wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
+			name:   "start with a baseline cap",
+			args:   []string{"dataset", "start", "--baseline-max", "3d"},
+			want:   wire.Request{Op: wire.OpDatasetStart, BaselineMaxSec: 3 * 86400, Progress: true},
+			resp:   wire.Response{Dataset: &store.Dataset{ID: "d9"}, Segment: &store.Segment{ID: 1}},
 			stdout: "collecting dataset d9, baseline segment 1\n",
 		},
 		{
@@ -88,9 +88,9 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			stderr: "note: pruned 1 segment?[2J\n",
 		},
 		{
-			name:   "resume",
-			args:   []string{"dataset", "resume", "d1"},
-			want:   wire.Request{Op: wire.OpDatasetResume, Dataset: "d1", Progress: true},
+			name: "resume",
+			args: []string{"dataset", "resume", "d1"},
+			want: wire.Request{Op: wire.OpDatasetResume, Dataset: "d1", Progress: true},
 			resp: wire.Response{Dataset: base, Segment: &store.Segment{ID: 5, Dataset: "d1", Phase: store.PhaseDetection},
 				Notes: []string{"the baseline reached its cap (336h0m0s): collecting in detection"}},
 			stdout: "collecting dataset base (d1), detection segment 5\n",
@@ -155,7 +155,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 		{
 			name:   "rm",
 			args:   []string{"dataset", "rm", "d1"},
-			want:   wire.Request{Op: wire.OpDatasetRm, Dataset: "d1"},
+			want:   wire.Request{Op: wire.OpDatasetRm, Dataset: "d1", Progress: true},
 			stdout: "removed dataset d1\n",
 		},
 		{

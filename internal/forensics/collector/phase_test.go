@@ -259,8 +259,18 @@ func TestCollector_RemoveInterruptedDataset(t *testing.T) {
 	if _, err := st.OpenSegment(ctx, ds.ID, store.PhaseBaseline); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Handle(ctx, &wire.Request{Op: wire.OpDatasetRm, Dataset: ds.ID}); err != nil {
+	var during *wire.Activity
+	rmCtx := forensics.WithProgress(ctx, func(forensics.Progress) {
+		resp, err := c.Handle(ctx, &wire.Request{Op: wire.OpDatasetLs})
+		if err == nil {
+			during = resp.Active
+		}
+	})
+	if _, err := c.Handle(rmCtx, &wire.Request{Op: wire.OpDatasetRm, Dataset: ds.ID}); err != nil {
 		t.Fatalf("rm of an interrupted dataset: %v", err)
+	}
+	if during == nil || during.State != wire.StateRemoving || during.Dataset != ds.ID {
+		t.Fatalf("ls during rm: %+v", during)
 	}
 	if _, err := st.Dataset(ctx, ds.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("dataset still there: %v", err)

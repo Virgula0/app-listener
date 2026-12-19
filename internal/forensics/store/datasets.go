@@ -205,9 +205,16 @@ func (s *DB) Dataset(ctx context.Context, id string) (Dataset, error) {
 	return d, err
 }
 
-// RemoveDataset deletes a dataset with its segments, records and findings (see Store).
+// removeBatch bounds one transaction of RemoveDataset's record deletes.
+const removeBatch = 20_000
+
+// RemoveDataset deletes a dataset with its segments, records and findings (see Store). The
+// records go in batches, each its own transaction: one would hold the store's only connection
+// (another dataset's appends, ls) for the whole delete. A remove cut short leaves the dataset
+// with part of its rows, which fails Verify, until a remove runs again.
 func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	var total int64
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := loadDataset(ctx, tx, id); err != nil {
 			return err
 		}
@@ -219,6 +226,23 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 		if open > 0 && !dropOpen {
 			return fmt.Errorf("dataset %s: %w", id, ErrActive)
 		}
+		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE dataset = ?`, id).Scan(&total)
+	})
+	if err != nil {
+		return err
+	}
+	for done := int64(0); ; {
+		n, err := s.removeRecordBatch(ctx, id)
+		if err != nil {
+			return err
+		}
+		done += n
+		forensics.ReportProgress(ctx, "removing records", done, max(total, done))
+		if n < removeBatch {
+			break
+		}
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
 		for _, q := range []string{
 			`DELETE FROM verdicts WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_repeats WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
@@ -235,4 +259,18 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 		}
 		return nil
 	})
+}
+
+func (s *DB) removeRecordBatch(ctx context.Context, id string) (int64, error) {
+	var n int64
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM records WHERE id IN
+			(SELECT id FROM records WHERE dataset = ? LIMIT ?)`, id, removeBatch)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return n, err
 }

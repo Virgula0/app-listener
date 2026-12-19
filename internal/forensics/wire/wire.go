@@ -85,7 +85,7 @@ type Request struct {
 // Activity is what the collector is doing with one dataset (dataset ls's STATUS column).
 type Activity struct {
 	Dataset string `json:"dataset"`
-	// State is StateCollecting, StateStarting, StateSwitching or StateStopping.
+	// State is StateCollecting, StateStarting, StateSwitching, StateStopping or StateRemoving.
 	State    string              `json:"state"`
 	Progress *forensics.Progress `json:"progress,omitempty"`
 }
@@ -96,6 +96,7 @@ const (
 	StateStarting   = "starting"
 	StateSwitching  = "switching phase"
 	StateStopping   = "stopping"
+	StateRemoving   = "removing"
 )
 
 // Response is one server frame.

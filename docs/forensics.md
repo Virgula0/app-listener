@@ -136,6 +136,7 @@ database file.
 | `collecting` | The daemon is recording into this dataset. |
 | `starting`, `switching phase` | `start`/`resume` is attaching the probes, or a `baseline` verb is sealing one segment and opening the next. |
 | `stopping: <stage> N%` | A `stop` is under way. `ls` answers while it runs, from another terminal. |
+| `removing: records N%` | An `rm` is under way. |
 | `interrupted` | The daemon stopped (or was killed) while collecting. The open segment is sealed, marked `interrupted`, at the next `start` or `resume`. |
 | `stopped` | Nothing is being collected. |
 
@@ -147,7 +148,11 @@ behind it meanwhile.
 
 `dataset rm ID` removes the dataset with its segments, findings and verdicts. It is refused while
 the dataset is collecting: `stop` it first. An `interrupted` dataset needs no stop: its open
-segment, never sealed, goes with it.
+segment, never sealed, goes with it. It shows a progress bar (records removed of the dataset's
+records) and `ls` shows the dataset as `removing` meanwhile. The records go in batches, so other
+datasets keep collecting; a remove cut short (the daemon killed) leaves part of the dataset
+behind, which fails its integrity check, until `rm` runs again. The database file does not
+shrink: SQLite reuses the freed pages for new records.
 
 ### Defaults
 
