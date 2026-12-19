@@ -13,6 +13,7 @@ import (
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
+	"github.com/Virgula0/app-listener/internal/usecase"
 )
 
 func TestReadAuthRequest(t *testing.T) {
@@ -153,7 +154,7 @@ func TestReadGrantRequestTimeout(t *testing.T) {
 	}
 }
 
-func newTestSession(timeout time.Duration, events chan guard.GuardEvent) (*editControlSession, *atomic.Int32) {
+func newTestSession(timeout time.Duration, events chan usecase.TapEvent) (*editControlSession, *atomic.Int32) {
 	revokes := &atomic.Int32{}
 	return &editControlSession{
 		resource: "/r",
@@ -198,11 +199,12 @@ func TestRunSessionIdleTimeoutResetsOnPing(t *testing.T) {
 func TestRunSessionStreamsEventsAsActivity(t *testing.T) {
 	server, client := net.Pipe()
 	defer client.Close()
-	events := make(chan guard.GuardEvent, 4)
+	events := make(chan usecase.TapEvent, 4)
 	session, _ := newTestSession(time.Hour, events)
 	go (&controlServer{}).runSession(server, bufio.NewReader(server), session)
 
-	events <- guard.GuardEvent{FileEvent: ebpf.FileEvent{PID: 42, Path: "/r/secret", Type: ebpf.EventRead}, Blocked: true}
+	events <- usecase.TapEvent{Resource: "/r", GuardEvent: guard.GuardEvent{
+		FileEvent: ebpf.FileEvent{PID: 42, Path: "/r/secret", Type: ebpf.EventRead}, Blocked: true}}
 	line, err := bufio.NewReader(client).ReadString('\n')
 	if err != nil {
 		t.Fatal(err)

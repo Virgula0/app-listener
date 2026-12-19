@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/logging"
@@ -67,6 +68,9 @@ const (
 //	client -> PASSWORD\n<new password>\n
 //	server -> OK\n | ERR <reason>\n                    (stored in binaries.db | refused)
 //
+// or, after AUTH, forensics frames until END (internal/forensics/wire, forensics.go). They take no
+// grant-session slot: they write no guard row.
+//
 // The password is verified BEFORE any resource path is disclosed, so an unauthenticated caller
 // learns nothing about the protected directories.
 const (
@@ -96,6 +100,10 @@ type controlServer struct {
 	selfIno uint64
 	// configEditor: the manager's, nil until the reload exists.
 	configEditor func() *configEditor
+	// forensicsFn opens the forensics handler on first use; nil: forensics unavailable.
+	forensicsFn func() (wire.Handler, error)
+	// verify checks the AUTH password; nil: editprotected.CheckPassword (tests inject one).
+	verify func(string) error
 
 	mu        sync.Mutex
 	active    *editControlSession
@@ -114,7 +122,7 @@ type editControlSession struct {
 	timeout  time.Duration
 	activity chan struct{}
 	// events: FORWARD's stream for the client; nil for SELECT.
-	events <-chan guard.GuardEvent
+	events <-chan usecase.TapEvent
 }
 
 func (s *editControlSession) touch() {
@@ -144,16 +152,20 @@ type controlManager struct {
 	cs *controlServer
 	// configEdit: set once the reload exists (setConfigEditor); nil until then.
 	configEdit atomic.Pointer[configEditor]
+	// forensics serves FORENSICS frames; nil: refused.
+	forensics *forensicsService
 }
 
-func newControlManager(uc usecase.DaemonUseCase) *controlManager {
-	return &controlManager{uc: uc}
+func newControlManager(uc usecase.DaemonUseCase, fs *forensicsService) *controlManager {
+	return &controlManager{uc: uc, forensics: fs}
 }
 
-// startControlManager creates the control manager and immediately reconciles the socket with the
-// current password state.
-func startControlManager(uc usecase.DaemonUseCase) *controlManager {
-	m := newControlManager(uc)
+// startControlManager creates the control manager and its forensics service, and immediately
+// reconciles the socket with the current password state.
+func startControlManager(uc usecase.DaemonUseCase, sg *selfGuards) *controlManager {
+	fs := newForensicsService(uc, sg)
+	testForensicsAutostart(fs)
+	m := newControlManager(uc, fs)
 	m.refresh()
 	return m
 }
@@ -174,7 +186,7 @@ func (m *controlManager) refresh() {
 	defer m.mu.Unlock()
 	switch {
 	case exists && m.cs == nil:
-		cs, startErr := startControlServer(m.uc, m.configEdit.Load)
+		cs, startErr := startControlServer(m.uc, m.configEdit.Load, m.forensics.handlerFunc())
 		if startErr != nil {
 			log.Errorf("daemon: edit-protected control socket unavailable (live editing disabled): %v", startErr)
 			return
@@ -222,11 +234,13 @@ func (m *controlManager) close() {
 	m.cs = nil
 	m.mu.Unlock()
 	cs.close()
+	m.forensics.close()
 }
 
 // startControlServer opens the control socket. The socket is 0600 and the
 // handler still verifies SO_PEERCRED and the peer executable per connection.
-func startControlServer(uc usecase.DaemonUseCase, configEditor func() *configEditor) (*controlServer, error) {
+func startControlServer(uc usecase.DaemonUseCase, configEditor func() *configEditor,
+	forensicsFn func() (wire.Handler, error)) (*controlServer, error) {
 	selfDev, selfIno, err := ebpf.StatInode("/proc/self/exe")
 	if err != nil {
 		return nil, fmt.Errorf("resolving own executable for the control socket: %w", err)
@@ -247,7 +261,8 @@ func startControlServer(uc usecase.DaemonUseCase, configEditor func() *configEdi
 		return nil, fmt.Errorf("securing control socket %s: %w", editprotected.ControlSocket, chErr)
 	}
 
-	cs := &controlServer{uc: uc, ln: ln, selfDev: selfDev, selfIno: selfIno, configEditor: configEditor}
+	cs := &controlServer{uc: uc, ln: ln, selfDev: selfDev, selfIno: selfIno, configEditor: configEditor,
+		forensicsFn: forensicsFn}
 	go cs.acceptLoop()
 	log.Infof("daemon: edit-protected control socket ready at %s", editprotected.ControlSocket)
 	return cs, nil
@@ -301,7 +316,11 @@ func (cs *controlServer) handle(conn net.Conn) {
 		log.Warnf("daemon: control: rejected connection: %v", err)
 		return
 	}
+	cs.serve(conn)
+}
 
+// serve runs both phases for a peer authPeer admitted.
+func (cs *controlServer) serve(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 
 	// Phase 1 — AUTH. Nothing about the protected directories is disclosed
@@ -341,6 +360,10 @@ func (cs *controlServer) serveRequest(conn net.Conn, reader *bufio.Reader) {
 	}
 	if req.password != "" {
 		cs.changePassword(conn, req.password)
+		return
+	}
+	if req.forensics != "" {
+		cs.serveForensics(conn, reader, req.forensics)
 		return
 	}
 
@@ -429,7 +452,7 @@ func streamEvents(conn net.Conn, session *editControlSession) {
 			return
 		case ev := <-session.events:
 			session.touch()
-			data, err := json.Marshal(ev)
+			data, err := json.Marshal(ev.GuardEvent)
 			if err != nil {
 				continue
 			}
@@ -518,6 +541,8 @@ type grantRequest struct {
 	config bool
 	// password: PASSWORD's new password (changePassword), not a grant.
 	password string
+	// forensics: the first FORENSICS frame's header line (serveForensics), not a grant.
+	forensics string
 }
 
 type forwardRequest struct {
@@ -544,19 +569,9 @@ func (r *grantRequest) label() string {
 // FORWARD block, CONFIG or PASSWORD.
 func readGrantRequest(reader *bufio.Reader) (*grantRequest, error) {
 	req := &grantRequest{timeout: editprotected.SessionTimeoutDefault}
-	line, err := reader.ReadString('\n')
+	line, err := readTimeoutLine(reader, req)
 	if err != nil {
 		return nil, err
-	}
-	if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), ctrlTimeout+" "); ok {
-		secs, perr := strconv.Atoi(rest)
-		if perr != nil || secs < 1 || time.Duration(secs)*time.Second > editprotected.SessionTimeoutMax {
-			return nil, fmt.Errorf("timeout must be 1..%d seconds", int(editprotected.SessionTimeoutMax/time.Second))
-		}
-		req.timeout = time.Duration(secs) * time.Second
-		if line, err = reader.ReadString('\n'); err != nil {
-			return nil, err
-		}
 	}
 	fields := strings.SplitN(strings.TrimRight(line, "\r\n"), " ", 2)
 	switch fields[0] {
@@ -571,6 +586,9 @@ func readGrantRequest(reader *bufio.Reader) (*grantRequest, error) {
 		}
 		req.resource = strings.TrimSpace(fields[1])
 		return req, nil
+	case wire.Verb:
+		req.forensics = strings.TrimRight(line, "\r\n")
+		return req, nil
 	case ctrlForward:
 		if len(fields) != 2 {
 			return nil, fmt.Errorf("expected %q <allow|block> <events|*> <nres> <nbin>", ctrlForward)
@@ -580,7 +598,27 @@ func readGrantRequest(reader *bufio.Reader) (*grantRequest, error) {
 		}
 		return req, nil
 	}
-	return nil, fmt.Errorf("expected %q, %q, %q or %q", ctrlSelect, ctrlForward, ctrlConfig, ctrlPassword)
+	return nil, fmt.Errorf("expected %q, %q, %q, %q or %q", ctrlSelect, ctrlForward, ctrlConfig, ctrlPassword,
+		wire.Verb)
+}
+
+// readTimeoutLine reads the request's first line; an optional TIMEOUT line before it sets
+// req.timeout.
+func readTimeoutLine(reader *bufio.Reader, req *grantRequest) (string, error) {
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), ctrlTimeout+" ")
+	if !ok {
+		return line, nil
+	}
+	secs, perr := strconv.Atoi(rest)
+	if perr != nil || secs < 1 || time.Duration(secs)*time.Second > editprotected.SessionTimeoutMax {
+		return "", fmt.Errorf("timeout must be 1..%d seconds", int(editprotected.SessionTimeoutMax/time.Second))
+	}
+	req.timeout = time.Duration(secs) * time.Second
+	return reader.ReadString('\n')
 }
 
 // readBareRequest fills req for CONFIG, or for PASSWORD from the new password's line.
@@ -717,7 +755,7 @@ func (cs *controlServer) grantFor(req *grantRequest) (*editControlSession, []str
 var errControlBusy = errors.New("another live edit session is already active")
 
 func (cs *controlServer) activate(req *grantRequest, revoke func() error,
-	events <-chan guard.GuardEvent) (*editControlSession, error) {
+	events <-chan usecase.TapEvent) (*editControlSession, error) {
 	session := &editControlSession{resource: req.label(), revoke: revoke, done: make(chan struct{}),
 		timeout: req.timeout, activity: make(chan struct{}, 1), events: events}
 	cs.mu.Lock()
@@ -734,6 +772,9 @@ func (cs *controlServer) activate(req *grantRequest, revoke func() error,
 // checkPassword draws on the persistent guess budget the CLI shares (editprotected.CheckPassword),
 // on top of this socket's own lockout: restarting the daemon doesn't reset it.
 func (cs *controlServer) checkPassword(password string) error {
+	if cs.verify != nil {
+		return cs.verify(password)
+	}
 	return editprotected.CheckPassword(password)
 }
 

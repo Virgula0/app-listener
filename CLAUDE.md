@@ -56,6 +56,15 @@ every change to enforcement paths as security-sensitive:
   the operation is denied, and run `make test-integration` locally. A new guard hook also needs its
   record probe (`Monitor.AttachRecordProbes`) and a `recordops.c` op, or `config record` proposes masks
   the guard denies: `TestGuardHookCoverage` fails until then, `TestRecord_GuardParity` proves it.
+- **Every new dependency is a supply-chain risk: vet it for malware before adding it.** This covers
+  Go modules (direct, or promoted from indirect), `go install`ed tools, Docker base images, GitHub
+  Actions, apt/pip/npm packages in scripts. Prefer the stdlib or an existing dep. Before
+  `go get`: check the module path is the canonical repo (typosquats), the maintainer and recent
+  ownership/release history, OSV/GitHub advisories and malware reports; read the pinned version's
+  source for `init()`, cgo, `os/exec`, network, file writes outside its purpose, and obfuscated or
+  embedded blobs. Pin exact versions (Actions by commit SHA); `go.sum` must come from sum.golang.org.
+  Record the check (what, version, findings) in the PR. A dep that fails or can't be checked is
+  not added.
 - **Watch the well-known bypass classes** already defended against (see `memory/*` and the
   exploit corpus): io_uring, `open_by_handle_at`, `copy_file_range`/`splice`/`sendfile`,
   `process_vm_readv`, raw block-device reads, btrfs copy ioctls (snapshot / `SEND` /
@@ -306,7 +315,9 @@ nothing, so the process refuses to start instead.
 ### eBPF attach model
 
 - **kprobes** (`monitor`) — observe all I/O regardless of syscall path (io_uring, splice,
-  sendfile, mmap) plus metadata ops.
+  sendfile, mmap) plus metadata ops. Read/write-class probes prefer an fexit twin (return value =
+  `FileEvent.Bytes`), falling back to the kprobe without bytes; `WithLineage` adds opt-in
+  `tp_btf` EXEC/FORK/EXIT records (forensics only, never in `guard.bpf.c`).
 - **LSM hooks** (`guard`, `network guard`, `daemon`) — the only kernel mechanism that can
   **deny**. ~30 hooks; `file_open` + `file_permission`, the superseded-key set
   (`inode_unlink`, `inode_rename`, `bprm_committed_creds`, the `sched_process_fork`

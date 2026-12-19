@@ -197,12 +197,65 @@ generates a new one.
 ## Self-protection
 
 The daemon guards its own files in `/etc/app-listener` (config, fscrypt key, edit-protected
-password hash, binary ledger): only the app-listener binary can read or write them while it runs.
+password hash, binary ledger): only the app-listener binary can read or write them while it runs. It also guards the forensics store directory
+(see [Forensics collection](#forensics-collection)).
 
 The password hash lives in the binary ledger (`binaries.db`), so the ledger and its journal are
 sealed like the key: no other process, root included, can read them. If the fscrypt key or the
 ledger can't be sealed, the daemon refuses to start (exit status 78) before unlocking anything. The `/etc/app-listener` directory guard alone is best effort: if it
 fails to attach, the daemon logs a `CRITICAL` line and keeps running.
+
+## Forensics collection
+
+The daemon can record what touches the protected trees into a dataset, for later analysis
+(issue #139). It is detection only: collection never writes a guard map row, never changes a
+verdict, and never stops the daemon. Datasets are started, resumed, stopped, listed and removed over
+the live control socket, after `AUTH`, like every other forensics operation (see
+[the control socket](edit-protected.md#the-password-and-the-control-socket)). A forensics request does not take the grant-session
+slot, so it works beside a `SELECT` or `FORWARD` session.
+
+While a dataset collects, one segment is open and the daemon records:
+
+- every guard event of every resource and of its own self guards (allows and denials, gates and
+  suspect launches), through the same event tap `FORWARD` streams from;
+- the file monitor's kprobes and its process lineage (exec, fork, exit) over the resource paths,
+  plus any process unlinking its own executable, wherever that file is. File events carry the
+  kernel's inode key and the kernel function that reported them, so a file deleted right after the
+  event keeps its identity;
+- network activity of the executables that touched a resource or were denied anywhere, and of what
+  their children exec. The network probes attach once per segment and watch these executables by
+  the kernel's inode key, added as each is seen: an executable no path names (a `memfd` exec, or
+  one deleted after it started) is watched too. Its socket calls are recorded from the moment the
+  daemon reads the guard event, so a connect issued within that delay can be missed. At most 64
+  executables (the network monitor's map size).
+
+The daemon's own reads and writes are not recorded. A probe that won't attach marks the segment
+degraded (`monitor`, `network`), as does an executable the network probes can't watch
+(`network: watch set full` past 64, `network: exe unnamed` for a process without one), and the
+rest keeps collecting:
+
+```
+forensics: monitor probes unavailable for segment 3 (...): collection continues without them, enforcement is unaffected
+```
+
+Events the collector can't keep up with are dropped and counted per segment, never lost silently.
+Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
+`resume` opens a new segment and never rewrites a sealed one. A segment a crash or `SIGKILL` left
+open is sealed and marked `interrupted` before the next start or resume. A clean daemon stop seals
+the open segment while every guard still enforces.
+
+The deterministic rules run every minute over the open segment and once more when it is sealed.
+Each new finding is logged once:
+
+```
+DAEMON FINDING  id=12  severity=high  dataset=...  detectors=...  lineage=bash>curl  tags=...  fact=...
+```
+
+The store is `/var/lib/app-listener/forensics/forensics.db` (0600, in a 0700 directory). Like the
+ledger it discloses protected paths, so the daemon guards the directory with an empty whitelist
+before it opens or creates the database: no other process, root included, can read, write or create
+anything there while the daemon runs. If that guard can't attach, forensics stays disabled and the
+daemon keeps running.
 
 ## Core dumps
 

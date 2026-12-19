@@ -103,8 +103,7 @@ func (s *IntegrationSuite) TestNetworkGuard_Multicall_Refusals() {
 }
 
 // TestNetworkMonitor_Multicall_PerApplet: watching one applet of a uutils multicall reports that
-// applet only; a sibling applet that renames its comm to the watched one (the monitor's first filter)
-// is not reported as it.
+// applet only; a sibling applet that renames its comm to the watched one is not reported as it.
 func (s *IntegrationSuite) TestNetworkMonitor_Multicall_PerApplet() {
 	c := s.netmonContainer()
 	s.installNetMc(c)

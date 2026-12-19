@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>app-listener finding #4821</title>
+<style>
+body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd}
+table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
+th{background:#f4f4f4}code,pre{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
+.meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
+span.denied,td.denied{background:#fdecea}
+svg text{font:11px ui-monospace,monospace;fill:#1b1b1b}
+svg rect.node{fill:#f7f7f7;stroke:#888}svg rect.exe{fill:#e8eaf6}svg rect.proc{fill:#e3f2fd}
+svg rect.file{fill:#fff8e1}svg rect.resource{fill:#fce4ec}svg rect.endpoint,svg rect.domain,svg rect.unix{fill:#e0f2f1}
+svg path{fill:none;stroke-width:1.6}svg path.allowed{stroke:#2e7d32}svg path.denied{stroke:#c62828;stroke-dasharray:5 3}
+svg path.failed{stroke:#ef6c00}svg path.unknown{stroke:#757575}
+svg circle.allowed{fill:#2e7d32}svg circle.denied{fill:#c62828}svg circle.failed{fill:#ef6c00}svg circle.unknown{fill:#757575}
+svg text.allowed{fill:#2e7d32}svg text.denied{fill:#c62828}svg text.failed{fill:#ef6c00}svg text.unknown{fill:#757575}
+svg line{stroke:#ccc}
+</style>
+</head>
+<body>
+<h1>Finding #4821 <span class="badge">severity high</span></h1>
+<p class="meta">score 0.997 (percentile, not a verdict) | sources: rule, model | dataset <code>ds-2026-12</code> | tags: credential-access, exfiltration, defense-evasion | verdict: not marked</p>
+<p class="meta">episode <code>ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100</code>: <code>npm &gt; sh &gt; node</code>, root pid 4100 (start 9000000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f), 2026-12-12 12:03:06.000 to 2026-12-12 12:03:09.000 UTC, closed on trigger</p>
+
+<h2>Observed (facts)</h2>
+<ul>
+<li><span class="badge allowed">allowed</span> 2026-12-12 12:03:07.120 UTC: read 411 B of /home/alice/.ssh/id_ed25519 <span class="meta">evidence <a href="#r105">#105</a> </span></li>
+<li><span class="badge denied">DENIED</span> 2026-12-12 12:03:07.180 UTC: open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes) <span class="meta">evidence <a href="#r106">#106</a> <a href="#r107">#107</a> <a href="#r108">#108</a> </span></li>
+<li><span class="badge allowed">allowed</span> 2026-12-12 12:03:07.402 UTC: sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read <span class="meta">evidence <a href="#r105">#105</a> <a href="#r109">#109</a> <a href="#r110">#110</a> </span></li>
+</ul>
+
+<h2>Why unusual</h2>
+<ul>
+<li><span class="meta">[rule: secret-read-then-new-endpoint]</span> secret read then a connection to an endpoint never seen for this exe <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span> <span class="meta">evidence <a href="#r105">#105</a> <a href="#r109">#109</a> </span></li>
+<li><span class="meta">[rule: three-bypass-classes]</span> 3 distinct bypass-class hooks denied <span class="meta">evidence <a href="#r106">#106</a> <a href="#r107">#107</a> <a href="#r108">#108</a> </span></li>
+</ul>
+
+<h2>Assessment (inference)</h2>
+<ul>
+<li>Inference: likely credential exfiltration; not verifiable: payload content: TLS <span class="meta">evidence <a href="#r105">#105</a> <a href="#r110">#110</a> </span></li>
+</ul>
+
+<h2>Suggested rule (for review)</h2>
+<pre>deny resource ssh for /usr/bin/node (259:1838)</pre>
+<p class="meta">A proposal only: it takes effect only once reviewed and applied through <code>edit-protected config</code>.</p>
+
+<h2>Graph</h2>
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="206" viewBox="0 0 1560 206" role="img" aria-label="provenance graph">
+<g><title>EXEC x1 allowed, 2026-12-12 12:03:06.000 to 2026-12-12 12:03:06.000 UTC</title><path class="allowed" d="M330 47 C285 47 285 103 240 103"/><text class="allowed" x="285" y="71" text-anchor="middle">EXEC x1</text></g>
+<g><title>FORK x1 allowed, 2026-12-12 12:03:06.100 to 2026-12-12 12:03:06.100 UTC</title><path class="allowed" d="M540 47 C600 47 600 103 540 103"/><text class="allowed" x="570" y="71" text-anchor="middle">FORK x1</text></g>
+<g><title>EXEC x1 allowed, 2026-12-12 12:03:06.101 to 2026-12-12 12:03:06.101 UTC</title><path class="allowed" d="M330 103 C285 103 285 47 240 47"/><text class="allowed" x="285" y="71" text-anchor="middle">EXEC x1</text></g>
+<g><title>EXEC x1 allowed, 2026-12-12 12:03:06.200 to 2026-12-12 12:03:06.200 UTC</title><path class="allowed" d="M330 159 C285 159 285 159 240 159"/><text class="allowed" x="285" y="155" text-anchor="middle">EXEC x1</text></g>
+<g><title>READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC</title><path class="allowed" d="M540 159 C585 159 585 47 630 47"/><text class="allowed" x="585" y="99" text-anchor="middle">READ x1 411 B</text></g>
+<g><title>DENIED file_open/open_by_handle_at x1 DENIED, 2026-12-12 12:03:07.180 to 2026-12-12 12:03:07.180 UTC</title><path class="denied" d="M540 159 C585 143 585 31 630 47"/><text class="denied" x="585" y="83" text-anchor="middle">DENIED file_open/open_by_handle_at x1</text></g>
+<g><title>DENIED file_permission/io_uring x2 DENIED, 2026-12-12 12:03:07.190 to 2026-12-12 12:03:07.190 UTC</title><path class="denied" d="M540 159 C585 127 585 15 630 47"/><text class="denied" x="585" y="67" text-anchor="middle">DENIED file_permission/io_uring x2</text></g>
+<g><title>DENIED file_permission/copy_file_range x1 DENIED, 2026-12-12 12:03:07.195 to 2026-12-12 12:03:07.195 UTC</title><path class="denied" d="M540 159 C585 111 585 -1 630 47"/><text class="denied" x="585" y="51" text-anchor="middle">DENIED file_permission/copy_file_range x1</text></g>
+<g><title>READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC</title><path class="allowed" d="M840 47 C885 47 885 47 930 47"/><text class="allowed" x="885" y="43" text-anchor="middle">READ x1 411 B</text></g>
+<g><title>CONNECT x1 allowed, 2026-12-12 12:03:07.390 to 2026-12-12 12:03:07.390 UTC</title><path class="allowed" d="M540 159 C885 159 885 47 1230 47"/><text class="allowed" x="885" y="99" text-anchor="middle">CONNECT x1</text></g>
+<g><title>SEND x1 4100 B allowed, 2026-12-12 12:03:07.402 to 2026-12-12 12:03:07.402 UTC</title><path class="allowed" d="M540 159 C885 143 885 31 1230 47"/><text class="allowed" x="885" y="83" text-anchor="middle">SEND x1 4100 B</text></g>
+<g><title>/usr/bin/sh
+exe/259:1201</title><rect class="node exe" x="30" y="30" width="210" height="34" rx="4"/><text x="30" y="30" dx="6" dy="13">exe</text><text x="30" y="30" dx="6" dy="27">/usr/bin/sh</text></g>
+<g><title>/usr/bin/npm
+exe/259:1700</title><rect class="node exe" x="30" y="86" width="210" height="34" rx="4"/><text x="30" y="86" dx="6" dy="13">exe</text><text x="30" y="86" dx="6" dy="27">/usr/bin/npm</text></g>
+<g><title>/usr/bin/node
+exe/259:1838</title><rect class="node exe" x="30" y="142" width="210" height="34" rx="4"/><text x="30" y="142" dx="6" dy="13">exe</text><text x="30" y="142" dx="6" dy="27">/usr/bin/node</text></g>
+<g><title>npm (4100)
+proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</title><rect class="node proc" x="330" y="30" width="210" height="34" rx="4"/><text x="330" y="30" dx="6" dy="13">proc</text><text x="330" y="30" dx="6" dy="27">npm (4100)</text></g>
+<g><title>sh (4101)
+proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000</title><rect class="node proc" x="330" y="86" width="210" height="34" rx="4"/><text x="330" y="86" dx="6" dy="13">proc</text><text x="330" y="86" dx="6" dy="27">sh (4101)</text></g>
+<g><title>node (4102)
+proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</title><rect class="node proc" x="330" y="142" width="210" height="34" rx="4"/><text x="330" y="142" dx="6" dy="13">proc</text><text x="330" y="142" dx="6" dy="27">node (4102)</text></g>
+<g><title>/home/alice/.ssh/id_ed25519
+file/259:52011</title><rect class="node file" x="630" y="30" width="210" height="34" rx="4"/><text x="630" y="30" dx="6" dy="13">file</text><text x="630" y="30" dx="6" dy="27">/home/alice/.ssh/id_ed25519</text></g>
+<g><title>ssh
+resource/ssh</title><rect class="node resource" x="930" y="30" width="210" height="34" rx="4"/><text x="930" y="30" dx="6" dy="13">resource</text><text x="930" y="30" dx="6" dy="27">ssh</text></g>
+<g><title>1.2.3.4:443/tcp
+endpoint/1.2.3.4:443/6</title><rect class="node endpoint" x="1230" y="30" width="210" height="34" rx="4"/><text x="1230" y="30" dx="6" dy="13">endpoint</text><text x="1230" y="30" dx="6" dy="27">1.2.3.4:443/tcp</text></g>
+</svg>
+
+<h2>Timeline</h2>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="196" viewBox="0 0 960 196" role="img" aria-label="episode timeline">
+<line x1="90" y1="47" x2="930" y2="47"/><text x="8" y="47" dy="4">lineage</text>
+<line x1="90" y1="81" x2="930" y2="81"/><text x="8" y="81" dy="4">file</text>
+<line x1="90" y1="115" x2="930" y2="115"/><text x="8" y="115" dy="4">guard</text>
+<line x1="90" y1="149" x2="930" y2="149"/><text x="8" y="149" dy="4">net</text>
+<a href="#r101"><circle class="allowed" cx="90" cy="47" r="5"><title>#101 EXEC allowed 2026-12-12 12:03:06.000 UTC </title></circle></a>
+<a href="#r102"><circle class="allowed" cx="118" cy="47" r="5"><title>#102 FORK allowed 2026-12-12 12:03:06.100 UTC </title></circle></a>
+<a href="#r103"><circle class="allowed" cx="118" cy="47" r="5"><title>#103 EXEC allowed 2026-12-12 12:03:06.101 UTC </title></circle></a>
+<a href="#r104"><circle class="allowed" cx="146" cy="47" r="5"><title>#104 EXEC allowed 2026-12-12 12:03:06.200 UTC </title></circle></a>
+<a href="#r105"><circle class="allowed" cx="403" cy="81" r="5"><title>#105 READ allowed 2026-12-12 12:03:07.120 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r106"><circle class="denied" cx="420" cy="115" r="5"><title>#106 OPEN DENIED 2026-12-12 12:03:07.180 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r107"><circle class="denied" cx="423" cy="115" r="5"><title>#107 READ DENIED 2026-12-12 12:03:07.190 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r108"><circle class="denied" cx="424" cy="115" r="5"><title>#108 READ DENIED 2026-12-12 12:03:07.195 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r109"><circle class="allowed" cx="479" cy="149" r="5"><title>#109 CONNECT allowed 2026-12-12 12:03:07.390 UTC 1.2.3.4:443</title></circle></a>
+<a href="#r110"><circle class="allowed" cx="482" cy="149" r="5"><title>#110 SEND allowed 2026-12-12 12:03:07.402 UTC 1.2.3.4:443</title></circle></a>
+<a href="#r111"><circle class="allowed" cx="930" cy="47" r="5"><title>#111 EXIT allowed 2026-12-12 12:03:09.000 UTC </title></circle></a>
+<text x="90" y="170">2026-12-12 12:03:06.000 UTC</text><text x="930" y="170" text-anchor="end">2026-12-12 12:03:09.000 UTC</text>
+</svg>
+
+<h2>Events</h2>
+<table>
+<tr><th>#</th><th>time (UTC)</th><th>kind</th><th>op</th><th>outcome</th><th>process</th><th>exe (dev:ino) comm</th><th>object</th><th>bytes</th><th>hook</th><th>reason</th><th>count</th></tr>
+<tr id="r101"><td>101</td><td>2026-12-12 12:03:06.000</td><td>lineage</td><td>EXEC</td><td class="allowed">allowed</td><td>pid 4100 (start 9000000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/npm (259:1700) npm</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
+<tr id="r102"><td>102</td><td>2026-12-12 12:03:06.100</td><td>lineage</td><td>FORK</td><td class="allowed">allowed</td><td>pid 4101 (start 9100000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/npm (259:1700) npm</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
+<tr id="r103"><td>103</td><td>2026-12-12 12:03:06.101</td><td>lineage</td><td>EXEC</td><td class="allowed">allowed</td><td>pid 4101 (start 9100000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/sh (259:1201) sh</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
+<tr id="r104"><td>104</td><td>2026-12-12 12:03:06.200</td><td>lineage</td><td>EXEC</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
+<tr id="r105"><td>105</td><td>2026-12-12 12:03:07.120</td><td>file</td><td>READ</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>/home/alice/.ssh/id_ed25519 [ssh]</code></td><td>411 B</td><td>vfs_read</td><td></td><td></td></tr>
+<tr id="r106"><td>106</td><td>2026-12-12 12:03:07.180</td><td>guard</td><td>OPEN</td><td class="denied">DENIED</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>/home/alice/.ssh/id_ed25519 [ssh]</code></td><td></td><td>file_open</td><td>open_by_handle_at</td><td></td></tr>
+<tr id="r107"><td>107</td><td>2026-12-12 12:03:07.190</td><td>guard</td><td>READ</td><td class="denied">DENIED</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>/home/alice/.ssh/id_ed25519 [ssh]</code></td><td></td><td>file_permission</td><td>io_uring</td><td>2</td></tr>
+<tr id="r108"><td>108</td><td>2026-12-12 12:03:07.195</td><td>guard</td><td>READ</td><td class="denied">DENIED</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>/home/alice/.ssh/id_ed25519 [ssh]</code></td><td></td><td>file_permission</td><td>copy_file_range</td><td></td></tr>
+<tr id="r109"><td>109</td><td>2026-12-12 12:03:07.390</td><td>net</td><td>CONNECT</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>1.2.3.4:443</code></td><td></td><td>tcp_connect</td><td></td><td></td></tr>
+<tr id="r110"><td>110</td><td>2026-12-12 12:03:07.402</td><td>net</td><td>SEND</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>1.2.3.4:443</code></td><td>4100 B</td><td>tcp_sendmsg</td><td></td><td></td></tr>
+<tr id="r111"><td>111</td><td>2026-12-12 12:03:09.000</td><td>lineage</td><td>EXIT</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
+</table>
+
+<h2>Edges</h2>
+<table>
+<tr><th>src</th><th>dst</th><th>type</th><th>outcome</th><th>hook</th><th>reason</th><th>first (UTC)</th><th>last (UTC)</th><th>count</th><th>bytes</th><th>events</th></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</code></td><td><code>exe/259:1700</code></td><td>EXEC</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:06.000</td><td>2026-12-12 12:03:06.000</td><td>1</td><td></td><td><a href="#r101">#101</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</code></td><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000</code></td><td>FORK</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:06.100</td><td>2026-12-12 12:03:06.100</td><td>1</td><td></td><td><a href="#r102">#102</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000</code></td><td><code>exe/259:1201</code></td><td>EXEC</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:06.101</td><td>2026-12-12 12:03:06.101</td><td>1</td><td></td><td><a href="#r103">#103</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>exe/259:1838</code></td><td>EXEC</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:06.200</td><td>2026-12-12 12:03:06.200</td><td>1</td><td></td><td><a href="#r104">#104</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>file/259:52011</code></td><td>READ</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.120</td><td>2026-12-12 12:03:07.120</td><td>1</td><td>411 B</td><td><a href="#r105">#105</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>file/259:52011</code></td><td>DENIED</td><td class="denied">DENIED</td><td>file_open</td><td>open_by_handle_at</td><td>2026-12-12 12:03:07.180</td><td>2026-12-12 12:03:07.180</td><td>1</td><td></td><td><a href="#r106">#106</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>file/259:52011</code></td><td>DENIED</td><td class="denied">DENIED</td><td>file_permission</td><td>io_uring</td><td>2026-12-12 12:03:07.190</td><td>2026-12-12 12:03:07.190</td><td>2</td><td></td><td><a href="#r107">#107</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>file/259:52011</code></td><td>DENIED</td><td class="denied">DENIED</td><td>file_permission</td><td>copy_file_range</td><td>2026-12-12 12:03:07.195</td><td>2026-12-12 12:03:07.195</td><td>1</td><td></td><td><a href="#r108">#108</a> </td></tr>
+<tr><td><code>file/259:52011</code></td><td><code>resource/ssh</code></td><td>READ</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.120</td><td>2026-12-12 12:03:07.120</td><td>1</td><td>411 B</td><td><a href="#r105">#105</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>endpoint/1.2.3.4:443/6</code></td><td>CONNECT</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.390</td><td>2026-12-12 12:03:07.390</td><td>1</td><td></td><td><a href="#r109">#109</a> </td></tr>
+<tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>endpoint/1.2.3.4:443/6</code></td><td>SEND</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.402</td><td>2026-12-12 12:03:07.402</td><td>1</td><td>4100 B</td><td><a href="#r110">#110</a> </td></tr>
+</table>
+</body>
+</html>

@@ -83,6 +83,21 @@ type FileEvent struct {
 	ExecName string
 	// Prot is an MMAP event's protection (unix.PROT_*); 0 for every other event.
 	Prot uint32
+	// Bytes is a read/write-class event's transferred size (the call's return value); 0 when not
+	// known (other events, or a source that doesn't report it), never a claim of "zero bytes";
+	// negative when the call failed with errno -Bytes (forensics: OutcomeFailed).
+	Bytes int64
+	// StartTime is the acting process's task start_boottime (ns): with the boot id and PID it names
+	// one process across pid reuse. KTime is the kernel CLOCK_BOOTTIME (ns) of the event, the only
+	// clock comparable across ring buffers. 0 = the source doesn't report it.
+	StartTime uint64
+	KTime     uint64
+	// FileDev/FileIno is the event's file as the kernel walked it, keyed like ExeDev/ExeIno (so a
+	// process unlinking its own exe has FileDev/FileIno == ExeDev/ExeIno); 0/0 when the event
+	// carries user strings. Hook is the kernel function whose probe emitted it, "" when unknown.
+	FileDev uint64
+	FileIno uint64
+	Hook    string
 }
 
 type BpfEvent struct {
@@ -91,10 +106,11 @@ type BpfEvent struct {
 	GID  uint32
 	Type uint32
 	FD   uint32
-	Pad  uint32
-	Comm [16]byte
-	Path [256]byte
-	Dest [256]byte
+	// Probe is the emitting probe's id (monitor.bpf.c enum probe_id).
+	Probe uint32
+	Comm  [16]byte
+	Path  [256]byte
+	Dest  [256]byte
 	// Dev is the walked dentry's kernel s_dev (MAJOR<<20|MINOR, as mountinfo prints it); 0 when
 	// Path/Dest are user strings. Kernel paths are relative to that superblock's root.
 	Dev    uint32
@@ -123,7 +139,7 @@ func DecodeBpfEvent(raw []byte, e *BpfEvent) bool {
 	e.GID = binary.LittleEndian.Uint32(raw[8:12])
 	e.Type = binary.LittleEndian.Uint32(raw[12:16])
 	e.FD = binary.LittleEndian.Uint32(raw[16:20])
-	e.Pad = binary.LittleEndian.Uint32(raw[20:24])
+	e.Probe = binary.LittleEndian.Uint32(raw[20:24])
 	copy(e.Comm[:], raw[24:40])
 	copy(e.Path[:], raw[40:296])
 	copy(e.Dest[:], raw[296:552])

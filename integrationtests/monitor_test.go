@@ -793,3 +793,39 @@ func (s *IntegrationSuite) TestExploit_open_by_handle_at() {
 	}
 	s.stopMonitor(c)
 }
+
+// runMonitorHarness runs one subtest of internal/monitor/harness_test.go (monitorTestAmd64Bin);
+// skippable lets it report SKIP (a kernel facility the container lacks) instead of PASS.
+func (s *IntegrationSuite) runMonitorHarness(subtest string, skippable bool) {
+	c := s.monitorContainer()
+	// pooled: terminated at suite end
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, monitorTestAmd64Bin, "/monitor.test", 0o755))
+	for _, probe := range []string{"io_uring", "sendfile_fdswap"} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/"+probe), "/exploits/"+probe, 0o755))
+	}
+	code, out := s.exec(c, []string{"sh", "-c",
+		"APPLISTENER_MONITOR_HARNESS=1 APPLISTENER_MONITOR_IOURING=/exploits/io_uring " +
+			"APPLISTENER_MONITOR_SENDFILE_FDSWAP=/exploits/sendfile_fdswap /monitor.test -test.v -test.run " +
+			shQuote("^TestMonitorHarness/"+subtest+"$")})
+	s.Require().Equalf(0, code, "monitor.test %s failed: %s", subtest, out)
+	if skippable && strings.Contains(out, "--- SKIP: TestMonitorHarness/"+subtest) {
+		return
+	}
+	s.Require().Containsf(out, "--- PASS: TestMonitorHarness/"+subtest, "monitor.test %s did not run: %s", subtest, out)
+}
+
+// Read/write-class events carry the call's return value: the byte count, or -errno when it failed.
+func (s *IntegrationSuite) TestMonitor_ReadEventCarriesBytes() {
+	s.runMonitorHarness("TestReadEventCarriesBytes", false)
+	s.runMonitorHarness("TestIoUringReadCarriesBytes", true)
+}
+
+// sendfile into a full pipe, in_fd dup2()'d over mid-call: the READ still names the file copied.
+func (s *IntegrationSuite) TestMonitor_SendfileFdSwapStillReported() {
+	s.runMonitorHarness("TestSendfileFdSwapStillReported", false)
+}
+
+// Opt-in lineage: FORK/EXEC/EXIT records with parent, start times, exe inode and exit status.
+func (s *IntegrationSuite) TestLineage_ForkExecExitRecorded() {
+	s.runMonitorHarness("TestLineageForkExecExitRecorded", false)
+}

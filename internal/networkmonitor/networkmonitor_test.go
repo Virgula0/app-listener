@@ -1,6 +1,7 @@
 package networkmonitor
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,5 +164,12 @@ func TestStatInodeDevEncoding(t *testing.T) {
 	}
 	if ino == 0 {
 		t.Error("expected non-zero inode")
+	}
+}
+
+func TestNetMonRecordMatchesBPFLayout(t *testing.T) {
+	// struct net_event: the 104-byte NetRecord prefix + exe_dev, exe_ino, start_time, ktime.
+	if got := binary.Size(netMonRecord{}); got != 136 {
+		t.Fatalf("netMonRecord is %d bytes, struct net_event is 136", got)
 	}
 }

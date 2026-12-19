@@ -1,0 +1,204 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/integrity"
+)
+
+const (
+	maxNameLen = 256
+	// maxRetentionSec keeps Prune's now-minus-retention cutoff inside int64 nanoseconds.
+	maxRetentionSec = 100 * 365 * 24 * 3600
+)
+
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// datasetRow is a datasets row as stored, MAC included.
+type datasetRow struct {
+	id      string
+	cfg     DatasetConfig
+	created int64
+	head    []byte
+	anchor  []byte
+	pruned  int
+	mac     []byte
+}
+
+const datasetCols = `id, name, retention_sec, max_size, alert_budget, created_ns, head, anchor, pruned, mac`
+
+func scanDataset(sc interface{ Scan(...any) error }) (datasetRow, error) {
+	var d datasetRow
+	err := sc.Scan(&d.id, &d.cfg.Name, &d.cfg.RetentionSec, &d.cfg.MaxSize, &d.cfg.AlertBudget, &d.created,
+		&d.head, &d.anchor, &d.pruned, &d.mac)
+	return d, err
+}
+
+// macMessage binds every field but the MAC itself: retention, the chain ends and the prune count
+// can't be changed (to hide a truncation or speed up pruning) without the key.
+func (d *datasetRow) macMessage() []byte {
+	var b bytes.Buffer
+	e := integrity.NewEncoder(&b)
+	e.String("app-listener forensics dataset v1")
+	e.String(d.id)
+	e.String(d.cfg.Name)
+	e.Int(d.cfg.RetentionSec)
+	e.Int(d.cfg.MaxSize)
+	e.Int(int64(d.cfg.AlertBudget))
+	e.Int(d.created)
+	e.Bytes(d.head)
+	e.Bytes(d.anchor)
+	e.Int(int64(d.pruned))
+	return b.Bytes()
+}
+
+func loadDataset(ctx context.Context, q querier, id string) (datasetRow, error) {
+	d, err := scanDataset(q.QueryRowContext(ctx, `SELECT `+datasetCols+` FROM datasets WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, fmt.Errorf("dataset %s: %w", id, ErrNotFound)
+	}
+	return d, err
+}
+
+// verifiedDataset loads id and checks its MAC: every chain update starts from a trusted head.
+func (s *DB) verifiedDataset(ctx context.Context, q querier, id string) (datasetRow, error) {
+	d, err := loadDataset(ctx, q, id)
+	if err != nil {
+		return d, err
+	}
+	if !s.key.Verify(d.macMessage(), d.mac) {
+		return d, fmt.Errorf("%w: dataset %s: MAC mismatch", ErrIntegrity, id)
+	}
+	return d, nil
+}
+
+func (s *DB) saveDatasetChain(ctx context.Context, q querier, d *datasetRow) error {
+	d.mac = s.key.MAC(d.macMessage())
+	_, err := q.ExecContext(ctx, `UPDATE datasets SET head = ?, anchor = ?, pruned = ?, mac = ? WHERE id = ?`,
+		d.head, d.anchor, d.pruned, d.mac, d.id)
+	return err
+}
+
+// CreateDataset stores a new dataset; zero config fields take the forensics defaults.
+func (s *DB) CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, error) {
+	if len(cfg.Name) > maxNameLen {
+		return Dataset{}, fmt.Errorf("dataset name longer than %d bytes", maxNameLen)
+	}
+	if cfg.RetentionSec > maxRetentionSec {
+		return Dataset{}, fmt.Errorf("retention %ds exceeds %ds", cfg.RetentionSec, maxRetentionSec)
+	}
+	if cfg.RetentionSec <= 0 {
+		cfg.RetentionSec = int64(forensics.DefaultRetention / time.Second)
+	}
+	if cfg.MaxSize <= 0 {
+		cfg.MaxSize = forensics.DefaultMaxDatasetSize
+	}
+	if cfg.AlertBudget <= 0 {
+		cfg.AlertBudget = forensics.DefaultAlertBudget
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return Dataset{}, err
+	}
+	d := datasetRow{id: hex.EncodeToString(raw[:]), cfg: cfg, created: s.now().UnixNano(), head: []byte{}, anchor: []byte{}}
+	d.mac = s.key.MAC(d.macMessage())
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO datasets (`+datasetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.id, cfg.Name, cfg.RetentionSec, cfg.MaxSize, cfg.AlertBudget, d.created, d.head, d.anchor, d.pruned, d.mac); err != nil {
+		return Dataset{}, err
+	}
+	return s.Dataset(ctx, d.id)
+}
+
+// datasetSummary is the per-dataset segment aggregate behind Dataset's counters.
+const datasetSummary = `SELECT ` + datasetCols + `,
+	(SELECT COUNT(*) FROM segments g WHERE g.dataset = d.id),
+	(SELECT COALESCE(SUM(rows), 0) FROM segments g WHERE g.dataset = d.id),
+	(SELECT COALESCE(SUM(size), 0) FROM segments g WHERE g.dataset = d.id),
+	(SELECT COALESCE(MAX(id), 0) FROM segments g WHERE g.dataset = d.id AND g.sealed = 0)
+	FROM datasets d`
+
+func scanSummary(sc interface{ Scan(...any) error }) (Dataset, error) {
+	var (
+		d   datasetRow
+		out Dataset
+	)
+	err := sc.Scan(&d.id, &d.cfg.Name, &d.cfg.RetentionSec, &d.cfg.MaxSize, &d.cfg.AlertBudget, &d.created,
+		&d.head, &d.anchor, &d.pruned, &d.mac, &out.Segments, &out.Rows, &out.Size, &out.Open)
+	if err != nil {
+		return out, err
+	}
+	out.ID, out.Config, out.Created, out.Pruned = d.id, d.cfg, time.Unix(0, d.created), d.pruned
+	out.Hash = hex.EncodeToString(d.head)
+	return out, nil
+}
+
+// Datasets lists every dataset, oldest first. Metadata only; Verify checks integrity.
+func (s *DB) Datasets(ctx context.Context) ([]Dataset, error) {
+	rows, err := s.db.QueryContext(ctx, datasetSummary+` ORDER BY d.created_ns, d.rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Dataset
+	for rows.Next() {
+		d, err := scanSummary(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// Dataset returns one dataset's metadata.
+func (s *DB) Dataset(ctx context.Context, id string) (Dataset, error) {
+	d, err := scanSummary(s.db.QueryRowContext(ctx, datasetSummary+` WHERE d.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, fmt.Errorf("dataset %s: %w", id, ErrNotFound)
+	}
+	return d, err
+}
+
+// RemoveDataset deletes a dataset with its segments, records and findings; refused while it
+// collects (ErrActive).
+func (s *DB) RemoveDataset(ctx context.Context, id string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := loadDataset(ctx, tx, id); err != nil {
+			return err
+		}
+		var open int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM segments WHERE dataset = ? AND sealed = 0`, id).
+			Scan(&open); err != nil {
+			return err
+		}
+		if open > 0 {
+			return fmt.Errorf("dataset %s: %w", id, ErrActive)
+		}
+		for _, q := range []string{
+			`DELETE FROM verdicts WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
+			`DELETE FROM finding_exes WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
+			`DELETE FROM finding_resources WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
+			`DELETE FROM findings WHERE dataset = ?`,
+			`DELETE FROM records WHERE dataset = ?`,
+			`DELETE FROM segments WHERE dataset = ?`,
+			`DELETE FROM datasets WHERE id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

@@ -1,0 +1,523 @@
+# app-listener forensics finding
+schema: 1
+id: 4821
+dataset: "ds-2026-12"
+severity: "high"
+score: 0.997
+sources:
+  - "rule"
+  - "model"
+tags:
+  - "credential-access"
+  - "exfiltration"
+  - "defense-evasion"
+episode:
+  id: "ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100"
+  root:
+    boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+    pid: 4100
+    start_time: 9000000000
+  procs:
+    - boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+      pid: 4100
+      start_time: 9000000000
+    - boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+      pid: 4101
+      start_time: 9100000000
+    - boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+      pid: 4102
+      start_time: 9200000000
+  start: 1797076986000000000
+  end: 1797076989000000000
+  closed: "trigger"
+  records:
+    - 101
+    - 102
+    - 103
+    - 104
+    - 105
+    - 106
+    - 107
+    - 108
+    - 109
+    - 110
+    - 111
+lineage:
+  - "npm"
+  - "sh"
+  - "node"
+facts:
+  - text: "read 411 B of /home/alice/.ssh/id_ed25519"
+    outcome: "allowed"
+    wall: 1797076987120000000
+    evidence:
+      - 105
+  - text: "open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes)"
+    outcome: "denied"
+    wall: 1797076987180000000
+    evidence:
+      - 106
+      - 107
+      - 108
+  - text: "sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read"
+    outcome: "allowed"
+    wall: 1797076987402000000
+    evidence:
+      - 105
+      - 109
+      - 110
+reasons:
+  - source: "rule"
+    detector: "secret-read-then-new-endpoint"
+    text: "secret read then a connection to an endpoint never seen for this exe"
+    window:
+      from: 1793534586000000000
+      to: 1797076986000000000
+    evidence:
+      - 105
+      - 109
+  - source: "rule"
+    detector: "three-bypass-classes"
+    text: "3 distinct bypass-class hooks denied"
+    evidence:
+      - 106
+      - 107
+      - 108
+inferences:
+  - text: "likely credential exfiltration"
+    unverifiable: "payload content: TLS"
+    evidence:
+      - 105
+      - 110
+suggested_rule: "deny resource ssh for /usr/bin/node (259:1838)"
+graph:
+  nodes:
+    "endpoint/1.2.3.4:443/6":
+      id: "endpoint/1.2.3.4:443/6"
+      kind: "endpoint"
+      label: "1.2.3.4:443/tcp"
+      first_seen: 1797076987390000000
+      last_seen: 1797076987402000000
+    "exe/259:1201":
+      id: "exe/259:1201"
+      kind: "exe"
+      label: "/usr/bin/sh"
+      first_seen: 1797076986101000000
+      last_seen: 1797076986101000000
+    "exe/259:1700":
+      id: "exe/259:1700"
+      kind: "exe"
+      label: "/usr/bin/npm"
+      first_seen: 1797076986000000000
+      last_seen: 1797076986100000000
+    "exe/259:1838":
+      id: "exe/259:1838"
+      kind: "exe"
+      label: "/usr/bin/node"
+      attrs:
+        trust: "whitelisted"
+      first_seen: 1797076986200000000
+      last_seen: 1797076989000000000
+    "file/259:52011":
+      id: "file/259:52011"
+      kind: "file"
+      label: "/home/alice/.ssh/id_ed25519"
+      attrs:
+        class: "secret"
+        resource: "ssh"
+      first_seen: 1797076987120000000
+      last_seen: 1797076987195000000
+    "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000":
+      id: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000"
+      kind: "proc"
+      label: "npm (4100)"
+      attrs:
+        uid: "1000"
+      first_seen: 1797076986000000000
+      last_seen: 1797076986100000000
+    "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000":
+      id: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000"
+      kind: "proc"
+      label: "sh (4101)"
+      first_seen: 1797076986100000000
+      last_seen: 1797076986200000000
+    "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000":
+      id: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      kind: "proc"
+      label: "node (4102)"
+      first_seen: 1797076986200000000
+      last_seen: 1797076989000000000
+    "resource/ssh":
+      id: "resource/ssh"
+      kind: "resource"
+      label: "ssh"
+      first_seen: 1797076987120000000
+      last_seen: 1797076987195000000
+  edges:
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000"
+      dst: "exe/259:1700"
+      type: "EXEC"
+      outcome: "allowed"
+      first_ts: 1797076986000000000
+      last_ts: 1797076986000000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 101
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000"
+      dst: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000"
+      type: "FORK"
+      outcome: "allowed"
+      first_ts: 1797076986100000000
+      last_ts: 1797076986100000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 102
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000"
+      dst: "exe/259:1201"
+      type: "EXEC"
+      outcome: "allowed"
+      first_ts: 1797076986101000000
+      last_ts: 1797076986101000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 103
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "exe/259:1838"
+      type: "EXEC"
+      outcome: "allowed"
+      first_ts: 1797076986200000000
+      last_ts: 1797076986200000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 104
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "file/259:52011"
+      type: "READ"
+      outcome: "allowed"
+      first_ts: 1797076987120000000
+      last_ts: 1797076987120000000
+      count: 1
+      bytes: 411
+      bytes_known: true
+      events:
+        - 105
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "file/259:52011"
+      type: "DENIED"
+      outcome: "denied"
+      hook: "file_open"
+      reason: "open_by_handle_at"
+      first_ts: 1797076987180000000
+      last_ts: 1797076987180000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 106
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "file/259:52011"
+      type: "DENIED"
+      outcome: "denied"
+      hook: "file_permission"
+      reason: "io_uring"
+      first_ts: 1797076987190000000
+      last_ts: 1797076987190000000
+      count: 2
+      bytes: 0
+      bytes_known: false
+      events:
+        - 107
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "file/259:52011"
+      type: "DENIED"
+      outcome: "denied"
+      hook: "file_permission"
+      reason: "copy_file_range"
+      first_ts: 1797076987195000000
+      last_ts: 1797076987195000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 108
+    - src: "file/259:52011"
+      dst: "resource/ssh"
+      type: "READ"
+      outcome: "allowed"
+      first_ts: 1797076987120000000
+      last_ts: 1797076987120000000
+      count: 1
+      bytes: 411
+      bytes_known: true
+      events:
+        - 105
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "endpoint/1.2.3.4:443/6"
+      type: "CONNECT"
+      outcome: "allowed"
+      first_ts: 1797076987390000000
+      last_ts: 1797076987390000000
+      count: 1
+      bytes: 0
+      bytes_known: false
+      events:
+        - 109
+    - src: "proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000"
+      dst: "endpoint/1.2.3.4:443/6"
+      type: "SEND"
+      outcome: "allowed"
+      first_ts: 1797076987402000000
+      last_ts: 1797076987402000000
+      count: 1
+      bytes: 4100
+      bytes_known: true
+      events:
+        - 110
+timeline:
+  - record:
+      id: 101
+      kind: "lineage"
+      op: "EXEC"
+      wall: 1797076986000000000
+      ktime: 9000000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4100
+        start_time: 9000000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1700
+      exe_path: "/usr/bin/npm"
+      comm: "npm"
+      outcome: "allowed"
+  - record:
+      id: 102
+      kind: "lineage"
+      op: "FORK"
+      wall: 1797076986100000000
+      ktime: 9100000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4101
+        start_time: 9100000000
+      parent:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4100
+        start_time: 9000000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1700
+      exe_path: "/usr/bin/npm"
+      comm: "npm"
+      outcome: "allowed"
+  - record:
+      id: 103
+      kind: "lineage"
+      op: "EXEC"
+      wall: 1797076986101000000
+      ktime: 9101000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4101
+        start_time: 9100000000
+      parent:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4100
+        start_time: 9000000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1201
+      exe_path: "/usr/bin/sh"
+      comm: "sh"
+      outcome: "allowed"
+  - record:
+      id: 104
+      kind: "lineage"
+      op: "EXEC"
+      wall: 1797076986200000000
+      ktime: 9200000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      parent:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4101
+        start_time: 9100000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      outcome: "allowed"
+  - record:
+      id: 105
+      kind: "file"
+      op: "READ"
+      wall: 1797076987120000000
+      ktime: 10120000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      file:
+        dev: 259
+        ino: 52011
+      path: "/home/alice/.ssh/id_ed25519"
+      resource: "ssh"
+      bytes: 411
+      outcome: "allowed"
+      hook: "vfs_read"
+  - record:
+      id: 106
+      kind: "guard"
+      op: "OPEN"
+      wall: 1797076987180000000
+      ktime: 10180000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      file:
+        dev: 259
+        ino: 52011
+      path: "/home/alice/.ssh/id_ed25519"
+      resource: "ssh"
+      outcome: "denied"
+      hook: "file_open"
+      reason: "open_by_handle_at"
+  - record:
+      id: 107
+      kind: "guard"
+      op: "READ"
+      wall: 1797076987190000000
+      ktime: 10190000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      file:
+        dev: 259
+        ino: 52011
+      path: "/home/alice/.ssh/id_ed25519"
+      resource: "ssh"
+      outcome: "denied"
+      hook: "file_permission"
+      reason: "io_uring"
+      count: 2
+  - record:
+      id: 108
+      kind: "guard"
+      op: "READ"
+      wall: 1797076987195000000
+      ktime: 10195000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      file:
+        dev: 259
+        ino: 52011
+      path: "/home/alice/.ssh/id_ed25519"
+      resource: "ssh"
+      outcome: "denied"
+      hook: "file_permission"
+      reason: "copy_file_range"
+  - record:
+      id: 109
+      kind: "net"
+      op: "CONNECT"
+      wall: 1797076987390000000
+      ktime: 10390000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      endpoint: "1.2.3.4:443"
+      proto: 6
+      outcome: "allowed"
+      hook: "tcp_connect"
+  - record:
+      id: 110
+      kind: "net"
+      op: "SEND"
+      wall: 1797076987402000000
+      ktime: 10402000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      endpoint: "1.2.3.4:443"
+      proto: 6
+      bytes: 4100
+      outcome: "allowed"
+      hook: "tcp_sendmsg"
+  - record:
+      id: 111
+      kind: "lineage"
+      op: "EXIT"
+      wall: 1797076989000000000
+      ktime: 12000000000
+      proc:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4102
+        start_time: 9200000000
+      parent:
+        boot_id: "6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f"
+        pid: 4101
+        start_time: 9100000000
+      uid: 1000
+      exe:
+        dev: 259
+        ino: 1838
+      exe_path: "/usr/bin/node"
+      comm: "node"
+      outcome: "allowed"

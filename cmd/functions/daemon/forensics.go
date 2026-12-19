@@ -1,0 +1,234 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/analyze"
+	"github.com/Virgula0/app-listener/internal/forensics/collector"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
+	"github.com/Virgula0/app-listener/internal/fscrypt"
+	"github.com/Virgula0/app-listener/internal/logging"
+	"github.com/Virgula0/app-listener/internal/pulse"
+	"github.com/Virgula0/app-listener/internal/usecase"
+)
+
+// daemonTaps multiplexes every guard's event tap: the config guards (usecase.WithEventTaps), the
+// self guards and their subscribers (FORWARD sessions, the forensics collector). One daemon per
+// process.
+var daemonTaps = usecase.NewEventTaps()
+
+// analyzePulse is the analysis cadence while a dataset collects (plus once at stop).
+var analyzePulse = pulse.New(time.Minute)
+
+// analyzeRun and newAnalysis are the analysis pipeline and the handler of every non-dataset op;
+// vars so tests can swap them.
+var (
+	analyzeRun  collector.AnalyzeFunc = analyze.Run
+	newAnalysis                       = func(st store.Store) wire.Handler { return analyze.NewService(st) }
+)
+
+// forensicsService is the daemon side of `app-listener forensics`. It opens forensics.db on first
+// use, and only once the self guard over its directory is attached: the database discloses
+// protected paths, so it is never written unguarded. A failure disables forensics, never the
+// daemon or its guards.
+type forensicsService struct {
+	uc usecase.DaemonUseCase
+	sg *selfGuards
+
+	mu     sync.Mutex
+	h      wire.Handler
+	st     *store.DB
+	coll   *collector.Collector
+	closed bool
+}
+
+func newForensicsService(uc usecase.DaemonUseCase, sg *selfGuards) *forensicsService {
+	return &forensicsService{uc: uc, sg: sg}
+}
+
+// handlerFunc is nil for a nil service: the control server then refuses FORENSICS.
+func (f *forensicsService) handlerFunc() func() (wire.Handler, error) {
+	if f == nil {
+		return nil
+	}
+	return f.handler
+}
+
+func (f *forensicsService) handler() (wire.Handler, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed:
+		return nil, errors.New("daemon shutting down")
+	case f.h != nil:
+		return f.h, nil
+	}
+	if err := f.sg.ensureGuarded(forensics.Dir); err != nil {
+		return nil, fmt.Errorf("forensics is disabled: %s can't be self-guarded: %w", forensics.Dir, err)
+	}
+	st, err := openForensicsStore()
+	if err != nil {
+		return nil, fmt.Errorf("forensics is disabled: %w", err)
+	}
+	f.st = st
+	f.coll = collector.New(&collector.Config{
+		Store: st, Taps: daemonTaps, Engines: daemonEngines{}, BootID: bootID(),
+		Resources: f.resourcePaths, SelfPID: os.Getpid(),
+		Analyze: analyzeRun, Tick: func() collector.Ticker { return analyzePulse.Subscribe() },
+		OnFinding: logFinding,
+	})
+	var analysis wire.Handler
+	if newAnalysis != nil {
+		analysis = newAnalysis(st)
+	}
+	f.h = newForensicsRouter(f.coll, analysis)
+	return f.h, nil
+}
+
+func (f *forensicsService) resourcePaths() []string {
+	res := f.uc.Resources()
+	out := make([]string, len(res))
+	for i := range res {
+		out[i] = res[i].Path
+	}
+	return out
+}
+
+// close seals an open segment and closes the store. Runs before the use case stops, while every
+// guard still enforces.
+func (f *forensicsService) close() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	if f.coll != nil {
+		f.coll.Close()
+	}
+	if f.st != nil {
+		if err := f.st.Close(); err != nil {
+			log.Warnf("forensics: closing %s: %v", forensics.DBPath, err)
+		}
+	}
+}
+
+func openForensicsStore() (*store.DB, error) {
+	key, err := os.Open(fscrypt.MasterKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading the integrity key source: %w", err)
+	}
+	defer key.Close()
+	return store.Open(forensics.DBPath, key)
+}
+
+// bootID names this boot in every ProcKey; "" when unreadable (keys then still split by start time).
+func bootID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		log.Warnf("forensics: reading the boot id: %v", err)
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// forensicsRouter sends dataset_* ops to the collector and every other op to the analysis service.
+type forensicsRouter struct {
+	dataset  wire.Handler
+	analysis wire.Handler
+}
+
+func newForensicsRouter(dataset, analysis wire.Handler) wire.Handler {
+	return &forensicsRouter{dataset: dataset, analysis: analysis}
+}
+
+func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	switch req.Op {
+	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm:
+		return r.dataset.Handle(ctx, req)
+	}
+	if r.analysis == nil {
+		return nil, fmt.Errorf("%s: analysis is not available in this build", req.Op)
+	}
+	return r.analysis.Handle(ctx, req)
+}
+
+// serveForensics answers forensics frames, the first one's header already read, until END. ERR
+// answers one frame; a malformed frame ends the connection (no resync).
+func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, header string) {
+	if cs.forensicsFn == nil {
+		_ = wire.WriteError(conn, "forensics is not available")
+		return
+	}
+	h, err := cs.forensicsFn()
+	if err != nil {
+		_ = wire.WriteError(conn, err.Error())
+		log.Warnf("daemon: control: forensics refused: %v", err)
+		return
+	}
+	ctx := context.Background()
+	for {
+		_ = conn.SetDeadline(time.Now().Add(controlSelectTimeout))
+		req, err := wire.RequestAfterHeader(reader, header)
+		if errors.Is(err, wire.ErrEnd) {
+			return
+		}
+		if err != nil {
+			_ = wire.WriteError(conn, "malformed request")
+			log.Warnf("daemon: control: malformed forensics frame: %v", err)
+			return
+		}
+		log.Infof("daemon: control: forensics %s", logging.SanitizeText(req.Op))
+		resp, herr := h.Handle(ctx, req)
+		if herr != nil {
+			err = wire.WriteError(conn, herr.Error())
+		} else {
+			err = wire.WriteResponse(conn, resp)
+		}
+		if err != nil {
+			return
+		}
+		if header, err = wire.ReadHeader(reader); err != nil {
+			return
+		}
+	}
+}
+
+// logFinding prints one DAEMON FINDING line (stable headless format); attacker-named text is
+// sanitized.
+func logFinding(f *doc.Finding) {
+	line := findingLine(f)
+	if headless {
+		fmt.Fprintln(os.Stderr, "<4>"+line)
+		return
+	}
+	log.Warn(line)
+}
+
+func findingLine(f *doc.Finding) string {
+	detectors := make([]string, 0, len(f.Reasons))
+	for _, r := range f.Reasons {
+		detectors = append(detectors, r.Detector)
+	}
+	summary := ""
+	if len(f.Facts) > 0 {
+		summary = f.Facts[0].Text
+	}
+	return fmt.Sprintf("DAEMON FINDING  id=%d  severity=%s  dataset=%s  detectors=%s  lineage=%s  tags=%s  fact=%s",
+		f.ID, logging.SanitizeText(string(f.Severity)), logging.SanitizeText(f.Dataset),
+		logging.SanitizeText(strings.Join(detectors, ",")), logging.SanitizeText(strings.Join(f.Lineage, ">")),
+		logging.SanitizeText(strings.Join(f.Tags, ",")), logging.SanitizeText(summary))
+}

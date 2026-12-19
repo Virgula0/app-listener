@@ -1,0 +1,93 @@
+package episode
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+)
+
+const boot = "b1"
+
+func proc(pid uint32, start uint64) forensics.ProcKey {
+	return forensics.ProcKey{BootID: boot, PID: pid, StartTime: start}
+}
+
+func rec(id int64, kind forensics.Kind, op string, wall int64, p forensics.ProcKey) forensics.Record {
+	return forensics.Record{ID: id, Kind: kind, Op: op, Wall: wall, Proc: p,
+		Exe: forensics.InodeKey{Dev: 259, Ino: uint64(p.PID)}, Outcome: forensics.OutcomeAllowed}
+}
+
+func TestEpisode_TriggerClosesEarly(t *testing.T) {
+	npm, node := proc(10, 100), proc(11, 200)
+	fork := rec(2, forensics.KindLineage, "FORK", 1100, node)
+	fork.Parent = npm
+	read := rec(4, forensics.KindGuard, "READ", 1300, forensics.ProcKey{BootID: boot, PID: 11})
+	read.File, read.Path, read.Resource, read.Bytes = forensics.InodeKey{Dev: 259, Ino: 77}, "/home/u/.ssh/id_ed25519", "ssh", 411
+	recs := []forensics.Record{
+		rec(1, forensics.KindLineage, "EXEC", 1000, npm),
+		fork,
+		rec(3, forensics.KindLineage, "EXEC", 1200, node),
+		read,
+		rec(5, forensics.KindNet, "SEND", 1400, node),
+		rec(6, forensics.KindNet, "SEND", 1500, node),
+		rec(7, forensics.KindLineage, "EXIT", 1600, node),
+		rec(8, forensics.KindLineage, "EXIT", 1700, npm),
+	}
+	eps := Build(recs, Options{})
+	if len(eps) != 3 {
+		t.Fatalf("%d episodes %+v, want 3", len(eps), eps)
+	}
+	first := eps[0]
+	if first.Closed != "trigger" || first.Root != npm || first.End != 1400 ||
+		!slices.Equal(first.Records, []int64{1, 2, 3, 4, 5}) {
+		t.Fatalf("first episode %+v: want closed by trigger at the send (record 5), rooted at npm", first)
+	}
+	if !slices.Contains(first.Procs, node) || !slices.Contains(first.Procs, npm) {
+		t.Fatalf("first episode procs %v: want npm and the resolved node", first.Procs)
+	}
+	// Later episodes start with the read (before their own Start) and the read re-arms the trigger.
+	second, rest := eps[1], eps[2]
+	if second.Closed != "trigger" || second.Start != 1500 || second.ID == first.ID ||
+		!slices.Equal(second.Records, []int64{4, 6}) || !slices.Contains(second.Procs, node) {
+		t.Fatalf("second episode %+v: want the carried read and the next send, closed by trigger", second)
+	}
+	if rest.Closed != "exit" || rest.Root != npm || !slices.Equal(rest.Records, []int64{4, 7, 8}) {
+		t.Fatalf("last episode %+v: want the carried read and the tree's remainder, closed on exit", rest)
+	}
+}
+
+func TestEpisode_CarriedReadsExpireAndClearOnExit(t *testing.T) {
+	sh := proc(20, 100)
+	read := rec(2, forensics.KindGuard, "READ", 10, sh)
+	read.File, read.Resource = forensics.InodeKey{Dev: 259, Ino: 77}, "ssh"
+	recs := []forensics.Record{
+		rec(1, forensics.KindLineage, "EXEC", 0, sh),
+		read,
+		rec(3, forensics.KindNet, "SEND", 20, sh),
+		rec(4, forensics.KindNet, "SEND", 20+int64(time.Minute), sh),
+		rec(5, forensics.KindLineage, "EXIT", 30+int64(time.Minute), sh),
+	}
+	eps := Build(recs, Options{MaxWindow: 30 * time.Second})
+	if len(eps) != 2 || !slices.Equal(eps[0].Records, []int64{1, 2, 3}) ||
+		!slices.Equal(eps[1].Records, []int64{4, 5}) || eps[1].Closed != "exit" {
+		t.Fatalf("episodes %+v: want the read dropped once older than MaxWindow", eps)
+	}
+}
+
+func TestEpisode_WindowAndExit(t *testing.T) {
+	sh := proc(20, 100)
+	win := int64(time.Minute)
+	recs := []forensics.Record{
+		rec(1, forensics.KindLineage, "EXEC", 0, sh),
+		rec(2, forensics.KindNet, "SEND", win, sh),
+		rec(3, forensics.KindNet, "SEND", 3*win, sh),
+		rec(4, forensics.KindLineage, "EXIT", 3*win+1, sh),
+	}
+	eps := Build(recs, Options{MaxWindow: 2 * time.Minute})
+	if len(eps) != 2 || eps[0].Closed != "window" || !slices.Equal(eps[0].Records, []int64{1, 2}) ||
+		eps[1].Closed != "exit" || !slices.Equal(eps[1].Records, []int64{3, 4}) {
+		t.Fatalf("episodes %+v: want [1 2] closed by window, [3 4] closed on exit", eps)
+	}
+}

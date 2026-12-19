@@ -1,0 +1,153 @@
+// Package explain turns rule hits on an episode into a doc.Finding, under doc's wording rules:
+// facts cite their records and copy numbers from them, a denied operation is worded as denied, an
+// interval is exact only between two kernel (KTime) stamps, a "never seen" claim states its window,
+// and inferences carry InferencePrefix and what can't be verified.
+package explain
+
+import (
+	"cmp"
+	"path"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/rules"
+)
+
+// InferencePrefix starts every inference line.
+const InferencePrefix = "Inference: "
+
+// Options name the finding and how files are classed (nil = graph.DefaultClassify).
+type Options struct {
+	FindingID int64
+	Dataset   string
+	Classify  graph.ClassifyFunc
+}
+
+var severityRank = map[doc.Severity]int{
+	doc.SeverityLow: 1, doc.SeverityMedium: 2, doc.SeverityHigh: 3, doc.SeverityCritical: 4,
+}
+
+// Build is the finding for hits on ep; recs must hold ep's records (and may hold more, for
+// process-key resolution).
+func Build(ep *graph.Episode, recs []forensics.Record, hits []rules.Hit, opts Options) doc.Finding {
+	if opts.Classify == nil {
+		opts.Classify = graph.DefaultClassify
+	}
+	ev := graph.Select(ep, recs)
+	byID := make(map[int64]*forensics.Record, len(ev))
+	for i := range ev {
+		byID[ev[i].ID] = &ev[i]
+	}
+	f := doc.Finding{Schema: doc.SchemaVersion, ID: opts.FindingID, Dataset: opts.Dataset, Episode: *ep,
+		Graph: *graph.Build(ev, opts.Classify)}
+	for i := range ev {
+		f.Timeline = append(f.Timeline, doc.TimelineEntry{Record: ev[i]})
+	}
+	if len(hits) > 0 {
+		f.Sources = []doc.Source{doc.SourceRule}
+	}
+	for i := range hits {
+		h := &hits[i]
+		if severityRank[h.Severity] > severityRank[f.Severity] {
+			f.Severity = h.Severity
+		}
+		for _, tag := range h.Tags {
+			if !slices.Contains(f.Tags, tag) {
+				f.Tags = append(f.Tags, tag)
+			}
+		}
+		f.Reasons = append(f.Reasons, reason(h, byID, &opts))
+		f.Inferences = addInference(f.Inferences, h)
+	}
+	slices.Sort(f.Tags)
+	f.Facts = facts(hits, byID)
+	if len(hits) > 0 {
+		f.Lineage = lineage(ev, ep.Root, byID[hits[0].Evidence[len(hits[0].Evidence)-1]])
+	}
+	return f
+}
+
+// facts: one line per evidence record, in time order; a new-endpoint hit's contact line also
+// states the interval since the read and cites both.
+func facts(hits []rules.Hit, byID map[int64]*forensics.Record) []doc.Fact {
+	lines := map[int64]doc.Fact{}
+	for i := range hits {
+		h := &hits[i]
+		for _, id := range h.Evidence {
+			if r := byID[id]; r != nil {
+				if _, ok := lines[id]; !ok {
+					lines[id] = doc.Fact{Text: describe(r), Outcome: r.Outcome, Wall: r.Wall, Evidence: []int64{id}}
+				}
+			}
+		}
+	}
+	for i := range hits {
+		h := &hits[i]
+		if h.Detector != rules.DetectorSecretThenNewEndpoint || len(h.Evidence) != 2 {
+			continue
+		}
+		read, contact := byID[h.Evidence[0]], byID[h.Evidence[1]]
+		if read == nil || contact == nil {
+			continue
+		}
+		fact := lines[contact.ID]
+		fact.Text += ", " + interval(read, contact) + " after the read of " + object(read)
+		fact.Evidence = []int64{read.ID, contact.ID}
+		lines[contact.ID] = fact
+	}
+	out := make([]doc.Fact, 0, len(lines))
+	for _, fact := range lines {
+		out = append(out, fact)
+	}
+	slices.SortFunc(out, func(a, b doc.Fact) int {
+		return cmp.Or(cmp.Compare(a.Wall, b.Wall), cmp.Compare(a.Evidence[len(a.Evidence)-1], b.Evidence[len(b.Evidence)-1]))
+	})
+	return out
+}
+
+func interval(a, b *forensics.Record) string {
+	d, exact := rules.Interval(a, b)
+	if exact {
+		return d.String()
+	}
+	return "about " + d.Round(time.Millisecond).String()
+}
+
+// lineage is the exe labels from the episode root down to actor's process (display only).
+func lineage(ev []forensics.Record, root forensics.ProcKey, actor *forensics.Record) []string {
+	if actor == nil {
+		return nil
+	}
+	parent, label := map[forensics.ProcKey]forensics.ProcKey{}, map[forensics.ProcKey]string{}
+	for i := range ev {
+		r := &ev[i]
+		if r.Op == "FORK" && r.Parent.PID != 0 {
+			parent[r.Proc] = r.Parent
+		}
+		if l := procLabel(r); l != "" && (label[r.Proc] == "" || r.Op == "EXEC") {
+			label[r.Proc] = l
+		}
+	}
+	var chain []string
+	seen := map[forensics.ProcKey]bool{}
+	for p, ok := actor.Proc, true; ok && !seen[p]; p, ok = parent[p] {
+		seen[p] = true
+		chain = append(chain, cmp.Or(label[p], "pid "+strconv.FormatUint(uint64(p.PID), 10)))
+		if p == root {
+			break
+		}
+	}
+	slices.Reverse(chain)
+	return chain
+}
+
+func procLabel(r *forensics.Record) string {
+	if r.ExePath != "" {
+		return path.Base(r.ExePath)
+	}
+	return r.Comm
+}

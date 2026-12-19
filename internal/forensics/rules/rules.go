@@ -1,0 +1,104 @@
+// Package rules holds the deterministic detectors (doc.SourceRule): they need no training and run
+// over one episode's records. A Hit carries the record IDs it rests on; explain words it.
+package rules
+
+import (
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+)
+
+// Detector names (Hit.Detector, doc.Reason.Detector).
+const (
+	DetectorSecretThenNewEndpoint = "secret-read-new-endpoint"
+	DetectorBypassClasses         = "bypass-classes-denied"
+	DetectorSelfDelete            = "exe-self-delete"
+	DetectorStagingWrite          = "staging-write"
+)
+
+// Defaults for Options' zero values.
+const (
+	DefaultNewEndpointWithin = 60 * time.Second
+	DefaultMinBypassClasses  = 3
+	// A staging write's total is within [min, max] x the secret bytes read: max admits base64.
+	DefaultStagingMinRatio = 0.9
+	DefaultStagingMaxRatio = 1.4
+)
+
+// History answers "has this exe contacted this endpoint before" over Window, the span a "new"
+// claim relies on.
+type History interface {
+	Window() doc.Window
+	SeenEndpoint(exe forensics.InodeKey, endpoint string) bool
+}
+
+// Options tune Evaluate. nil History: only the episode's own earlier contacts count as seen, and
+// hits carry no window (so no "never seen" claim can be made).
+type Options struct {
+	History           History
+	Classify          graph.ClassifyFunc
+	NewEndpointWithin time.Duration
+	MinBypassClasses  int
+	StagingMinRatio   float64
+	StagingMaxRatio   float64
+}
+
+// Hit is one detector firing on an episode.
+type Hit struct {
+	Detector string
+	Severity doc.Severity
+	Tags     []string
+	// Evidence is the records it rests on, cause first, in time order.
+	Evidence []int64
+	// Window is the history a "new endpoint" claim relies on; zero when there is none.
+	Window doc.Window
+	// Classes are the distinct bypass classes denied (DetectorBypassClasses), sorted.
+	Classes []string
+}
+
+func (o *Options) defaults() {
+	if o.Classify == nil {
+		o.Classify = graph.DefaultClassify
+	}
+	if o.NewEndpointWithin <= 0 {
+		o.NewEndpointWithin = DefaultNewEndpointWithin
+	}
+	if o.MinBypassClasses <= 0 {
+		o.MinBypassClasses = DefaultMinBypassClasses
+	}
+	if o.StagingMinRatio <= 0 {
+		o.StagingMinRatio = DefaultStagingMinRatio
+	}
+	if o.StagingMaxRatio <= 0 {
+		o.StagingMaxRatio = DefaultStagingMaxRatio
+	}
+}
+
+// Evaluate runs every detector over ep's records (looked up in recs by ID, process keys resolved
+// against all of recs).
+func Evaluate(ep *graph.Episode, recs []forensics.Record, opts Options) []Hit {
+	opts.defaults()
+	ev := graph.Select(ep, recs)
+	var hits []Hit
+	hits = append(hits, newEndpoints(ev, &opts)...)
+	hits = append(hits, bypassClasses(ev, &opts)...)
+	hits = append(hits, selfDelete(ev, &opts)...)
+	return append(hits, stagingWrites(ev, &opts)...)
+}
+
+// Interval is b's time after a: from KTime when both have it (exact), else wall clocks (not exact:
+// readers of different ring buffers stamp them).
+func Interval(a, b *forensics.Record) (d time.Duration, exact bool) {
+	if a.KTime != 0 && b.KTime != 0 {
+		return time.Duration(int64(b.KTime) - int64(a.KTime)), true //nolint:gosec // boottime ns fits int64
+	}
+	return time.Duration(b.Wall - a.Wall), false
+}
+
+// RealKey drops the multicall applet tag (dev bits 32-47): the file's own inode key.
+func RealKey(k forensics.InodeKey) forensics.InodeKey {
+	k.Dev &^= uint64(0xffff) << 32
+	return k
+}

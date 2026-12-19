@@ -44,6 +44,12 @@ struct net_event {
 	__u32 tid;
 	__u64 netns;
 	__u64 cgroup_id;
+	// Appended for forensics: the acting exe's key (dev as inode_dev, multicall tag kept), its
+	// process's start_boottime and the event's CLOCK_BOOTTIME.
+	__u64 exe_dev;
+	__u64 exe_ino;
+	__u64 start_time;
+	__u64 ktime;
 };
 
 struct inode_key {
@@ -57,23 +63,12 @@ struct inode_key {
 #define MC_STAMPS_MAP_TYPE BPF_MAP_TYPE_LRU_HASH
 #include "mc_tag.h"
 
-struct comm_key {
-	char comm[MAX_COMM_LEN];
-};
-
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 64);
 	__type(key, struct inode_key);
 	__type(value, __u8);
 } watch_exe_inodes SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 64);
-	__type(key, struct comm_key);
-	__type(value, __u8);
-} watch_comms SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -102,54 +97,50 @@ static __always_inline __u64 get_netns(void)
 	return inum;
 }
 
-static __always_inline int is_watched_binary(void)
+// watched_exe fills ik with the caller's exe key and reports whether it is watched. Keyed on the
+// inode only: comm is attacker-chosen (a rename or a hardlink sets it), so it never filters.
+static __always_inline int watched_exe(struct inode_key *ik)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	if (!task)
+	struct mm_struct *mm = NULL;
+	struct file *exe = NULL;
+	struct inode *inode = NULL;
+
+	if (!task || bpf_probe_read_kernel(&mm, sizeof(mm), &task->mm) || !mm)
 		return 0;
-
-	char comm[16];
-	bpf_get_current_comm(comm, sizeof(comm));
-
-	struct comm_key ck = {};
-	__builtin_memcpy(ck.comm, comm, sizeof(ck.comm));
-	__u8 *found = bpf_map_lookup_elem(&watch_comms, &ck);
-	if (!found)
+	if (bpf_probe_read_kernel(&exe, sizeof(exe), &mm->exe_file) || !exe)
 		return 0;
-
-	struct mm_struct *mm;
-	bpf_probe_read_kernel(&mm, sizeof(mm), &task->mm);
-	if (!mm)
-		return 1;
-
-	struct file *exe_file;
-	bpf_probe_read_kernel(&exe_file, sizeof(exe_file), &mm->exe_file);
-	if (!exe_file)
-		return 1;
-
-	struct inode *exe_inode;
-	bpf_probe_read_kernel(&exe_inode, sizeof(exe_inode), &exe_file->f_inode);
-	if (!exe_inode)
-		return 1;
-
-	struct inode_key ik = {};
-	bpf_probe_read_kernel(&ik.ino, sizeof(ik.ino), &exe_inode->i_ino);
-
-	struct super_block *sb;
-	bpf_probe_read_kernel(&sb, sizeof(sb), &exe_inode->i_sb);
-	if (!sb)
-		return 1;
-
-	dev_t dev;
-	bpf_probe_read_kernel(&dev, sizeof(dev), &sb->s_dev);
-	ik.dev = dev;
-	ik.dev |= mc_tag_bits(task, &ik);
-
-	found = bpf_map_lookup_elem(&watch_exe_inodes, &ik);
-	if (!found)
+	if (bpf_probe_read_kernel(&inode, sizeof(inode), &exe->f_inode) || !inode)
 		return 0;
+	bpf_probe_read_kernel(&ik->ino, sizeof(ik->ino), &inode->i_ino);
+	ik->dev = inode_dev((__u64)inode);
+	ik->dev |= mc_tag_bits(task, ik);
+	return bpf_map_lookup_elem(&watch_exe_inodes, ik) != NULL;
+}
 
-	return 1;
+// fill_task sets the fields every event carries. start_time is the thread-group leader's: events
+// are keyed by tgid, and any thread of the process may make the call.
+static __always_inline void fill_task(struct net_event *e, const struct inode_key *ik)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct task_struct *leader = NULL;
+	__u64 id = bpf_get_current_pid_tgid();
+	__u64 ug = bpf_get_current_uid_gid();
+
+	e->pid = id >> 32;
+	e->tid = id & 0xFFFFFFFF;
+	e->uid = ug & 0xFFFFFFFF;
+	e->gid = ug >> 32;
+	bpf_get_current_comm(e->comm, sizeof(e->comm));
+	e->netns = get_netns();
+	e->cgroup_id = bpf_get_current_cgroup_id();
+	e->exe_dev = ik->dev;
+	e->exe_ino = ik->ino;
+	if (task)
+		bpf_probe_read_kernel(&leader, sizeof(leader), &task->group_leader);
+	if (leader)
+		bpf_probe_read_kernel(&e->start_time, sizeof(e->start_time), &leader->start_boottime);
+	e->ktime = bpf_ktime_get_boot_ns();
 }
 
 static __always_inline int get_socket_proto(int fd)
@@ -253,7 +244,8 @@ static __always_inline long emit_event(struct net_event *e)
 SEC("tracepoint/syscalls/sys_enter_connect")
 int trace_connect(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
@@ -261,17 +253,11 @@ int trace_connect(struct trace_event_raw_sys_enter *ctx)
 	int addrlen = (int)ctx->args[2];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_CONNECT;
 	e.fd = fd;
 	e.size = 0;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	read_inet_addr(addr, addrlen, &e.af, e.daddr, &e.dport);
 
@@ -286,7 +272,8 @@ int trace_connect(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_bind")
 int trace_bind(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
@@ -294,17 +281,11 @@ int trace_bind(struct trace_event_raw_sys_enter *ctx)
 	int addrlen = (int)ctx->args[2];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_BIND;
 	e.fd = fd;
 	e.size = 0;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	read_inet_addr(addr, addrlen, &e.af, e.saddr, &e.sport);
 
@@ -315,24 +296,19 @@ int trace_bind(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_listen")
 int trace_listen(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
 	int backlog = (int)ctx->args[1];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_LISTEN;
 	e.fd = fd;
 	e.size = backlog;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	emit_event(&e);
 	return 0;
@@ -341,23 +317,18 @@ int trace_listen(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_accept")
 int trace_accept(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_ACCEPT;
 	e.fd = fd;
 	e.size = 0;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	emit_event(&e);
 	return 0;
@@ -366,24 +337,18 @@ int trace_accept(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_accept4")
 int trace_accept4(struct trace_event_raw_sys_enter *ctx)
 {
-
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_ACCEPT;
 	e.fd = fd;
 	e.size = 0;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	emit_event(&e);
 	return 0;
@@ -392,7 +357,8 @@ int trace_accept4(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_sendto")
 int trace_sendto(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
@@ -401,17 +367,11 @@ int trace_sendto(struct trace_event_raw_sys_enter *ctx)
 	int addrlen = (int)ctx->args[5];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_SEND;
 	e.fd = fd;
 	e.size = (__u32)len;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	if (addr && addrlen > 0)
 		read_inet_addr(addr, addrlen, &e.af, e.daddr, &e.dport);
@@ -427,24 +387,19 @@ int trace_sendto(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_recvfrom")
 int trace_recvfrom(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
 	unsigned long len = ctx->args[2];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_RECV;
 	e.fd = fd;
 	e.size = (__u32)len;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	emit_event(&e);
 	return 0;
@@ -453,23 +408,18 @@ int trace_recvfrom(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_sendmsg")
 int trace_sendmsg(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
 	struct msghdr *msg = (struct msghdr *)ctx->args[1];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_SEND;
 	e.fd = fd;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	if (msg) {
 		void *msg_name;
@@ -492,22 +442,17 @@ int trace_sendmsg(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_recvmsg")
 int trace_recvmsg(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_RECV;
 	e.fd = fd;
 	e.proto = get_socket_proto(fd);
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	emit_event(&e);
 	return 0;
@@ -516,7 +461,8 @@ int trace_recvmsg(struct trace_event_raw_sys_enter *ctx)
 SEC("tracepoint/syscalls/sys_enter_close")
 int trace_close(struct trace_event_raw_sys_enter *ctx)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	int fd = ctx->args[0];
@@ -525,16 +471,10 @@ int trace_close(struct trace_event_raw_sys_enter *ctx)
 		return 0;
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_CLOSE;
 	e.fd = fd;
 	e.proto = proto;
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	emit_event(&e);
 	return 0;
@@ -543,7 +483,8 @@ int trace_close(struct trace_event_raw_sys_enter *ctx)
 SEC("kretprobe/inet_csk_accept")
 int BPF_KRETPROBE(trace_inet_csk_accept)
 {
-	if (!is_watched_binary())
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
 		return 0;
 
 	struct sock *newsk = (struct sock *)PT_REGS_RC(ctx);
@@ -551,15 +492,9 @@ int BPF_KRETPROBE(trace_inet_csk_accept)
 		return 0;
 
 	struct net_event e = {};
-	e.pid = bpf_get_current_pid_tgid() >> 32;
-	e.uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e.gid = (bpf_get_current_uid_gid() >> 32) & 0xFFFFFFFF;
+	fill_task(&e, &ik);
 	e.type = NET_ACCEPT;
 	e.proto = IPPROTO_TCP;
-	bpf_get_current_comm(e.comm, sizeof(e.comm));
-	e.tid = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
-	e.netns = get_netns();
-	e.cgroup_id = bpf_get_current_cgroup_id();
 
 	unsigned short dport;
 	__u32 saddr, daddr;

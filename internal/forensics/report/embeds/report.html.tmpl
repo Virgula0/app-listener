@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>app-listener finding #{{.ID}}</title>
+<style>
+body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd}
+table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
+th{background:#f4f4f4}code,pre{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
+.meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
+span.denied,td.denied{background:#fdecea}
+svg text{font:11px ui-monospace,monospace;fill:#1b1b1b}
+svg rect.node{fill:#f7f7f7;stroke:#888}svg rect.exe{fill:#e8eaf6}svg rect.proc{fill:#e3f2fd}
+svg rect.file{fill:#fff8e1}svg rect.resource{fill:#fce4ec}svg rect.endpoint,svg rect.domain,svg rect.unix{fill:#e0f2f1}
+svg path{fill:none;stroke-width:1.6}svg path.allowed{stroke:#2e7d32}svg path.denied{stroke:#c62828;stroke-dasharray:5 3}
+svg path.failed{stroke:#ef6c00}svg path.unknown{stroke:#757575}
+svg circle.allowed{fill:#2e7d32}svg circle.denied{fill:#c62828}svg circle.failed{fill:#ef6c00}svg circle.unknown{fill:#757575}
+svg text.allowed{fill:#2e7d32}svg text.denied{fill:#c62828}svg text.failed{fill:#ef6c00}svg text.unknown{fill:#757575}
+svg line{stroke:#ccc}
+</style>
+</head>
+<body>
+<h1>Finding #{{.ID}} <span class="badge">severity {{.Severity}}</span></h1>
+<p class="meta">score {{.Score}} | sources: {{.Sources}} | dataset <code>{{.Dataset}}</code>{{if .Tags}} | tags: {{.Tags}}{{end}} | verdict: {{.Verdict}}</p>
+<p class="meta">episode <code>{{.EpisodeID}}</code>: <code>{{.Lineage}}</code>, root {{.Root}}, {{.Start}} to {{.End}} UTC{{if .Closed}}, closed on {{.Closed}}{{end}}</p>
+
+<h2>Observed (facts)</h2>
+<ul>
+{{range .Facts}}<li><span class="badge {{.Class}}">{{.Outcome}}</span> {{.Time}} UTC: {{.Text}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span></li>
+{{end}}</ul>
+
+<h2>Why unusual</h2>
+<ul>
+{{range .Reasons}}<li><span class="meta">[{{.Source}}: {{.Detector}}]</span> {{.Text}}{{if .Window}} <span class="meta">({{.Window}})</span>{{end}}{{if .Evidence}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span>{{end}}</li>
+{{end}}</ul>
+
+<h2>Assessment (inference)</h2>
+<ul>
+{{range .Inferences}}<li>Inference: {{.Text}}{{if .Unverifiable}}; not verifiable: {{.Unverifiable}}{{end}}{{if .Evidence}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span>{{end}}</li>
+{{end}}</ul>
+{{if .SuggestedRule}}
+<h2>Suggested rule (for review)</h2>
+<pre>{{.SuggestedRule}}</pre>
+<p class="meta">A proposal only: it takes effect only once reviewed and applied through <code>edit-protected config</code>.</p>
+{{end}}
+<h2>Graph</h2>
+<svg xmlns="http://www.w3.org/2000/svg" width="{{.Graph.W}}" height="{{.Graph.H}}" viewBox="0 0 {{.Graph.W}} {{.Graph.H}}" role="img" aria-label="provenance graph">
+{{range .Graph.Edges}}<g><title>{{.Title}}</title><path class="{{.Class}}" d="{{.D}}"/><text class="{{.Class}}" x="{{.LX}}" y="{{.LY}}" text-anchor="middle">{{.Label}}</text></g>
+{{end}}{{range .Graph.Nodes}}<g><title>{{.Title}}</title><rect class="node {{.Kind}}" x="{{.X}}" y="{{.Y}}" width="{{$.Graph.NodeW}}" height="{{$.Graph.NodeH}}" rx="4"/><text x="{{.X}}" y="{{.Y}}" dx="6" dy="13">{{.Kind}}</text><text x="{{.X}}" y="{{.Y}}" dx="6" dy="27">{{.Label}}</text></g>
+{{end}}</svg>
+
+<h2>Timeline</h2>
+<svg xmlns="http://www.w3.org/2000/svg" width="{{.Timeline.W}}" height="{{.Timeline.H}}" viewBox="0 0 {{.Timeline.W}} {{.Timeline.H}}" role="img" aria-label="episode timeline">
+{{range .Timeline.Lanes}}<line x1="{{$.Timeline.Left}}" y1="{{.Y}}" x2="{{$.Timeline.EndX}}" y2="{{.Y}}"/><text x="8" y="{{.Y}}" dy="4">{{.Name}}</text>
+{{end}}{{range .Timeline.Points}}<a href="#r{{.ID}}"><circle class="{{.Class}}" cx="{{.X}}" cy="{{.Y}}" r="5"><title>{{.Title}}</title></circle></a>
+{{end}}<text x="{{.Timeline.Left}}" y="{{.Timeline.AxisY}}">{{.Timeline.From}} UTC</text><text x="{{.Timeline.EndX}}" y="{{.Timeline.AxisY}}" text-anchor="end">{{.Timeline.To}} UTC</text>
+</svg>
+
+<h2>Events</h2>
+<table>
+<tr><th>#</th><th>time (UTC)</th><th>kind</th><th>op</th><th>outcome</th><th>process</th><th>exe (dev:ino) comm</th><th>object</th><th>bytes</th><th>hook</th><th>reason</th><th>count</th></tr>
+{{range .Events}}<tr id="r{{.ID}}"><td>{{.ID}}</td><td>{{.Time}}</td><td>{{.Kind}}</td><td>{{.Op}}</td><td class="{{.Class}}">{{.Outcome}}</td><td>{{.Proc}}</td><td><code>{{.Exe}}</code></td><td><code>{{.Object}}</code></td><td>{{.Bytes}}</td><td>{{.Hook}}</td><td>{{.Reason}}</td><td>{{.Count}}</td></tr>
+{{end}}</table>
+
+<h2>Edges</h2>
+<table>
+<tr><th>src</th><th>dst</th><th>type</th><th>outcome</th><th>hook</th><th>reason</th><th>first (UTC)</th><th>last (UTC)</th><th>count</th><th>bytes</th><th>events</th></tr>
+{{range .Edges}}<tr><td><code>{{.Src}}</code></td><td><code>{{.Dst}}</code></td><td>{{.Type}}</td><td class="{{.Class}}">{{.Outcome}}</td><td>{{.Hook}}</td><td>{{.Reason}}</td><td>{{.First}}</td><td>{{.Last}}</td><td>{{.Count}}</td><td>{{.Bytes}}</td><td>{{range .Events}}<a href="#r{{.}}">#{{.}}</a> {{end}}</td></tr>
+{{end}}</table>
+</body>
+</html>

@@ -1,0 +1,408 @@
+package analyze
+
+import (
+	"cmp"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/report"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
+)
+
+// Response caps. Every list is cut to a limit, then to what encodes within frameBudget.
+const (
+	defaultLimit        = 1000
+	defaultFindingLimit = 100
+	maxLimit            = 100_000
+	// frameBudget leaves room under wire.MaxFrame for the header and the encoder's own margin.
+	frameBudget = wire.MaxFrame - 64<<10
+)
+
+// Service serves the control socket's analysis ops (everything but dataset_*) from the store. It
+// is read-only except verdict.
+type Service struct {
+	st     store.Store
+	budget int
+}
+
+var _ wire.Handler = (*Service)(nil)
+
+func NewService(st store.Store) *Service { return &Service{st: st, budget: frameBudget} }
+
+// requestError is a refusal worded for the client; any other failure is reported as storeError.
+type requestError struct{ msg string }
+
+func (e *requestError) Error() string { return e.msg }
+
+func refuse(format string, args ...any) error { return &requestError{fmt.Sprintf(format, args...)} }
+
+// storeError hides a store failure's text (SQL, file paths) from the client; Unwrap keeps it for
+// the daemon's log.
+type storeError struct{ err error }
+
+func (e *storeError) Error() string { return "forensics store error" }
+func (e *storeError) Unwrap() error { return e.err }
+
+// Handle serves req; an unknown op (dataset ops included: those are the collector's) is refused.
+func (s *Service) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	var (
+		resp *wire.Response
+		err  error
+	)
+	switch req.Op {
+	case wire.OpFindingsLs:
+		resp, err = s.findings(ctx, req)
+	case wire.OpFinding:
+		resp, err = s.finding(ctx, req.Finding)
+	case wire.OpPivot:
+		resp, err = s.pivot(ctx, req)
+	case wire.OpRecords:
+		resp, err = s.records(ctx, req)
+	case wire.OpVerdict:
+		resp, err = s.verdict(ctx, req)
+	case wire.OpReport:
+		resp, err = s.report(ctx, req)
+	default:
+		return nil, refuse("unknown forensics op %q", req.Op)
+	}
+	if err != nil {
+		return nil, clean(err)
+	}
+	return resp, nil
+}
+
+func clean(err error) error {
+	var re *requestError
+	switch {
+	case errors.As(err, &re), errors.Is(err, store.ErrNotFound), errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded):
+		return err
+	}
+	return &storeError{err}
+}
+
+// limit is the request's limit, defaulted and capped (with a note when capped).
+func limit(req *wire.Request, def int, resp *wire.Response) int {
+	switch {
+	case req.Limit <= 0:
+		return def
+	case req.Limit > maxLimit:
+		resp.Notes = append(resp.Notes, "limit capped at "+strconv.Itoa(maxLimit))
+		return maxLimit
+	}
+	return req.Limit
+}
+
+func moreNote(n int, what string) string {
+	return "truncated: showing the first " + strconv.Itoa(n) + " " + what +
+		", more match (narrow the query or raise the limit)"
+}
+
+func encodedSize(resp *wire.Response) (int, error) {
+	b, err := json.Marshal(resp, jsontext.AllowInvalidUTF8(true))
+	return len(b), err
+}
+
+// fit cuts resp's list (n items, cut(k) keeps the first k) until it encodes within the budget,
+// noting the cut. A single item that does not fit is an error.
+func (s *Service) fit(resp *wire.Response, n int, what string, cut func(k int)) error {
+	for k := n; ; {
+		size, err := encodedSize(resp)
+		if err != nil {
+			return err
+		}
+		if size <= s.budget {
+			if k < n {
+				resp.Notes = append(resp.Notes, "truncated to "+strconv.Itoa(k)+" "+what+
+					" to fit one response frame")
+			}
+			return nil
+		}
+		if k <= 1 {
+			return refuse("response exceeds the %d-byte frame limit", wire.MaxFrame)
+		}
+		k = max(1, min(k-1, int(float64(k)*float64(s.budget)/float64(size)*0.9)))
+		cut(k)
+	}
+}
+
+func checkSeverity(sev doc.Severity) error {
+	switch sev {
+	case "", doc.SeverityLow, doc.SeverityMedium, doc.SeverityHigh, doc.SeverityCritical:
+		return nil
+	}
+	return refuse("unknown severity %q", sev)
+}
+
+// findings lists findings newest first; Dataset, when set, keeps only that dataset's.
+func (s *Service) findings(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	if err := checkSeverity(req.Severity); err != nil {
+		return nil, err
+	}
+	resp := &wire.Response{}
+	lim := limit(req, defaultFindingLimit, resp)
+	filter := store.FindingFilter{Since: req.Since, Severity: req.Severity}
+	if req.Dataset == "" {
+		filter.Limit = lim + 1
+	}
+	all, err := s.st.Findings(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	fs := slices.DeleteFunc(all, func(f *doc.Finding) bool { return req.Dataset != "" && f.Dataset != req.Dataset })
+	if len(fs) > lim {
+		fs = fs[:lim]
+		resp.Notes = append(resp.Notes, moreNote(lim, "findings"))
+	}
+	resp.Findings = fs
+	return resp, s.fit(resp, len(fs), "findings", func(k int) { resp.Findings = fs[:k] })
+}
+
+func (s *Service) finding(ctx context.Context, id int64) (*wire.Response, error) {
+	if id <= 0 {
+		return nil, refuse("no finding id")
+	}
+	f, err := s.st.Finding(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	resp := &wire.Response{Finding: f}
+	return resp, s.fit(resp, 1, "findings", func(int) {})
+}
+
+func (s *Service) verdict(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	switch req.Verdict {
+	case doc.VerdictNone, doc.VerdictBenign, doc.VerdictMalicious, doc.VerdictIgnoreExe:
+	default:
+		return nil, refuse("unknown verdict %q", req.Verdict)
+	}
+	if req.Finding <= 0 {
+		return nil, refuse("no finding id")
+	}
+	if err := s.st.SetVerdict(ctx, req.Finding, req.Verdict); err != nil {
+		return nil, err
+	}
+	return s.finding(ctx, req.Finding)
+}
+
+// records serves an edge drill-down: the records with req.IDs, oldest first.
+func (s *Service) records(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	if len(req.IDs) == 0 {
+		return nil, refuse("no record ids")
+	}
+	resp := &wire.Response{}
+	lim := limit(req, maxLimit, resp)
+	recs, err := s.st.Records(ctx, store.Query{Dataset: req.Dataset, IDs: req.IDs, Limit: lim + 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) > lim {
+		recs = recs[:lim]
+		resp.Notes = append(resp.Notes, moreNote(lim, "records"))
+	}
+	resp.Records = recs
+	return resp, s.fit(resp, len(recs), "records", func(k int) { resp.Records = recs[:k] })
+}
+
+// pivot is every record of one node across the dataset, oldest first, and their graph.
+func (s *Service) pivot(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	if req.Dataset == "" {
+		return nil, refuse("pivot needs a dataset")
+	}
+	p, err := parseNode(req.Node)
+	if err != nil {
+		return nil, err
+	}
+	resp := &wire.Response{}
+	lim := limit(req, defaultLimit, resp)
+	p.q.Dataset, p.q.Limit = req.Dataset, lim+1
+	recs, err := s.st.Records(ctx, p.q)
+	if err != nil {
+		return nil, err
+	}
+	more := len(recs) > lim
+	recs = recs[:min(len(recs), lim)]
+	if p.proc != nil {
+		if recs, err = s.procRecords(ctx, req.Dataset, *p.proc, recs); err != nil {
+			return nil, err
+		}
+	}
+	if p.keep != nil {
+		recs = slices.DeleteFunc(recs, func(r forensics.Record) bool { return !p.keep(&r) })
+	}
+	if len(recs) > lim {
+		recs, more = recs[:lim], true
+	}
+	if more {
+		resp.Notes = append(resp.Notes, moreNote(len(recs), "records"))
+	}
+	set := func(k int) {
+		resp.Records = recs[:k]
+		resp.Graph = graph.Build(resp.Records, nil)
+	}
+	set(len(recs))
+	return resp, s.fit(resp, len(recs), "records", set)
+}
+
+// procRecords adds the records that name the process without a start time (guard events) and fall
+// within its first and last stored record, kept only if they resolve to it (graph.ResolveProcs).
+func (s *Service) procRecords(ctx context.Context, dataset string, k forensics.ProcKey, exact []forensics.Record) ([]forensics.Record, error) {
+	if len(exact) == 0 {
+		return exact, nil
+	}
+	first, last := exact[0].Wall, exact[0].Wall
+	for i := range exact {
+		first, last = min(first, exact[i].Wall), max(last, exact[i].Wall)
+	}
+	bare := forensics.ProcKey{BootID: k.BootID, PID: k.PID}
+	loose, err := s.st.Records(ctx, store.Query{Dataset: dataset, Proc: &bare, From: first, To: last, Limit: maxLimit})
+	if err != nil || len(loose) == 0 {
+		return exact, err
+	}
+	all := append(slices.Clone(exact), loose...)
+	resolved := graph.ResolveProcs(all)
+	out := exact
+	for i := len(exact); i < len(all); i++ {
+		if resolved[i].Proc == k {
+			out = append(out, all[i])
+		}
+	}
+	slices.SortFunc(out, func(a, b forensics.Record) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+// pivotQuery is the store query for a node, plus what SQL can't filter.
+type pivotQuery struct {
+	q    store.Query
+	proc *forensics.ProcKey
+	keep func(*forensics.Record) bool
+}
+
+// parseNode reads a graph.NodeID ("<kind>/<key>", see graph/ids.go). Every key must be non-zero:
+// a zero Query field filters nothing and would return the whole dataset.
+func parseNode(id graph.NodeID) (pivotQuery, error) {
+	kind, key, _ := strings.Cut(string(id), "/")
+	var p pivotQuery
+	var err error
+	switch kind {
+	case graph.NodeExe.String():
+		p.q.Exe, err = parseInode(key)
+	case graph.NodeFile.String():
+		p.q.File, err = parseInode(key)
+	case graph.NodeEndpoint.String():
+		i := strings.LastIndexByte(key, '/')
+		var proto uint64
+		if i > 0 {
+			proto, err = strconv.ParseUint(key[i+1:], 10, 32)
+		}
+		if i <= 0 || err != nil {
+			return p, refuse("bad endpoint node %q", id)
+		}
+		p.q.Endpoint = key[:i]
+		p.keep = func(r *forensics.Record) bool { return uint64(r.Proto) == proto }
+	case graph.NodeDomain.String():
+		if key == "" {
+			return p, refuse("bad domain node %q", id)
+		}
+		p.q.Domain = key
+	case graph.NodeProc.String():
+		k, perr := parseProc(key)
+		if perr != nil {
+			return p, refuse("bad proc node %q", id)
+		}
+		p.q.Proc, p.proc = &k, &k
+	case graph.NodeResource.String(), graph.NodeUnixPeer.String():
+		return p, refuse("pivot on %s nodes is not supported", kind)
+	default:
+		return p, refuse("bad node %q", id)
+	}
+	if err != nil {
+		return p, refuse("bad %s node %q", kind, id)
+	}
+	return p, nil
+}
+
+func parseInode(s string) (forensics.InodeKey, error) {
+	d, i, ok := strings.Cut(s, ":")
+	dev, err1 := strconv.ParseUint(d, 10, 64)
+	ino, err2 := strconv.ParseUint(i, 10, 64)
+	k := forensics.InodeKey{Dev: dev, Ino: ino}
+	if !ok || err1 != nil || err2 != nil || k.IsZero() {
+		return forensics.InodeKey{}, errors.New("bad inode key")
+	}
+	return k, nil
+}
+
+// parseProc reads "<boot>/<pid>/<start>"; the boot id is everything before the last two parts.
+func parseProc(s string) (forensics.ProcKey, error) {
+	rest, start, ok1 := strings.CutLast(s, "/")
+	boot, pid, ok2 := strings.CutLast(rest, "/")
+	p, err1 := strconv.ParseUint(pid, 10, 32)
+	st, err2 := strconv.ParseUint(start, 10, 64)
+	if !ok1 || !ok2 || err1 != nil || err2 != nil || p == 0 {
+		return forensics.ProcKey{}, errors.New("bad proc key")
+	}
+	return forensics.ProcKey{BootID: boot, PID: uint32(p), StartTime: st}, nil
+}
+
+// report renders one finding, named by id or by its episode. Phase 1 has no dataset report.
+func (s *Service) report(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	format, err := report.ParseFormat(req.Format)
+	if err != nil {
+		return nil, refuse("%v", err)
+	}
+	var f *doc.Finding
+	switch {
+	case req.Finding > 0:
+		f, err = s.st.Finding(ctx, req.Finding)
+	case req.Episode != "":
+		f, err = s.episodeFinding(ctx, req.Dataset, req.Episode)
+	default:
+		return nil, refuse("dataset reports are not supported yet: report a finding or an episode")
+	}
+	if err != nil {
+		return nil, err
+	}
+	body, err := report.Render(f, format)
+	if err != nil {
+		return nil, refuse("%v", err)
+	}
+	resp := &wire.Response{Report: body}
+	return resp, s.fit(resp, 1, "reports", func(int) {})
+}
+
+// episodeFinding is the one finding about episode; several (rules that fired on later ticks) are
+// refused with their ids, since a report renders one finding.
+func (s *Service) episodeFinding(ctx context.Context, dataset, episode string) (*doc.Finding, error) {
+	all, err := s.st.Findings(ctx, store.FindingFilter{})
+	if err != nil {
+		return nil, err
+	}
+	var match []*doc.Finding
+	for _, f := range all {
+		if f.Episode.ID == episode && (dataset == "" || f.Dataset == dataset) {
+			match = append(match, f)
+		}
+	}
+	switch len(match) {
+	case 0:
+		return nil, fmt.Errorf("episode %q: %w", episode, store.ErrNotFound)
+	case 1:
+		return match[0], nil
+	}
+	ids := make([]string, len(match))
+	for i, f := range match {
+		ids[i] = strconv.FormatInt(f.ID, 10)
+	}
+	return nil, refuse("episode %q has findings %s: report one of them", episode, strings.Join(ids, ", "))
+}
