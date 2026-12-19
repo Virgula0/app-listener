@@ -26,7 +26,7 @@ sudo app-listener network monitor /usr/bin/curl -e CONNECT,DNS
 | `ACCEPT` | Inbound accepted (TCP) | `kretprobe/inet_csk_accept`, `sys_enter_accept[4]` |
 | `SEND` / `RECV` | Data sent / received. A send that names no address (a connected socket) reports the socket's peer; `sendmmsg` reports its first message | `sys_enter_sendto`, `sendmsg`, `sendmmsg` / `recvfrom`, `recvmsg` |
 | `CLOSE` | Socket close | `sys_enter_close` |
-| `DNS` | Query to port 53 or 853, including a `send` on a socket connected to one. A port 53 query also carries its name (`NETEVENT\|` field 15, escaped, display only) | `sys_enter_connect` / `sendto`, `sendmsg`, `sendmmsg` |
+| `DNS` | Query to port 53 or 853, including a `send` on a socket connected to one. A port 53 query also carries its name (`NETEVENT\|` field 15, escaped, display only; the TUI shows it after the destination) | `sys_enter_connect` / `sendto`, `sendmsg`, `sendmmsg` |
 
 ## Multicall binaries
 

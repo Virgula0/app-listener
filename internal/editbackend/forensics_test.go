@@ -1,7 +1,10 @@
 package editbackend
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,5 +51,46 @@ func TestMessageReaderTakesAFullForensicsFrame(t *testing.T) {
 	}
 	if err := NewReader(strings.NewReader(line)).Read(&m); err == nil {
 		t.Fatal("a request line over MaxLine was read")
+	}
+}
+
+// A daemon reply at the frame limit, full of text that encodes worst (invalid UTF-8, control and
+// format characters, HTML-special bytes), still fits one backend -> GUI line after re-encoding.
+func TestMessageLine_FitsAMaxFrameReply(t *testing.T) {
+	hostile := strings.Repeat("\xff\x01<>&\u202e\"\\", 512)
+	size := func(r *wire.Response) int {
+		var b bytes.Buffer
+		if err := wire.WriteResponse(&b, r); err != nil {
+			t.Fatal(err)
+		}
+		return b.Len()
+	}
+	resp := &wire.Response{Report: bytes.Repeat([]byte{0xff}, wire.MaxFrame/2), Notes: []string{hostile}}
+	one := size(resp)
+	resp.Notes = append(resp.Notes, hostile)
+	per := size(resp) - one
+	resp.Notes = slices.Repeat([]string{hostile}, (wire.MaxFrame-one)/per)
+	var frame bytes.Buffer
+	if err := wire.WriteResponse(&frame, resp); err != nil {
+		t.Fatal(err)
+	}
+	if frame.Len() < wire.MaxFrame-64<<10 {
+		t.Fatalf("frame is %d bytes, want close to %d", frame.Len(), wire.MaxFrame)
+	}
+	got, err := wire.ReadResponse(bufio.NewReader(&frame))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line bytes.Buffer
+	if err := NewWriter(&line).Write(&Message{Kind: KindReply, ID: 1 << 60, Forensics: got}); err != nil {
+		t.Fatal(err)
+	}
+	if line.Len() > MaxMessageLine {
+		t.Fatalf("line is %d bytes, limit %d", line.Len(), MaxMessageLine)
+	}
+	var m Message
+	if err := newReaderSize(&line, MaxMessageLine).Read(&m); err != nil || m.Forensics == nil ||
+		len(m.Forensics.Notes) != len(resp.Notes) {
+		t.Fatalf("read back: %v", err)
 	}
 }

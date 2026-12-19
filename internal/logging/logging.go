@@ -100,12 +100,14 @@ func formatEntry(e *log.Entry) string {
 	return b.String()
 }
 
-// SanitizeText replaces control characters (terminal escapes such as ESC/OSC, forged newlines) with
-// '?'. Event fields come from the kernel ring buffer (attacker-controlled filenames, process names,
-// destinations) and would otherwise forge audit lines in journald or --dump-log.
+// SanitizeText replaces control characters (terminal escapes such as ESC/OSC, forged newlines),
+// format characters (bidi overrides that reorder text, zero-width ones that hide it) and line or
+// paragraph separators with '?'. Event fields come from the kernel ring buffer (attacker-controlled
+// filenames, process names, destinations) and would otherwise forge audit lines in journald or
+// --dump-log, or make one path read as another in a view.
 func SanitizeText(value string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return '?'
 		}
 		return r

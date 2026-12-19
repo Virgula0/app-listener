@@ -360,3 +360,25 @@ func TestForensicsPage_EndClosesTheBackend(t *testing.T) {
 		t.Fatalf("after end: link=%v closes=%d (was %d)", p.link, link.closes, before)
 	}
 }
+
+// Every edge line runs through its own chip, also when the chip was moved below the straight
+// line off another chip: a line passing under a chip never reads as that chip's edge.
+func TestForensicsGraph_EdgesRunThroughTheirChips(t *testing.T) {
+	s, p := forensicsShell(t, newForensicsLink())
+	openSession(t, s, p)
+	moved := 0
+	for _, ch := range p.graph.chips {
+		seg := ch.segments()
+		mid := ch.rect.y + ch.rect.h/2
+		if seg[0][0] != ch.from || seg[1][1] != ch.to ||
+			seg[0][1] != fyne.NewPos(ch.rect.x, mid) || seg[1][0] != fyne.NewPos(ch.rect.x+ch.rect.w, mid) {
+			t.Fatalf("chip %q: segments %v do not run through it (%+v)", ch.text, seg, ch.rect)
+		}
+		if mid != (ch.from.Y+ch.to.Y)/2 {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatal("fixture has no chip moved off its straight line: the test proves nothing")
+	}
+}

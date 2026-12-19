@@ -131,7 +131,7 @@ one monitor and one guard: the network guard applies to the whole host.
 | Tab | Covers |
 |---|---|
 | Watched | The programs `network monitor` traces (its positional binaries, added by typed full path or Browse...) and the events shown (`-e`). Changes apply at once. |
-| Activity | Monitor events and guard verdicts in one table (event, process, protocol, local and remote address, size). Selecting an event offers to watch, whitelist or blacklist its executable. |
+| Activity | Monitor events and guard verdicts in one table (event, process, protocol, local and remote address, size; a DNS query also shows its name after the remote address). Selecting an event offers to watch, whitelist or blacklist its executable. |
 | Processes | One row per executable seen on the network, keyed by its inode, with whether it is watched and its place in the guard policy. |
 | Guard | The `network guard` policy, applied with Apply. |
 

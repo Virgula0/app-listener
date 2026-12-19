@@ -233,3 +233,12 @@ func TestNetGuardEventsBecomeRows(t *testing.T) {
 	}
 	t.Fatal("event never ingested")
 }
+
+func TestNetRowCarriesDNSQuery(t *testing.T) {
+	n, _ := newFakeNet(t)
+	r := n.netRow(&ebpf.NetEvent{Type: ebpf.NetDNS, Protocol: 17, DstAddr: "127.0.0.53:53", DNSQuery: "example.com"},
+		"monitor", Observed)
+	if r.Query != "example.com" || !r.matches("example") {
+		t.Fatalf("row %+v: want the query name, searchable", r)
+	}
+}

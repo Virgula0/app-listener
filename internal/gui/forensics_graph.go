@@ -59,6 +59,16 @@ type graphChip struct {
 	from, to fyne.Position
 }
 
+// segments route the edge through its own chip, which may sit below the straight line (moved off
+// other chips): a chip never reads as the label of a line that only passes under it.
+func (ch *graphChip) segments() [2][2]fyne.Position {
+	mid := ch.rect.y + ch.rect.h/2
+	return [2][2]fyne.Position{
+		{ch.from, fyne.NewPos(ch.rect.x, mid)},
+		{fyne.NewPos(ch.rect.x+ch.rect.w, mid), ch.to},
+	}
+}
+
 // graphCanvas is the GUI's node graph: processes on the left nested by FORK, every other node on the
 // right grouped by kind, one line per edge colored by outcome with its view.EdgeText on a chip.
 // Tapping a chip or a line drills into that edge, tapping a node pivots on it. Labels are drawn as
@@ -161,7 +171,7 @@ func (c *graphCanvas) place(id graph.NodeID, text string, r gRect) {
 	c.byNode[id] = b
 }
 
-// layoutEdges draws FORK as tree elbows on the left and every other edge as a line with a chip
+// layoutEdges draws FORK as tree elbows on the left and every other edge as a line through a chip
 // placed at its middle, moved down until it overlaps no other chip.
 func (c *graphCanvas) layoutEdges() {
 	for _, e := range c.g.Edges {
@@ -290,9 +300,11 @@ func (c *graphCanvas) Tapped(ev *fyne.PointEvent) {
 		}
 	}
 	for _, ch := range c.chips {
-		if segDist(p, ch.from, ch.to) <= 4 {
-			c.selectEdge(ch.edge)
-			return
+		for _, seg := range ch.segments() {
+			if segDist(p, seg[0], seg[1]) <= 4 {
+				c.selectEdge(ch.edge)
+				return
+			}
 		}
 	}
 }
@@ -350,7 +362,9 @@ func (r *graphRenderer) Refresh() {
 		if ch.edge == c.selEdge {
 			w = 3.5
 		}
-		r.line(ch.from, ch.to, tint(themeColor(outcomeColor(ch.edge.Outcome)), 0xB0), w)
+		for _, seg := range ch.segments() {
+			r.line(seg[0], seg[1], tint(themeColor(outcomeColor(ch.edge.Outcome)), 0xB0), w)
+		}
 	}
 	for _, h := range c.heads {
 		t := canvas.NewText(h.text, muted)
