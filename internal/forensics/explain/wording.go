@@ -74,6 +74,10 @@ func action(r *forensics.Record) string {
 		return "connected to " + o
 	case "DELETE":
 		return "unlinked " + o
+	case "RENAME":
+		if r.Hook == rules.RenameVictimHook {
+			return "replaced " + o + " by renaming " + r.Dest + " over it"
+		}
 	case "EXEC":
 		return "executed " + r.ExePath + " (exe " + r.Exe.String() + ")"
 	case "FORK":
@@ -129,8 +133,11 @@ func reason(h *rules.Hit, byID map[int64]*forensics.Record, opts *Options) doc.R
 	case rules.DetectorBypassClasses:
 		out.Text = strconv.Itoa(len(h.Classes)) + " distinct bypass classes denied: " + strings.Join(h.Classes, ", ")
 	case rules.DetectorSelfDelete:
-		out.Text = "exe " + exeOf(last, byID).String() + " unlinked its own executable " + object(last) +
-			" after a secret read"
+		verb := " unlinked its own executable "
+		if last.Hook == rules.RenameVictimHook {
+			verb = " replaced its own executable by a rename over "
+		}
+		out.Text = "exe " + exeOf(last, byID).String() + verb + object(last) + " after a secret read"
 	case rules.DetectorStagingWrite:
 		out.Text = stagingText(h, byID, opts.Classify)
 	default:
@@ -185,7 +192,7 @@ var inferences = map[string]doc.Inference{
 	rules.DetectorBypassClasses: {Text: InferencePrefix + "likely attempts to read around the guard",
 		Unverifiable: "intent; every listed operation was denied, so nothing was read through them"},
 	rules.DetectorSelfDelete: {Text: InferencePrefix + "possible anti-forensics: the binary removed itself",
-		Unverifiable: "why it was unlinked, and whether a copy remains elsewhere"},
+		Unverifiable: "why it was removed, and whether a copy remains elsewhere"},
 	rules.DetectorStagingWrite: {Text: InferencePrefix + "possible staging of the secret for later exfiltration",
 		Unverifiable: "file content is not recorded: a matching size is not matching content"},
 }

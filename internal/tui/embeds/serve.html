@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="app-listener-input" content="off" />
 <title>AppListener Shared Session</title>
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -547,6 +548,15 @@
   // initial load, window resize, maximize/restore, minimize/restore.
   // One hook covers all of them instead of duplicating calls at each site.
   term.onResize(() => reportSize());
+
+  // Keys go to the server only where it asked for them (the forensics mirror, read-only there).
+  if (document.querySelector('meta[name="app-listener-input"]')?.content === 'on') {
+    term.onData((data) => {
+      if (ws.readyState === WebSocket.OPEN && data.length <= 64) {
+        ws.send(JSON.stringify({ type: 'key', data }));
+      }
+    });
+  }
 
   ws.onopen = () => {
     setStatus('connected');

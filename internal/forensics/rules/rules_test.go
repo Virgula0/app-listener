@@ -171,3 +171,75 @@ func TestRule_SpliceDoubleReadCountedOnce(t *testing.T) {
 		}
 	}
 }
+
+// A rename over the process's own exe removes it like an unlink: the monitor's victim record (the
+// replaced inode, kernel-keyed) is the signal. Moving the exe away is not a deletion.
+func TestRule_RenameOverOwnExeIsSelfDelete(t *testing.T) {
+	victim := base(2, forensics.KindFile, "RENAME", 2*sec)
+	victim.File, victim.Hook, victim.Path, victim.Dest = exe, "vfs_rename_victim", "/tmp/stealer", "/tmp/.x"
+	h := hitsOf([]forensics.Record{secretRead(1, sec), victim}, Options{}, DetectorSelfDelete)
+	if len(h) != 1 || !slices.Equal(h[0].Evidence, []int64{1, 2}) {
+		t.Fatalf("hits %+v: want one citing the read and the rename over the exe [1 2]", h)
+	}
+
+	moved := base(2, forensics.KindFile, "RENAME", 2*sec)
+	moved.File, moved.Hook, moved.Path, moved.Dest = exe, "vfs_rename", "/tmp/stealer", "/tmp/.y"
+	if h := hitsOf([]forensics.Record{secretRead(1, sec), moved}, Options{}, DetectorSelfDelete); len(h) != 0 {
+		t.Fatalf("moving the exe to another name hit %+v", h)
+	}
+	other := victim
+	other.File = forensics.InodeKey{Dev: 259, Ino: 5}
+	if h := hitsOf([]forensics.Record{secretRead(1, sec), other}, Options{}, DetectorSelfDelete); len(h) != 0 {
+		t.Fatalf("a rename over another file hit %+v", h)
+	}
+	guardRename := victim
+	guardRename.Kind = forensics.KindGuard
+	if h := hitsOf([]forensics.Record{secretRead(1, sec), guardRename}, Options{}, DetectorSelfDelete); len(h) != 0 {
+		t.Fatalf("only the monitor reports a rename's victim, got %+v", h)
+	}
+}
+
+// A copy syscall (splice, sendfile, copy_file_range) the guard denied: the guard's own record names
+// only its LSM hook, so the copy class rests on the monitor's copy-probe record of the same process
+// and file failing with EPERM. Either alone is no copy class.
+func TestRule_CopyClassDeniedFires(t *testing.T) {
+	guardDeny := func(id int64) forensics.Record {
+		r := base(id, forensics.KindGuard, "READ", id*sec)
+		r.Proc.StartTime = 0 // the guard reports none: graph.ResolveProcs fills it when lineage has it
+		r.File, r.Resource, r.Outcome, r.Hook = keyIno, "ssh", forensics.OutcomeDenied, "file_permission"
+		return r
+	}
+	probeFail := func(id int64, hook, errno string) forensics.Record {
+		r := base(id, forensics.KindFile, "READ", id*sec)
+		r.File, r.Path, r.Outcome, r.Hook, r.Reason = keyIno, "/home/u/.ssh/id_ed25519", forensics.OutcomeFailed, hook, errno
+		return r
+	}
+	others := []forensics.Record{denied(1, "open_by_handle_at", ""), denied(2, "file_permission", graph.GateProcMem)}
+
+	for _, hook := range []string{"do_splice", "__do_splice", "do_sendfile", "splice_file_to_pipe",
+		"vfs_copy_file_range", "do_splice_direct", "splice_file_range"} {
+		recs := append(slices.Clone(others), guardDeny(3), probeFail(4, hook, "EPERM"))
+		h := hitsOf(recs, Options{}, DetectorBypassClasses)
+		if len(h) != 1 || !slices.Equal(h[0].Classes, []string{"copy", "handle", "process_vm"}) ||
+			!slices.Equal(h[0].Evidence, []int64{1, 2, 3, 4}) {
+			t.Fatalf("%s: hits %+v: want classes [copy handle process_vm] citing [1 2 3 4]", hook, h)
+		}
+	}
+
+	otherFile := probeFail(4, "do_splice", "EPERM")
+	otherFile.File = forensics.InodeKey{Dev: 259, Ino: 5}
+	otherProc := probeFail(4, "do_splice", "EPERM")
+	otherProc.Proc.PID = 12
+	for name, recs := range map[string][]forensics.Record{
+		"guard denial alone":      {guardDeny(3)},
+		"probe failure alone":     {probeFail(4, "do_splice", "EPERM")},
+		"not the guard's errno":   {guardDeny(3), probeFail(4, "do_splice", "EINVAL")},
+		"a plain read failing":    {guardDeny(3), probeFail(4, "vfs_read", "EPERM")},
+		"another file's failure":  {guardDeny(3), otherFile},
+		"another process failing": {guardDeny(3), otherProc},
+	} {
+		if h := hitsOf(append(slices.Clone(others), recs...), Options{}, DetectorBypassClasses); len(h) != 0 {
+			t.Fatalf("%s: hit %+v", name, h)
+		}
+	}
+}

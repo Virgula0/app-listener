@@ -68,6 +68,8 @@ enum probe_id {
 	PROBE_VFS_READLINK,
 	PROBE_DO_FACCESSAT,
 	PROBE_SYS_ENTER_MMAP,
+	// A rename's replaced inode when it is the renaming process's own exe (trace_vfs_rename).
+	PROBE_VFS_RENAME_VICTIM,
 };
 
 struct event {
@@ -115,6 +117,15 @@ struct {
 	__type(key, __u32);
 	__type(value, char[MAX_PATH]);
 } tmp_buf SEC(".maps");
+
+// ringbuf_drops counts records lost to a full rb or lineage_rb (Monitor.Drops). A global, not a
+// map lookup: no NULL branch at the ~40 inlined reservation sites (verifier cost).
+volatile __u64 ringbuf_drops;
+
+static __always_inline void count_drop(void)
+{
+	__sync_fetch_and_add(&ringbuf_drops, 1);
+}
 
 // dentry_dev is dentry's inode_dev, 0 without an inode. Called before the ringbuf reservation, as
 // task_exe is.
@@ -175,15 +186,16 @@ static __always_inline __u64 proc_start_time(struct task_struct *task)
 	return BPF_CORE_READ(task, group_leader, start_boottime);
 }
 
-static __always_inline struct event *reserve_event(__u32 type, __u32 fd, __u32 prot, __u32 probe)
+// reserve_with reserves an event for the caller's exe id and start time, read before: no global
+// function may run while a reservation is held.
+static __always_inline struct event *reserve_with(__u32 type, __u32 fd, __u32 prot, __u32 probe,
+						  const struct exe_id *id, __u64 start)
 {
-	struct exe_id id = {};
-	current_exe(&id);
-	__u64 start = proc_start_time((struct task_struct *)bpf_get_current_task());
-
 	struct event *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
-	if (!e)
+	if (!e) {
+		count_drop();
 		return NULL;
+	}
 
 	e->pid = bpf_get_current_pid_tgid() >> 32;
 	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
@@ -191,8 +203,8 @@ static __always_inline struct event *reserve_event(__u32 type, __u32 fd, __u32 p
 	e->type = type;
 	e->fd = fd;
 	e->probe = probe;
-	e->exe_dev = id.dev;
-	e->exe_ino = id.ino;
+	e->exe_dev = id->dev;
+	e->exe_ino = id->ino;
 	e->prot = prot;
 	e->pad2 = 0;
 	e->bytes = 0;
@@ -200,6 +212,14 @@ static __always_inline struct event *reserve_event(__u32 type, __u32 fd, __u32 p
 	e->ktime = bpf_ktime_get_boot_ns();
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
 	return e;
+}
+
+static __always_inline struct event *reserve_event(__u32 type, __u32 fd, __u32 prot, __u32 probe)
+{
+	struct exe_id id = {};
+	current_exe(&id);
+	__u64 start = proc_start_time((struct task_struct *)bpf_get_current_task());
+	return reserve_with(type, fd, prot, probe, &id, start);
 }
 
 static __always_inline int emit_user(__u32 type, __u32 fd, const char *path, const char *dest, __u32 prot,
@@ -562,11 +582,16 @@ int fentry_do_sendfile(unsigned long long *ctx)
 	return 0;
 }
 
+// A sendfile that failed before splice_file_to_pipe (rw_verify_area: the guard's EPERM) is
+// reported from the fd table: nothing was read, so a racing dup2 can only misname a failed attempt.
 SEC("fexit/do_sendfile")
 int fexit_do_sendfile(unsigned long long *ctx)
 {
 	__u64 tid = bpf_get_current_pid_tgid();
 	bpf_map_delete_elem(&sendfile_tids, &tid);
+	__s64 ret = func_ret(ctx);
+	if (ret < 0)
+		return emit_file(EVENT_READ, file_of_fd((int)ctx[1]), ret, PROBE_DO_SENDFILE);
 	return 0;
 }
 
@@ -865,6 +890,44 @@ int trace_vfs_rename(struct pt_regs *ctx)
 	return 0;
 }
 
+// A second program on vfs_rename, with its own verifier budget: a positive new_dentry is the inode
+// the rename replaces. When that is the caller's own exe it is reported (Path its name, Dest the
+// file moved over it), as an unlink of it would be.
+SEC("kprobe/vfs_rename")
+int trace_vfs_rename_victim(struct pt_regs *ctx)
+{
+	struct renamedata *rd = (struct renamedata *)PT_REGS_PARM1(ctx);
+	if (!rd)
+		return 0;
+
+	struct dentry *old_dentry, *new_dentry;
+	if (bpf_probe_read_kernel(&old_dentry, sizeof(old_dentry), &rd->old_dentry))
+		return 0;
+	if (bpf_probe_read_kernel(&new_dentry, sizeof(new_dentry), &rd->new_dentry))
+		return 0;
+	if (!old_dentry || !new_dentry)
+		return 0;
+
+	__u64 victim_dev = dentry_dev(new_dentry);
+	if (!victim_dev)
+		return 0;
+	struct exe_id id = {};
+	current_exe(&id);
+	if (BPF_CORE_READ(new_dentry, d_inode, i_ino) != id.ino || victim_dev != id.dev)
+		return 0;
+	__u64 start = proc_start_time((struct task_struct *)bpf_get_current_task());
+	struct event *e = reserve_with(EVENT_RENAME, 0, 0, PROBE_VFS_RENAME_VICTIM, &id, start);
+	if (!e)
+		return 0;
+
+	fill_path(new_dentry, e->path);
+	fill_path(old_dentry, e->dest);
+	fill_identity(e, new_dentry, victim_dev);
+
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
 SEC("kprobe/vfs_symlink")
 int trace_vfs_symlink(struct pt_regs *ctx)
 {
@@ -1090,7 +1153,8 @@ static __always_inline struct lineage *lineage_begin(__u32 type, struct task_str
 
 static __always_inline int lineage_submit(struct lineage *l)
 {
-	bpf_ringbuf_output(&lineage_rb, l, sizeof(*l), 0);
+	if (bpf_ringbuf_output(&lineage_rb, l, sizeof(*l), 0))
+		count_drop();
 	return 0;
 }
 

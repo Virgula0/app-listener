@@ -266,3 +266,62 @@ func (s *monitorHarness) TestLineageForkExecExitRecorded() {
 		break
 	}
 }
+
+// The reader is never started, so these reads overflow the 16 MiB ring: every record lost is
+// counted in the kernel (Drops), and the count survives Stop.
+func (s *monitorHarness) TestRingbufDropsCounted() {
+	dir := s.T().TempDir()
+	f := filepath.Join(dir, "f")
+	s.Require().NoError(os.WriteFile(f, []byte("x"), 0o600))
+
+	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0)
+	s.Require().NoError(err)
+	defer m.Stop()
+	before := m.Drops()
+
+	fd, err := syscall.Open(f, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	s.Require().NoError(err)
+	buf := make([]byte, 1)
+	const reads = 100_000 // ~600 B per record: about 4x what the ring holds
+	for range reads {
+		_, err = syscall.Pread(fd, buf, 0)
+		s.Require().NoError(err)
+	}
+	_ = syscall.Close(fd)
+
+	dropped := m.Drops()
+	s.Require().Greaterf(dropped, before+reads/2, "%d reads into a full ring, %d drops counted", reads, dropped-before)
+	m.Stop()
+	s.Require().GreaterOrEqual(m.Drops(), dropped, "Stop keeps the final count")
+}
+
+// APPLISTENER_MONITOR_RENAMEOVER is integrationtests/exploits/forensics_renameover: it renames a
+// file over its own executable. Besides the RENAME, the monitor reports the replaced inode, keyed
+// by the kernel, as the exe's: the rename removed it (forensics' exe-self-delete).
+func (s *monitorHarness) TestRenameOverOwnExeReported() {
+	probe := os.Getenv("APPLISTENER_MONITOR_RENAMEOVER")
+	s.Require().NotEmpty(probe, "APPLISTENER_MONITOR_RENAMEOVER names the rename-over probe")
+	dir := s.T().TempDir()
+	exe := filepath.Join(dir, "renameover")
+	raw, err := os.ReadFile(probe)
+	s.Require().NoError(err)
+	s.Require().NoError(os.WriteFile(exe, raw, 0o755)) //nolint:gosec // the probe must run
+	exeDev, exeIno, err := ebpf.StatInode(exe)
+	s.Require().NoError(err)
+
+	m, err := NewMonitor([]ebpf.Target{{Path: "/nonexistent-target", Dir: "/nonexistent-target", IsDir: true}}, true, 0,
+		WithExeUnlinks())
+	s.Require().NoError(err)
+	defer m.Stop()
+	s.Require().NoError(m.Start())
+
+	out, err := exec.Command(exe).CombinedOutput()
+	s.Require().NoErrorf(err, "%s", out)
+	victim := s.awaitFile(m, "rename victim record", func(ev ebpf.FileEvent) bool {
+		return ev.Type == ebpf.EventRename && ev.Hook == "vfs_rename_victim"
+	})
+	s.Require().Equal([2]uint64{exeDev, exeIno}, [2]uint64{victim.FileDev, victim.FileIno}, "the replaced inode")
+	s.Require().Equal([2]uint64{exeDev, exeIno}, [2]uint64{victim.ExeDev, victim.ExeIno}, "is the actor's exe")
+	s.Require().Equal(exe, victim.Path, "Path is the replaced name")
+	s.Require().Equal(exe+".new", victim.Dest, "Dest is the file moved over it")
+}

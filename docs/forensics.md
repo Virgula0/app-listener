@@ -7,8 +7,9 @@ only. Nothing here changes what the guard allows or writes a guard rule; a findi
 suggest a `daemon.conf` change for you to review.
 
 This is phase 1 of [issue #139](https://github.com/Virgula0/app-listener/issues/139): collection,
-deterministic rules, findings, verdicts and reports. The interactive `forensics analyze` view and
-the GUI page come later in phase 1; trained models (`forensics model`) are phase 3.
+deterministic rules, findings, verdicts, reports and the interactive `forensics analyze` view
+(with a read-only browser mirror). The GUI page comes later in phase 1; trained models
+(`forensics model`) are phase 3.
 
 ## Requirements
 
@@ -34,6 +35,8 @@ app-listener forensics
 │   ├── resume ID                          append a new segment to a dataset
 │   ├── ls                                 list the datasets
 │   └── rm ID                              remove a dataset
+├── analyze [--dataset D] [--finding N]   investigate findings interactively
+│     [--serve[=host:port] --user U --password P [--tls-cert F --tls-key F]]
 ├── findings ls [--since T] [--severity S] list findings, newest first
 ├── verdict FINDING benign|malicious|ignore-exe
 └── report
@@ -109,6 +112,68 @@ sudo app-listener forensics verdict 12 benign
 verdict is stored with the finding: it suppresses repeats of a false positive and later becomes a
 label for training.
 
+## Analyze
+
+`analyze` opens the findings in a terminal view over one authenticated session, so the password is
+asked once:
+
+```bash
+sudo app-listener forensics analyze
+sudo app-listener forensics analyze --dataset 3f2a... --finding 12
+```
+
+| Flag | Meaning |
+|---|---|
+| `--dataset D` | Only list findings of this dataset. |
+| `--finding N` | Open this finding once the view starts. |
+| `--serve[=host:port]` | Also mirror the view to a browser, read-only (bare `--serve`: `127.0.0.1:9999`). Needs `--user` and `--password`. |
+| `--user U`, `--password P` | HTTP Basic Auth for the browser. `P` must differ from the edit-protected password; an equal one is refused. |
+| `--tls-cert F`, `--tls-key F` | PEM certificate and key for the mirror. Both or neither, and only with `--serve`. |
+
+The view:
+
+| Where | Keys | Does |
+|---|---|---|
+| Findings list | `up`/`down` (`k`/`j`), `enter` | Move, open a finding. |
+| | `s` | Sort by time (newest first) or by model score. |
+| | `/` | Filter (severity is a minimum): `severity=S source=rule\|model exe=DEV:INO resource=NAME verdict=benign\|malicious\|ignore-exe\|unmarked`, any of them; empty clears. `r` reloads. |
+| Finding | `tab`, `shift+tab` | Switch between the lineage tree, the timeline and the explanation. |
+| Lineage tree | `enter`/`space` on a process | Expand or collapse it; `+`/`-` expand or collapse everything. |
+| | `enter` on an activity row | Drill down: the raw events behind that edge (time, pid, outcome, hook, reason). |
+| | `p` | Pivot: all activity of the selected row's node (process, executable, file, resource, endpoint, domain) across the dataset. |
+| Explanation | `enter` on a line | The events the line rests on (its evidence). |
+| Any finding page | `v` | Verdict: `b` benign, `m` malicious, `i` ignore-exe, `u` clear the mark. |
+| | `e` | Export: `FORMAT FILE`, e.g. `html finding-12.html`. Written like `report -o`: root-owned, mode `0600`, a symlink anywhere on the path refused. |
+| | `esc` | Back. `q` quits. |
+
+Rows are colored by outcome and also say it in text: `[allowed]`, `DENIED`, `[failed]`; a process
+whose subtree holds a denial is marked `[has DENIED]`. A denied operation is never shown as done.
+Paths, names and process names come from the monitored programs, so control characters in them
+are shown as `?`.
+
+An idle session pings the daemon every 60 seconds, so it stays open however long the view does.
+
+### Browser mirror
+
+`--serve` runs a second, read-only copy of the view for one browser at a time, over the same
+session. It can browse everything the terminal view can, but never mark a verdict or export: the
+daemon client behind it refuses those operations before anything is sent, whatever the browser
+sends. Keys from the browser cannot quit the terminal view either.
+
+- **Loopback** (`127.0.0.1`, `::1`, `localhost`): plain HTTP, or HTTPS with `--tls-cert/--tls-key`.
+- **Any other address**: HTTPS only. With `--tls-cert/--tls-key` that certificate is used;
+  without them `analyze` generates a self-signed certificate in memory (valid 7 days, never written
+  to disk) and prints its SHA-256 fingerprint, which is also shown in the terminal view's header.
+  Compare it with the one the browser shows before entering the password.
+
+```bash
+sudo app-listener forensics analyze --serve --user alice --password browser-only
+sudo app-listener forensics analyze --serve=192.168.1.10:9999 --user alice --password browser-only
+```
+
+`--password` is visible to other local users in the process list, like for every other mode's
+`--serve`; that is one more reason it must not be the edit-protected password.
+
 ## Reports
 
 `report` has the daemon render one finding, one episode or a whole dataset and writes it to
@@ -132,3 +197,27 @@ document, so no two of them can state different things.
 The file is written with mode `0600` and owned by root, since a report discloses protected paths;
 an existing regular file is replaced atomically. A symlink at `FILE` or at any folder on its path
 is refused, so a planted link cannot redirect the root write.
+
+## Limitations
+
+What the collection can and can't see, beyond what [the daemon](daemon.md#forensics-collection)
+lists:
+
+- **Degraded segments.** A probe that would not attach is named on the segment (`dataset ls`,
+  `stop`). Its events are missing from that segment, so a rule that needs them stays silent.
+  `monitor: <probe>: no byte counts` means sizes are unknown there: byte claims (the staging-write
+  rule) are not made, and a copy the guard denied is not told apart from a plain read.
+- **Dropped events.** The count shown per segment includes the kernel probes' ring-buffer losses.
+  A segment with drops may miss the very events a finding would rest on.
+- **DNS names.** A query's name is recorded when the watched program sends it to port 53 through
+  `sendto`, `sendmsg`, `sendmmsg` or `send` (glibc's resolver), up to the first 256 bytes of the
+  message. Queries written with `write(2)` (Go's own resolver), resolved over a local socket
+  (`nss-resolve`), or sent over DNS over TLS or HTTPS carry no name. The name is the program's own:
+  it is lowercased and any byte outside letters, digits, `-` and `_` is shown as `\DDD`; it is
+  display only. A program tunnelling data out through DNS puts that data in the names, so a
+  dataset can hold pieces of what it sent.
+- **Self-delete.** An executable unlinking itself, or renaming a file over itself, after a secret
+  read is reported. Moving it to another name is not a deletion and is not reported as one.
+- **Copy syscalls.** The guard reports a denied `splice`, `sendfile` or `copy_file_range` (and an
+  io_uring read) as a denied read. It counts as that bypass class only when the file monitor saw
+  the same process's copy fail with `EPERM` on the same file.

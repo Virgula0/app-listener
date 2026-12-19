@@ -1,0 +1,136 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/view"
+)
+
+// The requests run as commands, off the UI goroutine (view.Session is safe there); their
+// results come back as these messages and only Update touches the model.
+type (
+	fListMsg struct {
+		items []*doc.Finding
+		notes []string
+		err   error
+	}
+	fPageMsg struct {
+		page  *fpage
+		notes []string
+		err   error
+	}
+	fVerdictMsg struct {
+		f   *doc.Finding
+		err error
+	}
+	fStatusMsg struct {
+		text string
+		err  error
+	}
+)
+
+func (m *forensicsModel) loadList() tea.Cmd {
+	s, f := m.s, m.filter
+	m.busy = true
+	return func() tea.Msg {
+		items, notes, err := s.List(f)
+		return fListMsg{items: items, notes: notes, err: err}
+	}
+}
+
+func (m *forensicsModel) loadFinding(id int64) tea.Cmd {
+	s := m.s
+	m.busy = true
+	return func() tea.Msg {
+		f, err := s.Finding(id)
+		if err != nil {
+			return fPageMsg{err: fmt.Errorf("loading finding %d: %w", id, err)}
+		}
+		return fPageMsg{page: findingPage(f)}
+	}
+}
+
+func (m *forensicsModel) pivot(dataset string, row view.Row) tea.Cmd {
+	s, node := m.s, row.Node
+	m.busy = true
+	return func() tea.Msg {
+		res, err := s.Pivot(dataset, node)
+		if err != nil {
+			return fPageMsg{err: fmt.Errorf("pivot: %w", err)}
+		}
+		if res.Graph == nil {
+			res.Graph = &graph.Graph{}
+		}
+		return fPageMsg{page: pivotPage(dataset, res), notes: res.Notes}
+	}
+}
+
+func (m *forensicsModel) drill(dataset string, row view.Row) tea.Cmd {
+	s, e, title := m.s, row.Edge, "events of "+row.Text
+	m.busy = true
+	return func() tea.Msg {
+		recs, notes, err := s.Drill(dataset, e)
+		if err != nil {
+			return fPageMsg{err: fmt.Errorf("drill-down: %w", err)}
+		}
+		return fPageMsg{page: recordsPage(title, dataset, recs), notes: notes}
+	}
+}
+
+// evidence opens the records a line rests on: those in the finding's timeline at once, the rest
+// loaded from the dataset.
+func (m *forensicsModel) evidence(p *fpage, line *view.Line) tea.Cmd {
+	f := m.findingOf(p)
+	if f == nil {
+		return nil
+	}
+	found, missing := view.Evidence(f, line.Evidence)
+	title := "evidence of: " + line.Text
+	if len(missing) == 0 {
+		m.onPage(fPageMsg{page: recordsPage(title, p.dataset, found)})
+		return nil
+	}
+	s, dataset := m.s, p.dataset
+	m.busy = true
+	return func() tea.Msg {
+		more, notes, err := s.Records(dataset, missing)
+		if err != nil {
+			return fPageMsg{err: fmt.Errorf("loading evidence: %w", err)}
+		}
+		return fPageMsg{page: recordsPage(title, dataset, append(append([]forensics.Record(nil), found...), more...)),
+			notes: notes}
+	}
+}
+
+func (m *forensicsModel) setVerdict(id int64, v doc.Verdict) tea.Cmd {
+	s := m.s
+	m.busy = true
+	return func() tea.Msg {
+		f, err := s.SetVerdict(id, v)
+		return fVerdictMsg{f: f, err: err}
+	}
+}
+
+func (m *forensicsModel) exportFinding(id int64, format, path string) tea.Cmd {
+	s, write := m.s, m.opts.Export
+	m.busy = true
+	return func() tea.Msg {
+		data, err := s.Export(id, format)
+		if err != nil {
+			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
+		}
+		if len(data) == 0 {
+			return fStatusMsg{err: errors.New("export: the daemon returned no report")}
+		}
+		if err := write(path, data); err != nil {
+			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
+		}
+		return fStatusMsg{text: fmt.Sprintf("wrote %s report of finding %d to %s (%d bytes)", format, id, path, len(data))}
+	}
+}

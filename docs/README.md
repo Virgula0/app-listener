@@ -56,6 +56,7 @@ app-listener
 │   ├── dataset resume ID               append a segment
 │   ├── dataset ls
 │   ├── dataset rm ID
+│   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
 │   ├── findings ls [--since T] [--severity S]
 │   ├── verdict FINDING benign|malicious|ignore-exe
 │   ├── report finding ID --format F -o FILE

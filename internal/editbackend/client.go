@@ -172,7 +172,7 @@ func (c *Client) readLogs(r io.Reader) {
 }
 
 func (c *Client) readMessages(r io.Reader) {
-	in := NewReader(r)
+	in := newReaderSize(r, MaxMessageLine)
 	for {
 		var m Message
 		if err := in.Read(&m); err != nil {

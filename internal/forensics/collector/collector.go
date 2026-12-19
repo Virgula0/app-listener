@@ -44,6 +44,10 @@ const (
 type FileSource interface {
 	Files() <-chan ebpf.FileEvent
 	Lineage() <-chan ebpf.LineageEvent
+	// Degraded names the probes that did not attach (or attached without their byte counts).
+	Degraded() []string
+	// Drops is how many records the kernel lost to a full ring buffer so far (kept after Stop).
+	Drops() uint64
 	Stop()
 }
 
@@ -52,6 +56,10 @@ type NetSource interface {
 	Events() <-chan ebpf.NetEvent
 	// Watch adds exe (a kernel exe key, no multicall tag) to the running probes' table.
 	Watch(exe forensics.InodeKey) error
+	// Degraded names the probes that did not attach.
+	Degraded() []string
+	// Drops is how many events the kernel lost to a full ring buffer so far (kept after Stop).
+	Drops() uint64
 	Stop()
 }
 
@@ -322,6 +330,8 @@ type run struct {
 
 	in    chan forensics.Record
 	drops atomic.Int64
+	// kernel: the probes' ring-buffer losses, added to drops at each flush.
+	kernel kernelDrops
 	// appendErrs: writer goroutine only.
 	appendErrs int
 

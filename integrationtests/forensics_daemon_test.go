@@ -154,7 +154,7 @@ func (s *IntegrationSuite) TestCollector_PathlessExeAttribution() {
 	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
 		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
 	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
-	s.Require().Truef(s.awaitLog(c, "11/11 probes/tracepoints attached", 10*time.Second),
+	s.Require().Truef(s.awaitLog(c, "12/12 probes/tracepoints attached", 10*time.Second),
 		"the network probes did not all attach, log:\n%s", s.readDaemonLog(c))
 
 	code, out = s.exec(c, []string{"sh", "-c", forensicsEvasion + " memfd /protected/secret 9 2>&1"})

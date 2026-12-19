@@ -75,6 +75,10 @@ type NetEvent struct {
 	ExeIno    uint64
 	StartTime uint64
 	KTime     uint64
+	// DNSQuery is a DNS event's first question name as the process sent it to port 53: lowercased,
+	// bytes outside [a-z0-9_-] escaped as \DDD, "..." appended when cut short; "" when none. The
+	// sender chose it: display only, never a policy input.
+	DNSQuery string
 }
 
 func ParseNetEventType(s string) (NetEventType, bool) {

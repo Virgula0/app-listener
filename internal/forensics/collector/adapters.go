@@ -76,12 +76,13 @@ func FromFileEvent(ev *ebpf.FileEvent, env *Env) forensics.Record {
 }
 
 // FromNetEvent maps a network monitor event. Endpoint is the remote address (the local one for
-// BIND/LISTEN); Size is bytes only for SEND/RECV (LISTEN's is the backlog).
+// BIND/LISTEN); Size is bytes only for SEND/RECV (LISTEN's is the backlog). Domain is a DNS
+// query's name: the sender's bytes (escaped by the monitor), display only.
 func FromNetEvent(ev *ebpf.NetEvent, env *Env) forensics.Record {
 	r := forensics.Record{
 		Kind: forensics.KindNet, Op: ev.Type.String(), Wall: ev.Timestamp, KTime: ev.KTime,
 		Proc: env.proc(ev.PID, ev.StartTime), UID: ev.UID, Exe: forensics.InodeKey{Dev: ev.ExeDev, Ino: ev.ExeIno},
-		Comm: ev.Comm, Endpoint: ev.DstAddr, Proto: ev.Protocol, Outcome: forensics.OutcomeAllowed,
+		Comm: ev.Comm, Endpoint: ev.DstAddr, Proto: ev.Protocol, Domain: ev.DNSQuery, Outcome: forensics.OutcomeAllowed,
 	}
 	switch ev.Type {
 	case ebpf.NetBind, ebpf.NetListen:

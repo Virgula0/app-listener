@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/Virgula0/app-listener/internal/editbackend"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/journal"
@@ -131,6 +134,7 @@ func TestSnapshots(t *testing.T) {
 		snapUpdate(t, s, filepath.Join(dir, v.name+"-Update-"))
 		snapProtected(t, s, snapLink, filepath.Join(dir, v.name+"-Protected-"))
 		snapDaemonLogs(t, s, filepath.Join(dir, v.name+"-Daemon-"))
+		snapForensics(t, s, filepath.Join(dir, v.name+"-Forensics-"))
 		w.Close()
 	}
 }
@@ -502,6 +506,48 @@ func snapProtected(t *testing.T, s *shell, link *fakeLink, prefix string) {
 	p.show(cv.root)
 	save(t, prefix+"Config.png", s.win)
 	p.show(p.over)
+}
+
+// snapForensics renders the Forensics page's session: the list, a finding's tabs, an edge's
+// drill-down, a pivot and the export dialog.
+func snapForensics(t *testing.T, s *shell, prefix string) {
+	t.Helper()
+	link := newForensicsLink()
+	prev := s.startBackend
+	s.startBackend = func() (backendLink, error) { return link, nil }
+	defer func() { s.startBackend = prev }()
+	s.show(pageForensics)
+	p := s.forensics
+	// Earlier snapshots leave hidden dialogs in s.dialogs: confirm only the password prompt.
+	stale := maps.Clone(s.dialogs)
+	p.open()
+	save(t, prefix+"Password.png", s.win)
+	for d := range s.dialogs {
+		if _, old := stale[d]; !old {
+			d.(interface{ Confirm() }).Confirm()
+		}
+	}
+	save(t, prefix+"List.png", s.win)
+	p.findings.Select(widget.TableCellID{Row: 0, Col: 0})
+	for i, tab := range []string{"Graph", "Lineage", "Timeline", "Explain"} {
+		p.tabs.SelectIndex(i)
+		save(t, prefix+"Finding-"+tab+".png", s.win)
+	}
+	p.tabs.SelectIndex(0)
+	for _, e := range p.cur.Graph.Edges {
+		if e.Outcome == forensics.OutcomeDenied {
+			p.graph.Tapped(&fyne.PointEvent{Position: p.graph.chipOf(e).rect.center()})
+		}
+	}
+	save(t, prefix+"DrillDown.png", s.win)
+	p.graph.Tapped(&fyne.PointEvent{Position: p.graph.boxOf(
+		graph.ExeID(forensics.InodeKey{Dev: 259, Ino: 1838})).rect.center()})
+	save(t, prefix+"Pivot.png", s.win)
+	p.closePivot()
+	p.exportDialog()
+	save(t, prefix+"Export.png", s.win)
+	s.win.Canvas().Overlays().Top().Hide()
+	p.end()
 }
 
 func snapTrustRows() []editbackend.TrustRow {

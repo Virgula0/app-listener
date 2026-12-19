@@ -64,6 +64,11 @@ type Monitor struct {
 	// lineage is nil unless WithLineage.
 	lineage    chan ebpf.LineageEvent
 	exeUnlinks bool
+
+	// degraded names the probes NewMonitor could not attach, or attached without byte counts.
+	degraded []string
+	// finalDrops is the ring buffers' loss count read at cleanup, after the probes detached.
+	finalDrops uint64
 }
 
 // Option configures NewMonitor.
@@ -75,7 +80,8 @@ type options struct{ lineage, exeUnlinks bool }
 // lineage programs can't attach.
 func WithLineage() Option { return func(o *options) { o.lineage = true } }
 
-// WithExeUnlinks also passes a process's unlink of its own executable, wherever that file is.
+// WithExeUnlinks also passes a process's unlink of, or rename over, its own executable, wherever
+// that file is.
 func WithExeUnlinks() Option { return func(o *options) { o.exeUnlinks = true } }
 
 type exeKey struct{ dev, ino uint64 }
@@ -159,10 +165,14 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 	putBtrfsLayout(&m.objs)
 
 	for _, a := range attachments(&m.objs) {
-		ls, err := a.attach()
+		ls, noBytes, err := a.attach()
 		if err != nil {
-			log.Warnf("skipping %s/%s: %v", a.typ, a.name, err)
+			log.Warnf("skipping %s/%s: %v", a.typ, a.label(), err)
+			m.degraded = append(m.degraded, a.label())
 			continue
+		}
+		if noBytes {
+			m.degraded = append(m.degraded, a.label()+": no byte counts")
 		}
 		m.links = append(m.links, ls...)
 	}
@@ -222,10 +232,18 @@ type attachDef struct {
 	prog *cilium.Program
 	// twin replaces a kprobe with fentry/fexit programs that fill FileEvent.Bytes: attached
 	// instead, in order and all or none, when they can be.
-	twin  []tracingProg
-	typ   string
+	twin []tracingProg
+	typ  string
+	// group is a tracepoint's group; for a kprobe, its label when a second program shares name.
 	group string
 	name  string
+}
+
+func (a *attachDef) label() string {
+	if a.typ == attachKprobe && a.group != "" {
+		return a.group
+	}
+	return a.name
 }
 
 type tracingProg struct {
@@ -268,6 +286,7 @@ func attachments(objs *MonitorObjects) []attachDef {
 		{objs.TraceVfsRmdir, nil, attachKprobe, "", "vfs_rmdir"},
 		{objs.TraceVfsUnlink, nil, attachKprobe, "", "vfs_unlink"},
 		{objs.TraceVfsRename, nil, attachKprobe, "", "vfs_rename"},
+		{objs.TraceVfsRenameVictim, nil, attachKprobe, renameVictimHook, fnVfsRename},
 		{objs.TraceVfsSymlink, nil, attachKprobe, "", "vfs_symlink"},
 		{objs.TraceVfsLink, nil, attachKprobe, "", "vfs_link"},
 		{objs.TraceNotifyChange, nil, attachKprobe, "", "notify_change"},
@@ -282,17 +301,18 @@ func attachments(objs *MonitorObjects) []attachDef {
 	}
 }
 
-func (a *attachDef) attach() ([]link.Link, error) {
+// attach links a; noBytes: its fentry/fexit twin would not attach, so its kprobe reports no sizes.
+func (a *attachDef) attach() (ls []link.Link, noBytes bool, err error) {
 	var l link.Link
-	var err error
 	switch a.typ {
 	case attachKprobe:
 		if a.twin != nil {
 			ls, twinErr := attachTwin(a.twin)
 			if twinErr == nil {
-				return ls, nil
+				return ls, false, nil
 			}
 			log.Debugf("fentry/fexit for %s: %v; kprobe instead, without byte counts", a.name, twinErr)
+			noBytes = true
 		}
 		l, err = link.Kprobe(a.name, a.prog, nil)
 	case "tracepoint":
@@ -301,9 +321,9 @@ func (a *attachDef) attach() ([]link.Link, error) {
 		l, err = link.AttachTracing(link.TracingOptions{Program: a.prog, AttachType: cilium.AttachTraceRawTp})
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return []link.Link{l}, nil
+	return []link.Link{l}, noBytes, nil
 }
 
 func attachTwin(twin []tracingProg) ([]link.Link, error) {
@@ -331,6 +351,33 @@ func (m *Monitor) attachLineage() error {
 		m.links = append(m.links, l)
 	}
 	return nil
+}
+
+// Degraded names the probes that did not attach ("vfs_open") and those whose byte-count twin did
+// not ("vfs_read: no byte counts"): what this monitor cannot see.
+func (m *Monitor) Degraded() []string { return slices.Clone(m.degraded) }
+
+// Drops is how many records the probes lost to a full ring buffer (events or lineage) since
+// NewMonitor; once stopped, the count at Stop.
+func (m *Monitor) Drops() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return m.finalDrops
+	}
+	return m.readDrops()
+}
+
+func (m *Monitor) readDrops() uint64 {
+	if m.objs.RingbufDrops == nil {
+		return 0
+	}
+	var n uint64
+	if err := m.objs.RingbufDrops.Get(&n); err != nil {
+		log.Warnf("monitor: reading the ring buffer loss count: %v", err)
+		return 0
+	}
+	return n
 }
 
 // Lineage streams EXEC/FORK/EXIT records; nil unless NewMonitor got WithLineage.
@@ -540,8 +587,15 @@ var probeNames = []string{"",
 	"security_unix_stream_connect", "security_unix_may_send", "security_file_permission",
 	"security_file_truncate", "sched_process_exec", "vfs_mkdir", "vfs_rmdir", "vfs_unlink", "vfs_rename",
 	"vfs_symlink", "vfs_link", "notify_change", "vfs_setxattr", "vfs_removexattr", "vfs_mknod",
-	"vfs_readlink", "do_faccessat", "sys_enter_mmap",
+	"vfs_readlink", "do_faccessat", "sys_enter_mmap", "vfs_rename_victim",
 }
+
+// renameVictimHook labels a rename's replaced inode, emitted only when it is the caller's own exe
+// (trace_vfs_rename_victim, a second program on vfs_rename).
+const (
+	renameVictimHook = "vfs_rename_victim"
+	fnVfsRename      = "vfs_rename"
+)
 
 // isExecMapping: a code mapping of a file outside every target, passed under RecordExecMappings.
 // Kernel-path events only: the sys_enter_mmap twin names the file through a racy fd lookup.
@@ -624,6 +678,10 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 		m.resolveFDPath(ev)
 	}
 
+	if ev.Hook == renameVictimHook {
+		return m.exeUnlinks && isOwnExe(ev)
+	}
+
 	// A kernel path names the object itself: only a symlink can lead into a target.
 	if !kernelPath || be.Mode&syscall.S_IFMT == syscall.S_IFLNK {
 		ev.Path = m.resolveSymlinkToTarget(ev.Path)
@@ -632,7 +690,7 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 	if m.inWatchPath(ev.Path, ev.Dest) {
 		return m.matchesFilter(ev)
 	}
-	if m.exeUnlinks && isExeUnlink(ev) {
+	if m.exeUnlinks && ev.Type == ebpf.EventDelete && isOwnExe(ev) {
 		return true
 	}
 
@@ -644,9 +702,9 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 	return m.matchesFilter(ev)
 }
 
-// isExeUnlink: the kernel's key of the unlinked file is the acting process's exe key.
-func isExeUnlink(ev *ebpf.FileEvent) bool {
-	return ev.Type == ebpf.EventDelete && ev.FileIno != 0 && ev.FileIno == ev.ExeIno && ev.FileDev == ev.ExeDev
+// isOwnExe: the kernel's key of the event's file is the acting process's exe key.
+func isOwnExe(ev *ebpf.FileEvent) bool {
+	return ev.FileIno != 0 && ev.FileIno == ev.ExeIno && ev.FileDev == ev.ExeDev
 }
 
 // mapKernelPaths rewrites the superblock-relative paths the BPF walk yields to absolute ones.
@@ -907,5 +965,6 @@ func (m *Monitor) cleanup() {
 		l.Close()
 	}
 	m.links = nil
+	m.finalDrops = m.readDrops()
 	m.objs.Close()
 }

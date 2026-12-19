@@ -42,6 +42,8 @@ type NetworkMonitor struct {
 	ownPID       int
 	eventTypes   atomic.Value
 	hasMulticall bool // a watched binary is a uutils applet: the exec tagger must attach
+	degraded     []string
+	finalDrops   uint64 // the loss count read at cleanup, after the probes detached
 }
 
 func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
@@ -81,6 +83,7 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 		{objs.TraceSendto, attachTracepoint, "syscalls/sys_enter_sendto"},
 		{objs.TraceRecvfrom, attachTracepoint, "syscalls/sys_enter_recvfrom"},
 		{objs.TraceSendmsg, attachTracepoint, "syscalls/sys_enter_sendmsg"},
+		{objs.TraceSendmmsg, attachTracepoint, "syscalls/sys_enter_sendmmsg"},
 		{objs.TraceRecvmsg, attachTracepoint, "syscalls/sys_enter_recvmsg"},
 		{objs.TraceClose, attachTracepoint, "syscalls/sys_enter_close"},
 		{objs.TraceInetCskAccept, "kretprobe", "inet_csk_accept"},
@@ -100,6 +103,8 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 
 		if err != nil {
 			log.Warnf("skipping %s/%v: %v", a.typ, a.opts, err)
+			name := a.opts.(string)
+			m.degraded = append(m.degraded, name[strings.LastIndexByte(name, '/')+1:])
 			continue
 		}
 		m.links = append(m.links, l)
@@ -221,6 +226,32 @@ func (m *NetworkMonitor) WatchExe(dev, ino uint64) error {
 	return m.objs.WatchExeInodes.Put(&NetMonInodeKey{Dev: dev, Ino: ino}, uint8(1))
 }
 
+// Degraded names the probes NewNetworkMonitor could not attach ("sys_enter_connect").
+func (m *NetworkMonitor) Degraded() []string { return slices.Clone(m.degraded) }
+
+// Drops is how many events the probes lost to a full ring buffer since NewNetworkMonitor; once
+// stopped, the count at Stop.
+func (m *NetworkMonitor) Drops() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stop {
+		return m.finalDrops
+	}
+	return m.readDrops()
+}
+
+func (m *NetworkMonitor) readDrops() uint64 {
+	if m.objs.RingbufDrops == nil {
+		return 0
+	}
+	var n uint64
+	if err := m.objs.RingbufDrops.Get(&n); err != nil {
+		log.Warnf("network monitor: reading the ring buffer loss count: %v", err)
+		return 0
+	}
+	return n
+}
+
 func statInodeKey(path string) (*NetMonInodeKey, error) {
 	dev, ino, err := ebpf.StatInode(path)
 	if err != nil {
@@ -264,6 +295,8 @@ type netMonRecord struct {
 	KTime     uint64
 }
 
+var netMonRecordLen = binary.Size(netMonRecord{})
+
 func (m *NetworkMonitor) readEvent(rd *ringbuf.Reader) (*ebpf.NetEvent, bool) {
 	record, err := rd.Read()
 	if err != nil {
@@ -279,6 +312,7 @@ func (m *NetworkMonitor) readEvent(rd *ringbuf.Reader) (*ebpf.NetEvent, bool) {
 		log.Errorf("decode net event: %v", err)
 		return nil, true
 	}
+	query := dnsTailName(record.RawSample[netMonRecordLen:])
 
 	if int(be.PID) == m.ownPID {
 		return nil, true
@@ -287,6 +321,7 @@ func (m *NetworkMonitor) readEvent(rd *ringbuf.Reader) (*ebpf.NetEvent, bool) {
 	ev := be.Event()
 	ev.ExeDev, ev.ExeIno = be.ExeDev, be.ExeIno
 	ev.StartTime, ev.KTime = be.StartTime, be.KTime
+	ev.DNSQuery = query
 
 	if !m.eventTypeAllowed(ev.Type) {
 		return nil, true
@@ -317,5 +352,6 @@ func (m *NetworkMonitor) cleanup() {
 		l.Close()
 	}
 	m.links = nil
+	m.finalDrops = m.readDrops()
 	m.objs.Close()
 }

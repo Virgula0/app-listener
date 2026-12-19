@@ -22,6 +22,8 @@ type netMonitorEvent struct {
 	// Exe/StartTime/KTime are the appended fields 11-14; zero on a line without them.
 	ExeDev, ExeIno   uint64
 	StartTime, KTime uint64
+	// Query is field 15: a DNS event's query name, "" on a line without it.
+	Query string
 }
 
 func netEventUint(parts []string, i int) uint64 {
@@ -55,6 +57,9 @@ func parseNetMonitorEvents(logContent string) []netMonitorEvent {
 			StartTime: netEventUint(parts, 12),
 			KTime:     netEventUint(parts, 13),
 		})
+		if len(parts) > 14 {
+			events[len(events)-1].Query = strings.TrimSpace(parts[14])
+		}
 	}
 	return events
 }
@@ -154,12 +159,12 @@ func (s *IntegrationSuite) startNetworkMonitorStd(c testcontainers.Container, bi
 		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", netMonPID)})
 	s.Require().Equalf(0, codeCheck, "network-monitor process not running after start: %s", outCheck)
 
-	// All 11 probes/tracepoints must attach (the kretprobe attaches even without
+	// All 12 probes/tracepoints must attach (the kretprobe attaches even without
 	// tracefs, so a lower count means tracepoints were silently skipped).
 	// Attachment is the readiness condition: poll for the marker instead of
 	// sleeping a fixed 3s.
-	startup, _ := s.waitForNetMonLog(c, "11/11 probes/tracepoints attached", 15*time.Second)
-	s.Require().Containsf(startup, "11/11 probes/tracepoints attached",
+	startup, _ := s.waitForNetMonLog(c, "12/12 probes/tracepoints attached", 15*time.Second)
+	s.Require().Containsf(startup, "12/12 probes/tracepoints attached",
 		"not all network-monitor probes attached:\n%s", startup)
 }
 
@@ -471,4 +476,47 @@ func (s *IntegrationSuite) TestNetMonitor_EventCarriesExeInode() {
 	s.Require().NoError(err)
 	s.Equalf(ticks, listen.StartTime/(1_000_000_000/hz), "start time %d ns vs %d ticks at %d Hz",
 		listen.StartTime, ticks, hz)
+}
+
+// TestNetMonitor_DNSNameCarried: a DNS event carries its query's name, however the query is sent
+// (an address in sendto/sendmsg, or a connected socket's send/sendmmsg as glibc's resolver does),
+// lowercased, and with every byte a name may not show raw escaped as \DDD: the name is the
+// sender's, so it never breaks the line format.
+func (s *IntegrationSuite) TestNetMonitor_DNSNameCarried() {
+	c := s.netmonContainer()
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/dns_query"), "/dns_query", 0o755))
+	s.startNetworkMonitorStd(c, "/dns_query")
+	defer s.stopNetMonitor(c)
+
+	for _, tc := range []struct{ mode, name, want string }{
+		{"sendto", "exfil1.example.com", "exfil1.example.com"},
+		{"sendmsg", "exfil2.example.com", "exfil2.example.com"},
+		{"send", "EXFIL3.Example.COM", "exfil3.example.com"},
+		{"sendmmsg", "exfil4.example.com", "exfil4.example.com"},
+		{"sendto", "@hostile", `a\001\124\010.b`},
+	} {
+		logBefore := s.readNetMonitorLog(c)
+		code, out := s.exec(c, []string{"/dns_query", tc.mode, tc.name})
+		s.Require().Equalf(0, code, "dns_query %s %s: %s", tc.mode, tc.name, out)
+		var got []string
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			got = got[:0]
+			for _, e := range netMonitorDeltaEvents(logBefore, s.readNetMonitorLog(c)) {
+				if e.Type == "DNS" && e.Query != "" {
+					got = append(got, e.Query)
+					s.Equalf("127.0.0.1:53", e.DstAddr, "%s: the resolver, from the socket when the call names none", tc.mode)
+				}
+			}
+			if len(got) > 0 {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		s.Require().NotEmptyf(got, "%s %s: no DNS event with a query name:\n%s", tc.mode, tc.name,
+			s.readNetMonitorLog(c))
+		for _, q := range got {
+			s.Require().Equalf(tc.want, q, "%s %s", tc.mode, tc.name)
+		}
+	}
 }

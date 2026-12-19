@@ -219,3 +219,23 @@ func TestExplain_TitleFromFactsOnly(t *testing.T) {
 	denied := slices.DeleteFunc(stealer(true), func(r forensics.Record) bool { return r.Op == "SEND" || r.Op == "READ" })
 	check("denied only", explainOf(t, denied, history()), "attempted", ": denied")
 }
+
+func TestExplain_RenameOverOwnExeWorded(t *testing.T) {
+	recs := stealer(true)[:4]
+	v := recs[3]
+	v.ID, v.Kind, v.Op, v.Hook, v.Wall = 9, forensics.KindFile, "RENAME", rules.RenameVictimHook, v.Wall+1
+	v.File, v.Path, v.Dest, v.Resource, v.Bytes = nodeExe, "/usr/bin/node", "/tmp/x", "", 0
+	f := explainOf(t, append(recs, v), history())
+	r := reasonOf(f, rules.DetectorSelfDelete)
+	if r == nil {
+		t.Fatalf("no self-delete reason in %v", reasonTexts(f))
+	}
+	if strings.Contains(r.Text, "unlinked") || !strings.Contains(r.Text, "replaced") {
+		t.Fatalf("reason %q: a rename over the exe must be worded as a replacement, not an unlink", r.Text)
+	}
+	for _, s := range factTexts(f) {
+		if strings.Contains(s, "RENAME") {
+			t.Fatalf("fact %q: the victim record must be worded, not shown as a raw op", s)
+		}
+	}
+}

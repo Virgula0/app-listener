@@ -119,3 +119,32 @@ func TestFilterEvent_ExeUnlinkOutsideTargets(t *testing.T) {
 		})
 	}
 }
+
+// A rename's victim record (the probe emits it only over the caller's own exe) is forensics-only:
+// it passes under WithExeUnlinks when its kernel key is the exe's, and never otherwise, even when
+// the replaced file is in a target (the RENAME itself reports that).
+func TestFilterEvent_RenameVictim(t *testing.T) {
+	dir := t.TempDir()
+	watched := filepath.Join(dir, "watched")
+	for _, c := range []struct {
+		name       string
+		on         bool
+		path       string
+		fileIno    uint64
+		wantPassed bool
+	}{
+		{"own exe replaced", true, "/tmp/x/stealer", 8, true},
+		{"option off", false, "/tmp/x/stealer", 8, false},
+		{"option off, in a target", false, watched + "/stealer", 8, false},
+		{"another inode", true, "/tmp/x/stealer", 9, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := &Monitor{targets: dirTarget(watched), exeUnlinks: c.on, watchInodes: map[uint64][]watchedInode{}}
+			ev, be, _ := decodeRecord(rawEvent(ebpf.EventRename, probeID(t, renameVictimHook), c.path, 0x800012,
+				c.fileIno, 7, 8, 7))
+			if got := m.filterEvent(&ev, &be); got != c.wantPassed {
+				t.Fatalf("filterEvent = %v, want %v", got, c.wantPassed)
+			}
+		})
+	}
+}

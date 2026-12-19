@@ -75,7 +75,8 @@ func ParseServeFlags(cmd *cobra.Command) (ServeConfig, error) {
 	}
 
 	host, _, _ := net.SplitHostPort(config.Address)
-	if !isLoopbackHost(host) {
+	// A command with a --tls-cert flag (forensics analyze) serves TLS off loopback itself.
+	if !isLoopbackHost(host) && cmd.Flags().Lookup("tls-cert") == nil {
 		log.Warn("browser TUI is bound outside loopback; HTTP traffic and Basic Auth credentials are not encrypted, use a TLS reverse proxy")
 	}
 	return config, nil

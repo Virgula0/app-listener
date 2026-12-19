@@ -92,6 +92,23 @@ func TestFromNetEvent(t *testing.T) {
 	}
 }
 
+// A DNS event's query name is the record's Domain: the graph's Domain node and RESOLVE edge.
+func TestFromNetEvent_DNSQueryIsDomain(t *testing.T) {
+	ev := ebpf.NetEvent{PID: 41, Type: ebpf.NetDNS, Protocol: 17, DstAddr: "127.0.0.53:53", ExeDev: 2049, ExeIno: 9,
+		DNSQuery: `exfil\124x.example.com`}
+	r := FromNetEvent(&ev, testEnv())
+	if r.Op != "DNS" || r.Domain != `exfil\124x.example.com` || r.Endpoint != "127.0.0.53:53" {
+		t.Fatalf("record %+v", r)
+	}
+	r.ID = 1
+	g := graph.Build([]forensics.Record{r}, nil)
+	dom := g.Nodes[graph.DomainID(r.Domain)]
+	if dom == nil || dom.Kind != graph.NodeDomain || len(g.Edges) != 1 || g.Edges[0].Type != graph.EdgeResolve ||
+		g.Edges[0].Dst != dom.ID {
+		t.Fatalf("graph %+v: want one RESOLVE edge to the domain node", g)
+	}
+}
+
 func TestFromGuardEvent(t *testing.T) {
 	ev := guard.GuardEvent{FileEvent: ebpf.FileEvent{PID: 41, UID: 1000, Type: ebpf.EventOpen, Comm: "node",
 		Path: "/home/a/.ssh/id_ed25519", Timestamp: 3_000}, Blocked: true, Exe: guard.GuardInodeKey{Dev: 2049, Ino: 9}}

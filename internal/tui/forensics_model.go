@@ -1,0 +1,424 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/report"
+	"github.com/Virgula0/app-listener/internal/forensics/view"
+)
+
+// ForensicsOptions configures one `forensics analyze` view.
+type ForensicsOptions struct {
+	// Dataset narrows the findings list; empty lists every dataset.
+	Dataset string
+	// Finding opens this finding once the view starts (0: none).
+	Finding int64
+	// Export writes a rendered report to path; nil disables export (the served mirror).
+	Export func(path string, data []byte) error
+	// Mirror is the served copy: its keys never quit the program.
+	Mirror bool
+	// Banner is shown under the title (the served address and certificate fingerprint).
+	Banner string
+}
+
+type promptKind int
+
+const (
+	promptNone promptKind = iota
+	promptFilter
+	promptVerdict
+	promptExport
+)
+
+type forensicsModel struct {
+	s    *view.Session
+	opts ForensicsOptions
+
+	width, height int
+
+	list       view.List
+	filter     view.Filter
+	filterText string
+	listCursor int
+	// pages stack over the list: a finding, then pivots / drill-downs / evidence opened from it.
+	pages []*fpage
+
+	prompt promptKind
+	input  textinput.Model
+	status string
+	isErr  bool
+	busy   bool
+}
+
+// NewForensicsModel is the analyze view over s; a read-only s (the served mirror) refuses
+// verdicts and exports itself, whatever keys reach the model.
+func NewForensicsModel(s *view.Session, opts ForensicsOptions) tea.Model {
+	in := textinput.New()
+	in.CharLimit = 512
+	in.Cursor.SetMode(cursor.CursorStatic)
+	return &forensicsModel{s: s, opts: opts, input: in, filter: view.Filter{Dataset: opts.Dataset}}
+}
+
+// RunForensics runs m full-screen until the user quits.
+func RunForensics(m tea.Model) error {
+	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+	return err
+}
+
+func (m *forensicsModel) Init() tea.Cmd {
+	m.busy = true
+	cmds := []tea.Cmd{m.loadList()}
+	if m.opts.Finding > 0 {
+		cmds = append(cmds, m.loadFinding(m.opts.Finding))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *forensicsModel) page() *fpage {
+	if len(m.pages) == 0 {
+		return nil
+	}
+	return m.pages[len(m.pages)-1]
+}
+
+func (m *forensicsModel) setStatus(text string, err error) {
+	m.busy = false
+	m.isErr = err != nil
+	if err != nil {
+		text = err.Error()
+	}
+	m.status = text
+}
+
+func (m *forensicsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.KeyMsg:
+		cmd := m.handleKey(msg)
+		return m, cmd
+	case fListMsg:
+		m.onList(msg)
+	case fPageMsg:
+		m.onPage(msg)
+	case fVerdictMsg:
+		m.onVerdict(msg)
+	case fStatusMsg:
+		m.setStatus(msg.text, msg.err)
+	}
+	return m, nil
+}
+
+func (m *forensicsModel) onList(msg fListMsg) {
+	if msg.err != nil {
+		m.setStatus("", fmt.Errorf("listing findings: %w", msg.err))
+		return
+	}
+	m.list.Set(msg.items)
+	m.listCursor = min(m.listCursor, max(len(m.list.Items())-1, 0))
+	text := fmt.Sprintf("%d findings", len(m.list.Items()))
+	if len(msg.notes) > 0 {
+		text += "; note: " + strings.Join(msg.notes, "; ")
+	}
+	m.setStatus(text, nil)
+}
+
+func (m *forensicsModel) onPage(msg fPageMsg) {
+	if msg.err != nil {
+		m.setStatus("", msg.err)
+		return
+	}
+	m.pages = append(m.pages, msg.page)
+	text := ""
+	if len(msg.notes) > 0 {
+		text = "note: " + strings.Join(msg.notes, "; ")
+	}
+	m.setStatus(text, nil)
+}
+
+func (m *forensicsModel) onVerdict(msg fVerdictMsg) {
+	if msg.err != nil {
+		m.setStatus("", fmt.Errorf("verdict: %w", msg.err))
+		return
+	}
+	m.list.Replace(msg.f)
+	for _, p := range m.pages {
+		if p.finding != nil && p.finding.ID == msg.f.ID {
+			p.finding = msg.f
+		}
+	}
+	m.setStatus(fmt.Sprintf("finding %d marked %s", msg.f.ID, verdictText(msg.f.Verdict)), nil)
+}
+
+func verdictText(v doc.Verdict) string {
+	if v == doc.VerdictNone {
+		return "unmarked"
+	}
+	return string(v)
+}
+
+func (m *forensicsModel) handleKey(msg tea.KeyMsg) tea.Cmd {
+	if m.prompt != promptNone {
+		return m.promptKey(msg)
+	}
+	switch msg.String() {
+	case quitKey, "q":
+		if m.opts.Mirror {
+			return nil
+		}
+		return tea.Quit
+	case "esc", "backspace":
+		if len(m.pages) > 0 {
+			m.pages = m.pages[:len(m.pages)-1]
+			m.setStatus("", nil)
+		}
+		return nil
+	}
+	if delta, ok := m.navDelta(msg); ok {
+		m.move(delta)
+		return nil
+	}
+	if p := m.page(); p != nil {
+		return m.pageKey(p, msg.String())
+	}
+	return m.listKey(msg.String())
+}
+
+// navDelta is how far an arrow, page or j/k key moves the cursor.
+func (m *forensicsModel) navDelta(msg tea.KeyMsg) (int, bool) {
+	switch msg.Type {
+	case tea.KeyUp:
+		return -1, true
+	case tea.KeyDown:
+		return 1, true
+	case tea.KeyPgUp:
+		return -m.bodyHeight(), true
+	case tea.KeyPgDown:
+		return m.bodyHeight(), true
+	case tea.KeyRunes:
+		switch string(msg.Runes) {
+		case "k":
+			return -1, true
+		case "j":
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
+func (m *forensicsModel) listKey(k string) tea.Cmd {
+	items := m.list.Items()
+	switch k {
+	case "enter":
+		if m.listCursor < len(items) {
+			return m.loadFinding(items[m.listCursor].ID)
+		}
+	case "s":
+		if m.list.Sort() == view.SortTime {
+			m.list.SetSort(view.SortScore)
+		} else {
+			m.list.SetSort(view.SortTime)
+		}
+	case "/":
+		m.openPrompt(promptFilter, "filter: ", m.filterText)
+	case "r":
+		return m.loadList()
+	}
+	return nil
+}
+
+func (m *forensicsModel) pageKey(p *fpage, k string) tea.Cmd {
+	switch k {
+	case "tab":
+		p.pane = (p.pane + 1) % len(p.panes)
+	case "shift+tab":
+		p.pane = (p.pane + len(p.panes) - 1) % len(p.panes)
+	case "enter":
+		return m.activate(p)
+	case " ":
+		if row, ok := p.treeRow(); ok && row.Kind == view.RowProc {
+			p.tree.Toggle(row.Node)
+			p.clampCursor()
+		}
+	case "+":
+		if p.tree != nil {
+			p.tree.ExpandAll()
+		}
+	case "-":
+		if p.tree != nil {
+			p.tree.CollapseAll()
+			p.clampCursor()
+		}
+	case "p":
+		return m.pivotSelected(p)
+	case "v":
+		return m.startFindingAction(p, promptVerdict)
+	case "e":
+		return m.startFindingAction(p, promptExport)
+	}
+	return nil
+}
+
+// activate is Enter: a process row toggles, an edge row drills down, an explain line shows its
+// evidence.
+func (m *forensicsModel) activate(p *fpage) tea.Cmd {
+	switch p.panes[p.pane] {
+	case paneTree:
+		row, ok := p.treeRow()
+		switch {
+		case !ok:
+		case row.Kind == view.RowProc:
+			p.tree.Toggle(row.Node)
+			p.clampCursor()
+		case row.Edge != nil:
+			return m.drill(p.dataset, row)
+		}
+	case paneExplain:
+		if line, ok := p.explainLine(); ok && len(line.Evidence) > 0 {
+			return m.evidence(p, line)
+		}
+	}
+	return nil
+}
+
+func (m *forensicsModel) pivotSelected(p *fpage) tea.Cmd {
+	row, ok := p.treeRow()
+	if !ok {
+		m.setStatus("", errors.New("select a row of the lineage tree to pivot on"))
+		return nil
+	}
+	if !view.Pivotable(row.Node) {
+		m.setStatus("", fmt.Errorf("%s can't be pivoted on", row.Node))
+		return nil
+	}
+	return m.pivot(p.dataset, row)
+}
+
+// startFindingAction opens the verdict or export prompt on the finding this page belongs to.
+func (m *forensicsModel) startFindingAction(p *fpage, kind promptKind) tea.Cmd {
+	if m.findingOf(p) == nil {
+		m.setStatus("", errors.New("no finding on this page"))
+		return nil
+	}
+	if kind == promptVerdict {
+		m.openPrompt(promptVerdict, "verdict: [b]enign [m]alicious [i]gnore-exe [u]nmark, esc cancels", "")
+		return nil
+	}
+	m.openPrompt(promptExport, "export FORMAT FILE (html, csv, json, yaml): ", "")
+	return nil
+}
+
+// findingOf is the finding the page shows or was opened from.
+func (m *forensicsModel) findingOf(p *fpage) *doc.Finding {
+	i := slices.Index(m.pages, p)
+	for ; i >= 0; i-- {
+		if f := m.pages[i].finding; f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+func (m *forensicsModel) openPrompt(kind promptKind, label, value string) {
+	m.prompt = kind
+	m.input.Prompt = label
+	m.input.SetValue(value)
+	m.input.CursorEnd()
+	m.input.Focus()
+}
+
+func (m *forensicsModel) closePrompt() {
+	m.prompt = promptNone
+	m.input.Blur()
+}
+
+func (m *forensicsModel) promptKey(msg tea.KeyMsg) tea.Cmd {
+	if msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC {
+		m.closePrompt()
+		return nil
+	}
+	if m.prompt == promptVerdict {
+		return m.verdictKey(msg.String())
+	}
+	if msg.Type != tea.KeyEnter {
+		// The cursor is static: its blink command is not needed.
+		m.input, _ = m.input.Update(msg)
+		return nil
+	}
+	kind, value := m.prompt, strings.TrimSpace(m.input.Value())
+	m.closePrompt()
+	if kind == promptFilter {
+		return m.applyFilter(value)
+	}
+	return m.export(value)
+}
+
+func (m *forensicsModel) verdictKey(k string) tea.Cmd {
+	v, ok := map[string]doc.Verdict{"b": doc.VerdictBenign, "m": doc.VerdictMalicious,
+		"i": doc.VerdictIgnoreExe, "u": doc.VerdictNone}[k]
+	if !ok {
+		return nil
+	}
+	m.closePrompt()
+	f := m.findingOf(m.page())
+	if f == nil {
+		return nil
+	}
+	return m.setVerdict(f.ID, v)
+}
+
+func (m *forensicsModel) applyFilter(text string) tea.Cmd {
+	f, err := parseFindingsFilter(text)
+	if err != nil {
+		m.setStatus("", err)
+		return nil
+	}
+	f.Dataset = m.opts.Dataset
+	m.filter, m.filterText, m.listCursor = f, text, 0
+	return m.loadList()
+}
+
+func (m *forensicsModel) export(value string) tea.Cmd {
+	if m.opts.Export == nil {
+		m.setStatus("", view.ErrReadOnly)
+		return nil
+	}
+	format, path, ok := strings.Cut(value, " ")
+	path = strings.TrimSpace(path)
+	if !ok || path == "" {
+		m.setStatus("", errors.New("export needs a format and a file, e.g. html finding.html"))
+		return nil
+	}
+	fm, err := report.ParseFormat(format)
+	if err != nil {
+		m.setStatus("", err)
+		return nil
+	}
+	f := m.findingOf(m.page())
+	if f == nil {
+		return nil
+	}
+	return m.exportFinding(f.ID, string(fm), path)
+}
+
+func (m *forensicsModel) move(delta int) {
+	p := m.page()
+	if p == nil {
+		m.listCursor = clampIndex(m.listCursor+delta, len(m.list.Items()))
+		return
+	}
+	n := len(p.lines())
+	p.cursor[p.panes[p.pane]] = clampIndex(p.cursor[p.panes[p.pane]]+delta, n)
+}
+
+func clampIndex(i, n int) int {
+	return max(0, min(i, n-1))
+}

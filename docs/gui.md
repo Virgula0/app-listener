@@ -66,6 +66,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Network | `network monitor` and `network guard`. |
 | Protected | `edit-protected`: edit, temporary access, daemon config, password. |
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
+| Forensics | `forensics analyze`, `findings ls`, `verdict` and `report finding`: investigate the daemon's findings. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
 | Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
@@ -261,6 +262,51 @@ first, since hashing a path you name reads it with the daemon's binary; with the
 doesn't. It then shows each file's sha256, owner, mode and modification time and asks to trust
 them; a file whose content changed since is not recorded. A daemon running without its control
 socket refuses it: stop the daemon, or use `sudo app-listener trust add`.
+
+## Forensics
+
+The Forensics page is `app-listener forensics analyze` (see [Forensics](forensics.md)). Findings
+name protected paths, so the daemon shows them only after the edit-protected password: the page
+needs the daemon running with a password and asks for it when you press **Open findings**. Like
+the [Protected](#protected) page it runs the installed headless binary
+(`edit-protected --backend`), which authenticates and relays each request over the daemon's
+control socket; the window never opens the socket or `forensics.db` itself. The session stays open
+until **End session** or the window closes (the window keeps it alive meanwhile). Collecting a
+dataset stays on the command line (`forensics dataset start`).
+
+| Action | CLI equivalent |
+|---|---|
+| The findings list: **Sort** (newest first, highest score first), **Min. severity**, **Source**, **Verdict**, exe and resource filters, then **Apply** | `forensics findings ls --severity S` |
+| Selecting a finding: its **Graph**, **Lineage**, **Timeline** and **Explain** tabs | `forensics analyze --finding N` |
+| **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
+| **Export...** (HTML, CSV, JSON, YAML) | `forensics report finding N --format F -o FILE` |
+
+The exe filter takes the executable's `dev:ino` (as the findings show it), never a path: a path
+names whatever file is there now, the inode names the binary that ran. The severity filter is a
+minimum.
+
+- **Graph**: processes on the left, nested under the process that forked them; every executable,
+  resource, file, domain, endpoint and unix socket they touched on the right. Each line is one
+  edge, green when allowed and red when denied, labeled with its type, count and bytes (a size not
+  reported for every event is shown as a lower bound). Clicking a label (or its line) lists that
+  edge's raw events under the graph; clicking a node pivots on it.
+- **Lineage**: the same processes as a tree, each with its activity. The caret folds a process; a
+  process whose subtree was denied anything is red. Selecting an activity lists its events,
+  selecting a process enables **Pivot**.
+- **Timeline**: every event of the episode in time order: file, network, denial and lineage.
+- **Explain**: the observed facts, why the finding is unusual (with the history window a "never
+  seen" claim rests on), the labelled inferences and any suggested rule. **Evidence** lists the
+  records a line rests on. A suggested rule is only a proposal: apply it through
+  [Daemon configuration](#protected) after review.
+- **Pivot**: every record of that executable, process, file, resource, endpoint or domain across
+  the finding's dataset, with its own graph, lineage and event list; **Back to finding** returns.
+
+The events table shows each event's time, process, kind, operation, object, bytes (`-` when not
+reported), outcome (a denial reads `DENIED`) and the hook or reason. **Ignore exe** asks first: it
+suppresses later findings whose acting executable has the same `dev:ino`. An export is rendered by
+the daemon and written like a table export (no symlinks followed, owned by the user who ran
+`sudo`). Paths and process names come from the monitored programs and are shown as plain text,
+control characters as `?`.
 
 ## Update
 

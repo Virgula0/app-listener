@@ -219,26 +219,31 @@ While a dataset collects, one segment is open and the daemon records:
 - every guard event of every resource and of its own self guards (allows and denials, gates and
   suspect launches), through the same event tap `FORWARD` streams from;
 - the file monitor's kprobes and its process lineage (exec, fork, exit) over the resource paths,
-  plus any process unlinking its own executable, wherever that file is. File events carry the
-  kernel's inode key and the kernel function that reported them, so a file deleted right after the
-  event keeps its identity;
+  plus any process unlinking its own executable, or renaming a file over it, wherever that file
+  is. File events carry the kernel's inode key and the kernel function that reported them, so a
+  file deleted right after the event keeps its identity;
 - network activity of the executables that touched a resource or were denied anywhere, and of what
   their children exec. The network probes attach once per segment and watch these executables by
   the kernel's inode key, added as each is seen: an executable no path names (a `memfd` exec, or
   one deleted after it started) is watched too. Its socket calls are recorded from the moment the
   daemon reads the guard event, so a connect issued within that delay can be missed. At most 64
-  executables (the network monitor's map size).
+  executables (the network monitor's map size). A DNS query sent to port 53 is recorded with its
+  name (see [forensics](forensics.md#limitations)).
 
-The daemon's own reads and writes are not recorded. A probe that won't attach marks the segment
-degraded (`monitor`, `network`), as does an executable the network probes can't watch
-(`network: watch set full` past 64, `network: exe unnamed` for a process without one), and the
-rest keeps collecting:
+The daemon's own reads and writes are not recorded. A probe engine that won't attach marks the
+segment degraded (`monitor`, `network`), and so does each probe missing from an engine that did
+(`network: sys_enter_connect`, `monitor: vfs_open`, or `monitor: vfs_read: no byte counts` when a
+read probe attached without its byte-count twin), and an executable the network probes can't watch
+(`network: watch set full` past 64, `network: exe unnamed` for a process without one). The rest
+keeps collecting:
 
 ```
 forensics: monitor probes unavailable for segment 3 (...): collection continues without them, enforcement is unaffected
+forensics: network: sys_enter_connect probe unavailable for segment 3: collection continues without it, enforcement is unaffected
 ```
 
-Events the collector can't keep up with are dropped and counted per segment, never lost silently.
+Events lost are counted per segment, never lost silently: those the collector can't keep up with,
+and those the kernel probes drop when their ring buffer is full.
 Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
 `resume` opens a new segment and never rewrites a sealed one. A segment a crash or `SIGKILL` left
 open is sealed and marked `interrupted` before the next start or resume. A clean daemon stop seals

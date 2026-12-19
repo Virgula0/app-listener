@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -44,12 +45,16 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	if err != nil {
 		r.degrade(ProbeNetwork, err)
 	} else {
+		r.degradeEach(ProbeNetwork, ns.Degraded())
+		r.kernel.add(ns)
 		r.pumps.Go(func() { r.pumpNet(ns) })
 	}
 	r.net = newNetWatch(r, ns)
 	if fs, err := c.cfg.Engines.Monitor(resources); err != nil {
 		r.degrade(ProbeMonitor, err)
 	} else {
+		r.degradeEach(ProbeMonitor, fs.Degraded())
+		r.kernel.add(fs)
 		r.files = fs
 		r.pumps.Go(func() { r.pumpFiles(fs) })
 	}
@@ -62,6 +67,18 @@ func (r *run) degrade(probe string, err error) {
 		"enforcement is unaffected", probe, r.seg, err)
 	if nerr := r.c.cfg.Store.NoteDegraded(context.Background(), r.seg, probe); nerr != nil {
 		log.Errorf("forensics: recording degraded probe %s on segment %d: %v", probe, r.seg, nerr)
+	}
+}
+
+// degradeEach records an engine's probes that are missing although the engine attached.
+func (r *run) degradeEach(engine string, probes []string) {
+	for _, p := range probes {
+		probe := engine + ": " + p
+		log.Warnf("forensics: %s probe unavailable for segment %d: collection continues without it, "+
+			"enforcement is unaffected", probe, r.seg)
+		if err := r.c.cfg.Store.NoteDegraded(context.Background(), r.seg, probe); err != nil {
+			log.Errorf("forensics: recording degraded probe %s on segment %d: %v", probe, r.seg, err)
+		}
 	}
 }
 
@@ -192,8 +209,38 @@ func (r *run) flush(batch []forensics.Record) {
 	}
 }
 
+// dropCounter is a probe engine's cumulative ring-buffer loss count.
+type dropCounter interface{ Drops() uint64 }
+
+// kernelDrops turns the engines' cumulative counts into what is new since the last take.
+type kernelDrops struct {
+	mu   sync.Mutex
+	srcs []dropCounter
+	seen []uint64
+}
+
+func (k *kernelDrops) add(c dropCounter) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.srcs = append(k.srcs, c)
+	k.seen = append(k.seen, 0)
+}
+
+func (k *kernelDrops) take() int64 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var n uint64
+	for i, c := range k.srcs {
+		if total := c.Drops(); total > k.seen[i] {
+			n += total - k.seen[i]
+			k.seen[i] = total
+		}
+	}
+	return int64(min(n, math.MaxInt64))
+}
+
 func (r *run) flushDrops() {
-	n := r.drops.Swap(0) + r.tap.TakeDrops()
+	n := r.drops.Swap(0) + r.tap.TakeDrops() + r.kernel.take()
 	if n == 0 {
 		return
 	}

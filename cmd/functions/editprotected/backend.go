@@ -48,6 +48,7 @@ const (
 	stRecorded                       // stopped: review, plan, apply
 	stApplied                        // applied: only its backups may be deleted
 	stTrusting                       // trust_inspect ran: add the inspected lines
+	stForensics                      // a forensics frame was sent: only forensics frames follow
 	stDone                           // only end
 )
 
@@ -88,6 +89,8 @@ var backendOps = map[string]backendOp{
 	editbackend.OpTrustConfirm: {[]backendState{stNew}, (*backend).trustConfirm},
 	editbackend.OpTrustInspect: {[]backendState{stNew, stAuthed, stTrusting}, (*backend).trustInspect},
 	editbackend.OpTrustAdd:     {[]backendState{stTrusting}, (*backend).trustAdd},
+
+	editbackend.OpForensics: {[]backendState{stAuthed, stForensics}, (*backend).forensics},
 }
 
 // errSessionEnded: the daemon revoked the live grant; nothing more is written.
@@ -115,7 +118,9 @@ type backend struct {
 	record    *recordFlow
 	// inspected are the lines the last trust_inspect showed: trust_add records only those.
 	inspected []string
-	ended     atomic.Bool
+	// fsess is the AUTHed connection once the first forensics frame went out.
+	fsess *ForensicsSession
+	ended atomic.Bool
 	// closing: our own cleanup closes the connection, which is not the daemon ending it.
 	closing   atomic.Bool
 	cleanedUp bool
@@ -279,6 +284,7 @@ func (b *backend) cleanupErr() error {
 		b.session.End()
 		b.session = nil
 	}
+	b.closeForensics()
 	if b.fsVault != nil {
 		if err := protected.RelockResources(b.fsVault, b.resource); err != nil {
 			return fmt.Errorf("could not fully re-lock %s: %w — run `fscrypt lock %s` manually as soon as possible",

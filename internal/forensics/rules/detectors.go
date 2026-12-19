@@ -81,13 +81,22 @@ const (
 	ClassBtrfsIoctl = "btrfs_ioctl"
 )
 
-// hookClasses maps a record's Hook (the probe or syscall path that observed it) to its bypass class.
+// hookClasses maps a denied record's Hook, when it names the syscall path, to its bypass class. A
+// guard denial names only its LSM hook: copies and io_uring reads pair with the monitor instead
+// (probeDenials).
 var hookClasses = map[string]string{
 	"open_by_handle_at": ClassHandle,
 	"io_uring":          ClassIOUring, "io_read": ClassIOUring, "io_write": ClassIOUring,
 	"splice": ClassCopy, "sendfile": ClassCopy, "copy_file_range": ClassCopy,
 	"process_vm_readv": ClassProcessVM, "process_vm_writev": ClassProcessVM,
 	"ptrace": ClassPtrace, "cred_prepare": ClassCoredump,
+}
+
+// probeClasses maps a monitor probe (FileEvent.Hook) to the bypass class of the syscall it sits in.
+var probeClasses = map[string]string{
+	hookDoSplice: ClassCopy, hookDunderDoSplice: ClassCopy, "do_splice_direct": ClassCopy,
+	"splice_file_range": ClassCopy, "do_sendfile": ClassCopy, "splice_file_to_pipe": ClassCopy,
+	"vfs_copy_file_range": ClassCopy, "io_read": ClassIOUring, "io_write": ClassIOUring,
 }
 
 var gateClasses = map[string]string{
@@ -106,11 +115,67 @@ func BypassClass(r *forensics.Record) string {
 	return hookClasses[r.Hook]
 }
 
+// isGuardFileDenial: the guard denied a read or write of a file (no gate).
+func isGuardFileDenial(r *forensics.Record) bool {
+	return r.Kind == forensics.KindGuard && r.Outcome == forensics.OutcomeDenied && (r.Op == "READ" || r.Op == "WRITE") &&
+		!r.File.IsZero() && graph.GateOf(r) == ""
+}
+
+// probeDenialClass is the class of a monitor probe record failing with the guard's EPERM, "" else.
+func probeDenialClass(r *forensics.Record) string {
+	if r.Kind != forensics.KindFile || r.Outcome != forensics.OutcomeFailed || r.Reason != "EPERM" || r.File.IsZero() {
+		return ""
+	}
+	return probeClasses[r.Hook]
+}
+
+// sameStart: the guard reports no start time, so a 0 on either side matches (graph.ResolveProcs
+// fills it from lineage when it can).
+func sameStart(a, b uint64) bool { return a == b || a == 0 || b == 0 }
+
+type pidFile struct {
+	boot string
+	pid  uint32
+	file forensics.InodeKey
+}
+
+// probeDenials pairs each monitor record a guard denial explains: the guard's record names only its
+// LSM hook (file_permission), the monitor's names the syscall path (do_splice, io_read, ...), and
+// an EPERM alone could come from elsewhere. Both are the kernel's: same process, same file dev:ino.
+func probeDenials(ev []forensics.Record) map[int64]string {
+	denials := map[pidFile][]*forensics.Record{}
+	for i := range ev {
+		if r := &ev[i]; isGuardFileDenial(r) {
+			k := pidFile{r.Proc.BootID, r.Proc.PID, RealKey(r.File)}
+			denials[k] = append(denials[k], r)
+		}
+	}
+	out := map[int64]string{}
+	for i := range ev {
+		r := &ev[i]
+		c := probeDenialClass(r)
+		if c == "" {
+			continue
+		}
+		for _, d := range denials[pidFile{r.Proc.BootID, r.Proc.PID, RealKey(r.File)}] {
+			if sameStart(d.Proc.StartTime, r.Proc.StartTime) {
+				out[r.ID], out[d.ID] = c, c
+			}
+		}
+	}
+	return out
+}
+
 func bypassClasses(ev []forensics.Record, o *Options) []Hit {
+	paired := probeDenials(ev)
 	var ids []int64
 	var classes []string
 	for i := range ev {
-		if c := BypassClass(&ev[i]); c != "" {
+		c := BypassClass(&ev[i])
+		if c == "" {
+			c = paired[ev[i].ID]
+		}
+		if c != "" {
 			ids = append(ids, ev[i].ID)
 			if !slices.Contains(classes, c) {
 				classes = append(classes, c)
@@ -125,7 +190,18 @@ func bypassClasses(ev []forensics.Record, o *Options) []Hit {
 		Tags: []string{tagDefenseEvasion}, Evidence: ids, Classes: classes}}
 }
 
-// selfDelete: after a secret read, a process unlinks its own executable (same real dev:ino).
+// RenameVictimHook is the monitor's label for a rename's replaced inode (File = that inode): the
+// probe emits it only when that inode is the renaming process's own exe.
+const RenameVictimHook = "vfs_rename_victim"
+
+// removesFile: r took a name off its File, by unlink or by a rename over it (the monitor's victim
+// record; a plain RENAME's File is the inode moved, which lives on).
+func removesFile(r *forensics.Record) bool {
+	return r.Op == "DELETE" || r.Op == "RENAME" && r.Kind == forensics.KindFile && r.Hook == RenameVictimHook
+}
+
+// selfDelete: after a secret read, a process unlinks or renames over its own executable (same real
+// dev:ino).
 func selfDelete(ev []forensics.Record, o *Options) []Hit {
 	exes := procExes{}
 	var lastRead *forensics.Record
@@ -136,7 +212,7 @@ func selfDelete(ev []forensics.Record, o *Options) []Hit {
 		switch {
 		case graph.IsSecretRead(r, o.Classify):
 			lastRead = r
-		case lastRead != nil && r.Op == "DELETE" && r.Outcome == forensics.OutcomeAllowed &&
+		case lastRead != nil && removesFile(r) && r.Outcome == forensics.OutcomeAllowed &&
 			!r.File.IsZero() && !exe.IsZero() && RealKey(r.File) == RealKey(exe):
 			hits = append(hits, Hit{Detector: DetectorSelfDelete, Severity: doc.SeverityHigh,
 				Tags: []string{tagDefenseEvasion}, Evidence: []int64{lastRead.ID, r.ID}})
@@ -185,8 +261,14 @@ type procFile struct {
 // pairs (a fixed-buffer read loop looks the same), so this needs Record.Hook set by the collector.
 type spliceTwins map[procFile]*forensics.Record
 
+// The two nested probes of one splice(2).
+const (
+	hookDoSplice       = "do_splice"
+	hookDunderDoSplice = "__do_splice"
+)
+
 func nestedSplice(a, b string) bool {
-	return a == "__do_splice" && b == "do_splice" || a == "do_splice" && b == "__do_splice"
+	return a == hookDunderDoSplice && b == hookDoSplice || a == hookDoSplice && b == hookDunderDoSplice
 }
 
 func (s spliceTwins) twin(r *forensics.Record) bool {

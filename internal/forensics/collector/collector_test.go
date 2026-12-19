@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,23 +38,30 @@ func (g *tapGuard) tap() func(guard.GuardEvent) {
 }
 
 type fakeFiles struct {
-	files   chan ebpf.FileEvent
-	lineage chan ebpf.LineageEvent
-	stopped chan struct{}
+	files    chan ebpf.FileEvent
+	lineage  chan ebpf.LineageEvent
+	stopped  chan struct{}
+	degraded []string
+	drops    atomic.Uint64
 }
 
 func (f *fakeFiles) Files() <-chan ebpf.FileEvent      { return f.files }
 func (f *fakeFiles) Lineage() <-chan ebpf.LineageEvent { return f.lineage }
 func (f *fakeFiles) Stop()                             { close(f.stopped) }
+func (f *fakeFiles) Degraded() []string                { return f.degraded }
+func (f *fakeFiles) Drops() uint64                     { return f.drops.Load() }
 
 type fakeNet struct {
-	events chan ebpf.NetEvent
-	mu     sync.Mutex
-	keys   []forensics.InodeKey
+	events   chan ebpf.NetEvent
+	degraded []string
+	mu       sync.Mutex
+	keys     []forensics.InodeKey
 }
 
 func (n *fakeNet) Events() <-chan ebpf.NetEvent { return n.events }
 func (n *fakeNet) Stop()                        {}
+func (n *fakeNet) Degraded() []string           { return n.degraded }
+func (n *fakeNet) Drops() uint64                { return 3 }
 
 func (n *fakeNet) Watch(exe forensics.InodeKey) error {
 	n.mu.Lock()
@@ -71,6 +79,7 @@ func (n *fakeNet) watched() []forensics.InodeKey {
 type fakeEngines struct {
 	monErr, netErr error
 	files          *fakeFiles
+	netDegraded    []string
 
 	mu       sync.Mutex
 	networks int
@@ -91,7 +100,7 @@ func (e *fakeEngines) Network() (NetSource, error) {
 	if e.netErr != nil {
 		return nil, e.netErr
 	}
-	e.net = &fakeNet{events: make(chan ebpf.NetEvent, 8)}
+	e.net = &fakeNet{events: make(chan ebpf.NetEvent, 8), degraded: e.netDegraded}
 	return e.net, nil
 }
 
@@ -295,5 +304,58 @@ func TestNetWatch_UnwatchableDegrades(t *testing.T) {
 	}
 	if n := len(eng.net.watched()); n != maxNetExes {
 		t.Fatalf("watched %d exes, want the table's %d", n, maxNetExes)
+	}
+}
+
+// Probes that attached only in part (1 of 11 network tracepoints, a monitor kprobe, a read probe
+// without its byte-count twin) degrade the segment by name: it never seals "degraded: none".
+func TestCollector_PartialNetAttachDegrades(t *testing.T) {
+	files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent),
+		stopped: make(chan struct{}), degraded: []string{"vfs_open", "vfs_read: no byte counts"}}
+	missing := []string{"sys_enter_connect", "sys_enter_bind", "sys_enter_listen", "sys_enter_accept",
+		"sys_enter_accept4", "sys_enter_sendto", "sys_enter_recvfrom", "sys_enter_sendmsg",
+		"sys_enter_recvmsg", "sys_enter_close"}
+	eng := &fakeEngines{files: files, netDegraded: missing}
+	c, _, _ := newTestCollector(t, eng, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{ProbeMonitor + ": vfs_open", ProbeMonitor + ": vfs_read: no byte counts"}
+	for _, p := range missing {
+		want = append(want, ProbeNetwork+": "+p)
+	}
+	for _, p := range want {
+		if !slices.Contains(seg.Degraded, p) {
+			t.Fatalf("degraded %v: missing %q", seg.Degraded, p)
+		}
+	}
+	if slices.Contains(seg.Degraded, ProbeMonitor) || slices.Contains(seg.Degraded, ProbeNetwork) {
+		t.Fatalf("degraded %v: the engines attached, only some of their probes are missing", seg.Degraded)
+	}
+}
+
+// The probes' ring-buffer losses land in Segment.Drops: each count once, however often it is read.
+func TestCollector_KernelDropsNoted(t *testing.T) {
+	files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent),
+		stopped: make(chan struct{})}
+	files.drops.Store(40)
+	c, _, _ := newTestCollector(t, &fakeEngines{files: files}, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * flushEvery)
+	files.drops.Add(2)
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seg.Drops != 45 {
+		t.Fatalf("drops %d, want 42 from the monitor + 3 from the network probes", seg.Drops)
 	}
 }

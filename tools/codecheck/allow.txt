@@ -3,7 +3,6 @@
 
 # iota zero values / BPF ABI mirrors: their position gives the next constants their values.
 unused	internal/guard/tempgrant.go:maskKeep
-unused	internal/forensics/view/list.go:SortTime
 
 # fyne hover one-liners on three distinct widget types; a shared embed buys nothing.
 samebody	internal/gui/nav.go:navItem.MouseIn
@@ -33,7 +32,4 @@ thin	internal/workbench/activity.go:Ingested
 # #139 phase 1 contracts whose callers land in a later wave (wire + DBPath: daemon collector and
 # CLI; READDIR/XATTR/FD_PASS: guard-event adapter). Delete each line as its caller lands.
 unused	internal/forensics/graph/types.go:EdgeFdPass
-# view API the wave 3 TUI and GUI render (read-only state, current sort). Delete as they land.
-deadcode	internal/forensics/view/list.go:List.Sort
-deadcode	internal/forensics/view/session.go:Session.ReadOnly
 unused	internal/forensics/graph/types.go:EdgeXattr
