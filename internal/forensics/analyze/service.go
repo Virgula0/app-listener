@@ -144,22 +144,29 @@ func checkSeverity(sev doc.Severity) error {
 	return refuse("unknown severity %q", sev)
 }
 
-// findings lists findings newest first; Dataset, when set, keeps only that dataset's.
+// findings lists findings newest first, narrowed by the request's filters.
 func (s *Service) findings(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	if err := checkSeverity(req.Severity); err != nil {
 		return nil, err
 	}
+	switch req.Source {
+	case "", doc.SourceRule, doc.SourceModel:
+	default:
+		return nil, refuse("unknown source %q", req.Source)
+	}
+	if req.VerdictFilter != nil {
+		if err := checkVerdict(*req.VerdictFilter); err != nil {
+			return nil, err
+		}
+	}
 	resp := &wire.Response{}
 	lim := limit(req, defaultFindingLimit, resp)
-	filter := store.FindingFilter{Since: req.Since, Severity: req.Severity}
-	if req.Dataset == "" {
-		filter.Limit = lim + 1
-	}
-	all, err := s.st.Findings(ctx, filter)
+	fs, err := s.st.Findings(ctx, store.FindingFilter{Dataset: req.Dataset, Since: req.Since,
+		Severity: req.Severity, Source: req.Source, Exe: req.Exe, Resource: req.Resource,
+		Verdict: req.VerdictFilter, Limit: lim + 1})
 	if err != nil {
 		return nil, err
 	}
-	fs := slices.DeleteFunc(all, func(f *doc.Finding) bool { return req.Dataset != "" && f.Dataset != req.Dataset })
 	if len(fs) > lim {
 		fs = fs[:lim]
 		resp.Notes = append(resp.Notes, moreNote(lim, "findings"))
@@ -180,11 +187,17 @@ func (s *Service) finding(ctx context.Context, id int64) (*wire.Response, error)
 	return resp, s.fit(resp, 1, "findings", func(int) {})
 }
 
-func (s *Service) verdict(ctx context.Context, req *wire.Request) (*wire.Response, error) {
-	switch req.Verdict {
+func checkVerdict(v doc.Verdict) error {
+	switch v {
 	case doc.VerdictNone, doc.VerdictBenign, doc.VerdictMalicious, doc.VerdictIgnoreExe:
-	default:
-		return nil, refuse("unknown verdict %q", req.Verdict)
+		return nil
+	}
+	return refuse("unknown verdict %q", v)
+}
+
+func (s *Service) verdict(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	if err := checkVerdict(req.Verdict); err != nil {
+		return nil, err
 	}
 	if req.Finding <= 0 {
 		return nil, refuse("no finding id")
@@ -321,7 +334,12 @@ func parseNode(id graph.NodeID) (pivotQuery, error) {
 			return p, refuse("bad proc node %q", id)
 		}
 		p.q.Proc, p.proc = &k, &k
-	case graph.NodeResource.String(), graph.NodeUnixPeer.String():
+	case graph.NodeResource.String():
+		if key == "" {
+			return p, refuse("bad resource node %q", id)
+		}
+		p.q.Resource = key
+	case graph.NodeUnixPeer.String():
 		return p, refuse("pivot on %s nodes is not supported", kind)
 	default:
 		return p, refuse("bad node %q", id)
@@ -384,15 +402,9 @@ func (s *Service) report(ctx context.Context, req *wire.Request) (*wire.Response
 // episodeFinding is the one finding about episode; several (rules that fired on later ticks) are
 // refused with their ids, since a report renders one finding.
 func (s *Service) episodeFinding(ctx context.Context, dataset, episode string) (*doc.Finding, error) {
-	all, err := s.st.Findings(ctx, store.FindingFilter{})
+	match, err := s.st.Findings(ctx, store.FindingFilter{Dataset: dataset, Episode: episode})
 	if err != nil {
 		return nil, err
-	}
-	var match []*doc.Finding
-	for _, f := range all {
-		if f.Episode.ID == episode && (dataset == "" || f.Dataset == dataset) {
-			match = append(match, f)
-		}
 	}
 	switch len(match) {
 	case 0:

@@ -116,6 +116,7 @@ func sampleFinding() *doc.Finding {
 		Score:    0.997,
 		Sources:  []doc.Source{doc.SourceRule, doc.SourceModel},
 		Tags:     []string{"credential-access", "exfiltration", "defense-evasion"},
+		Title:    "node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443",
 		Episode: graph.Episode{
 			ID: "ep-" + boot + "-4100", Root: procNpm,
 			Procs: []forensics.ProcKey{procNpm, procSh, procNode},
@@ -169,6 +170,7 @@ func hostileFinding() *doc.Finding {
 	f.Lineage = []string{"npm", hostileComm, "<svg onload=alert(1)>"}
 	f.Tags = append(f.Tags, "</style><script>alert(1)</script>")
 	f.SuggestedRule = "deny resource ssh for " + hostilePath
+	f.Title = "node: read 411 B of " + hostilePath
 	f.Facts[0].Text = "read 411 B of " + hostilePath
 	f.Reasons[0].Text = hostileBidi
 	f.Inferences[0].Unverifiable = "</textarea>" + hostileYAML

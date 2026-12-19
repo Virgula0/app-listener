@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -225,4 +226,12 @@ func TestDataset_ResumeAppendsNeverRewrites(t *testing.T) {
 		t.Fatalf("ls: %+v", ls.Datasets)
 	}
 	send(t, c, "END\n")
+}
+
+func TestForensicsRouter_PingAnswersEmpty(t *testing.T) {
+	// Neither handler is reached: a ping only refreshes the frame deadline.
+	resp, err := newForensicsRouter(nil, nil).Handle(context.Background(), &wire.Request{Op: wire.OpPing})
+	if err != nil || resp == nil || !reflect.DeepEqual(*resp, wire.Response{}) {
+		t.Fatalf("ping: %+v, %v", resp, err)
+	}
 }

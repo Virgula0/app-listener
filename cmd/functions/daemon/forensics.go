@@ -157,6 +157,8 @@ func newForensicsRouter(dataset, analysis wire.Handler) wire.Handler {
 
 func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	switch req.Op {
+	case wire.OpPing:
+		return &wire.Response{}, nil
 	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm:
 		return r.dataset.Handle(ctx, req)
 	}
@@ -191,7 +193,9 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 			log.Warnf("daemon: control: malformed forensics frame: %v", err)
 			return
 		}
-		log.Infof("daemon: control: forensics %s", logging.SanitizeText(req.Op))
+		if req.Op != wire.OpPing {
+			log.Infof("daemon: control: forensics %s", logging.SanitizeText(req.Op))
+		}
 		resp, herr := h.Handle(ctx, req)
 		if herr != nil {
 			err = wire.WriteError(conn, herr.Error())

@@ -89,6 +89,8 @@ type Finding struct {
 	Score   float64  `json:"score"`
 	Sources []Source `json:"sources"`
 	Tags    []string `json:"tags,omitempty"`
+	// Title is a one-line summary built from Facts only.
+	Title string `json:"title,omitempty"`
 
 	Episode graph.Episode `json:"episode"`
 	// Lineage is the root-to-actor exe chain, display labels in order ("npm", "sh", "node").

@@ -134,7 +134,7 @@ func edgePath(e *graph.Edge, s, d point, k int) edgePathView {
 		LX:    lx,
 		LY:    (y1+y2)/2 - 4 - off,
 		Label: shownShort(label, 44),
-		Title: shown(label) + " " + outcomeText(e.Outcome) + ", " + wallUTC(e.FirstTS) + " to " +
+		Title: shown(label) + " " + e.Outcome.Label() + ", " + wallUTC(e.FirstTS) + " to " +
 			wallUTC(e.LastTS) + " UTC",
 		Class: outcomeClass(e.Outcome),
 	}
@@ -195,7 +195,7 @@ func layoutTimeline(tl []doc.TimelineEntry) timelineView {
 		}
 		v.Points = append(v.Points, pointView{X: x, Y: graphPad + l*tlLane + tlLane/2,
 			Class: outcomeClass(r.Outcome), ID: r.ID,
-			Title: "#" + strconv.FormatInt(r.ID, 10) + " " + shown(r.Op) + " " + outcomeText(r.Outcome) +
+			Title: "#" + strconv.FormatInt(r.ID, 10) + " " + shown(r.Op) + " " + r.Outcome.Label() +
 				" " + wallUTC(r.Wall) + " UTC " + shown(r.Path+r.Endpoint)})
 	}
 	return v

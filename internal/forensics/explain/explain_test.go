@@ -194,3 +194,28 @@ func reasonTexts(f doc.Finding) []string {
 	}
 	return out
 }
+
+// TestExplain_TitleFromFactsOnly: every clause of the title is the text of a fact, minus its pid.
+func TestExplain_TitleFromFactsOnly(t *testing.T) {
+	check := func(name string, f doc.Finding, want ...string) {
+		t.Helper()
+		head, body, ok := strings.Cut(f.Title, ": ")
+		if !ok || head != "node" {
+			t.Fatalf("%s: title %q, want it to start with the actor %q", name, f.Title, "node: ")
+		}
+		for clause := range strings.SplitSeq(body, ", then ") {
+			if !slices.ContainsFunc(f.Facts, func(x doc.Fact) bool { return strings.Contains(x.Text, clause) }) {
+				t.Fatalf("%s: title clause %q is not a fact; facts %v", name, clause, factTexts(f))
+			}
+		}
+		for _, w := range want {
+			if !strings.Contains(f.Title, w) {
+				t.Fatalf("%s: title %q lacks %q", name, f.Title, w)
+			}
+		}
+	}
+	check("stealer", explainOf(t, stealer(true), history()), "read 411 B of "+keyPath, "sent 4100 B to 1.2.3.4:443")
+
+	denied := slices.DeleteFunc(stealer(true), func(r forensics.Record) bool { return r.Op == "SEND" || r.Op == "READ" })
+	check("denied only", explainOf(t, denied, history()), "attempted", ": denied")
+}

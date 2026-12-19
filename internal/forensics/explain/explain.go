@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -68,7 +69,42 @@ func Build(ep *graph.Episode, recs []forensics.Record, hits []rules.Hit, opts Op
 	if len(hits) > 0 {
 		f.Lineage = lineage(ev, ep.Root, byID[hits[0].Evidence[len(hits[0].Evidence)-1]])
 	}
+	f.Title = title(hits, byID, f.Lineage)
 	return f
+}
+
+// title is the actor and the most severe hit's first and last evidence, each worded exactly as
+// its fact is (so a denied operation still reads "attempted ...: denied").
+func title(hits []rules.Hit, byID map[int64]*forensics.Record, chain []string) string {
+	top := -1
+	for i := range hits {
+		if len(hits[i].Evidence) > 0 && (top < 0 || severityRank[hits[i].Severity] > severityRank[hits[top].Severity]) {
+			top = i
+		}
+	}
+	if top < 0 {
+		return ""
+	}
+	ev := hits[top].Evidence
+	var clauses []string
+	var last *forensics.Record
+	for _, id := range []int64{ev[0], ev[len(ev)-1]} {
+		if r := byID[id]; r != nil {
+			last = r
+			if c := observed(r); !slices.Contains(clauses, c) {
+				clauses = append(clauses, c)
+			}
+		}
+	}
+	if last == nil {
+		return ""
+	}
+	actor := procLabel(last)
+	if actor == "" && len(chain) > 0 {
+		actor = chain[len(chain)-1]
+	}
+	actor = cmp.Or(actor, "pid "+strconv.FormatUint(uint64(last.Proc.PID), 10))
+	return actor + ": " + strings.Join(clauses, ", then ")
 }
 
 // facts: one line per evidence record, in time order; a new-endpoint hit's contact line also

@@ -272,3 +272,8 @@ func outcomeByName(t *testing.T, s string) forensics.Outcome {
 	t.Fatalf("unknown outcome %q", s)
 	return 0
 }
+
+func TestReport_HTMLShowsTitle(t *testing.T) {
+	out := string(render(t, sampleFinding(), FormatHTML))
+	require.Contains(t, out, `<p class="title">node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443</p>`)
+}

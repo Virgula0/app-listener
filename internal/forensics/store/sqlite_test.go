@@ -706,3 +706,69 @@ func TestStore_RefusesOverflowingRetention(t *testing.T) {
 		t.Fatal("accepted a retention whose cutoff overflows int64 ns")
 	}
 }
+
+func TestRecords_QueryKindPIDResource(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTest(t)
+	ds := newDataset(t, s)
+	recs := records(3)
+	recs[1].Kind = forensics.KindNet
+	recs[2].Resource = "gpg"
+	collect(t, s, ds.ID, recs)
+	cases := map[string]struct {
+		q    Query
+		want []int64
+	}{
+		"kind":     {Query{Dataset: ds.ID, Kind: forensics.KindNet}, []int64{recs[1].ID}},
+		"pid":      {Query{Dataset: ds.ID, PID: recs[2].Proc.PID}, []int64{recs[2].ID}},
+		"resource": {Query{Dataset: ds.ID, Resource: "gpg"}, []int64{recs[2].ID}},
+	}
+	for name, c := range cases {
+		got, err := s.Records(ctx, c.q)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var ids []int64
+		for _, r := range got {
+			ids = append(ids, r.ID)
+		}
+		if !reflect.DeepEqual(ids, c.want) {
+			t.Fatalf("%s: ids %v, want %v", name, ids, c.want)
+		}
+	}
+}
+
+func TestFindings_FilterDatasetEpisode(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTest(t)
+	a, b := newDataset(t, s), newDataset(t, s)
+	save := func(ds, ep string) int64 {
+		t.Helper()
+		f := &doc.Finding{Dataset: ds, Severity: doc.SeverityLow, Sources: []doc.Source{doc.SourceRule}}
+		f.Episode.ID = ep
+		id, err := s.SaveFinding(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a1, a2, b1 := save(a.ID, "ep-1"), save(a.ID, "ep-2"), save(b.ID, "ep-1")
+	check := func(name string, f FindingFilter, want ...int64) {
+		t.Helper()
+		list, err := s.Findings(ctx, f)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var ids []int64
+		for _, x := range list {
+			ids = append(ids, x.ID)
+		}
+		if !reflect.DeepEqual(ids, want) {
+			t.Fatalf("%s: %v, want %v", name, ids, want)
+		}
+	}
+	check("dataset", FindingFilter{Dataset: a.ID}, a2, a1)
+	check("episode across datasets", FindingFilter{Episode: "ep-1"}, b1, a1)
+	check("dataset and episode", FindingFilter{Dataset: a.ID, Episode: "ep-1"}, a1)
+	check("dataset limit applies after the filter", FindingFilter{Dataset: a.ID, Limit: 1}, a2)
+}

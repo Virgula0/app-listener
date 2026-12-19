@@ -111,6 +111,12 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			},
 			resp: wire.Response{Findings: []*doc.Finding{
 				{
+					ID: 13, Severity: doc.SeverityHigh, Sources: []doc.Source{doc.SourceRule},
+					Episode: graph.Episode{Start: episodeStart.UnixNano()},
+					Title:   "node: read 411 B of /home/u/.ssh/id_ed25519",
+					Reasons: []doc.Reason{{Text: "not the title either"}},
+				},
+				{
 					ID: 12, Severity: doc.SeverityCritical, Sources: []doc.Source{doc.SourceRule},
 					Episode: graph.Episode{Start: episodeStart.UnixNano()},
 					Reasons: []doc.Reason{{Text: "read ~/.ssh/id_ed25519\x1b]0;x\x07 then connected out"}},
@@ -125,6 +131,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			}},
 			table: []string{
 				"ID|TIME|SEVERITY|SOURCE|TITLE",
+				"13|" + episodeStart.Format(time.DateTime) + "|high|rule|node: read 411 B of /home/u/.ssh/id_ed25519",
 				"12|" + episodeStart.Format(time.DateTime) + "|critical|rule|read ~/.ssh/id_ed25519?]0;x? then connected out",
 				"11|" + episodeStart.Format(time.DateTime) + "|high|rule,model|npm opened ~/.npmrc",
 				"10|" + episodeStart.Format(time.DateTime) + "|high|-|-",

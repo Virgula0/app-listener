@@ -26,3 +26,11 @@ func (k *Kind) UnmarshalText(b []byte) error { return UnmarshalName(k, b, KindLi
 func (o Outcome) MarshalText() ([]byte, error) { return []byte(o.String()), nil }
 
 func (o *Outcome) UnmarshalText(b []byte) error { return UnmarshalName(o, b, OutcomeFailed) }
+
+// Label is the outcome as shown to a reader: a denial is capitalized so it can't be skimmed past.
+func (o Outcome) Label() string {
+	if o == OutcomeDenied {
+		return "DENIED"
+	}
+	return o.String()
+}

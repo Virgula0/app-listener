@@ -102,3 +102,9 @@ func (f *ForensicsSession) Close() error {
 func PromptForensicsPassword() (string, error) {
 	return promptPasswordWith("Edit-protected password", "Forensics data discloses protected paths")
 }
+
+// Ping refreshes the daemon's per-frame deadline on an idle session.
+func (f *ForensicsSession) Ping() error {
+	_, err := f.Do(&wire.Request{Op: wire.OpPing})
+	return err
+}

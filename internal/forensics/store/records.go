@@ -91,6 +91,9 @@ func (q *Query) where() (where string, args []any) {
 	}
 	conds := []cond{
 		{q.Dataset != "", `dataset = ?`, []any{q.Dataset}},
+		{q.Kind != 0, `kind = ?`, []any{q.Kind}},
+		{q.PID != 0, `pid = ?`, []any{q.PID}},
+		{q.Resource != "", `resource = ?`, []any{q.Resource}},
 		{q.From != 0, `wall >= ?`, []any{q.From}},
 		{q.To != 0, `wall <= ?`, []any{q.To}},
 		{!q.Exe.IsZero(), `exe_dev = ? AND exe_ino = ?`, []any{u64col(q.Exe.Dev), u64col(q.Exe.Ino)}},

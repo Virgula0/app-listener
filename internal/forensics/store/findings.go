@@ -157,6 +157,8 @@ func (s *DB) Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding
 		verdict = string(*filter.Verdict)
 	}
 	where, args := joinConds([]cond{
+		{filter.Dataset != "", `f.dataset = ?`, []any{filter.Dataset}},
+		{filter.Episode != "", `json_extract(f.body, '$.episode.id') = ?`, []any{filter.Episode}},
 		{!filter.Since.IsZero(), `f.wall >= ?`, []any{filter.Since.UnixNano()}},
 		{filter.Severity != "", `f.severity >= ?`, []any{severityRank[filter.Severity]}},
 		{filter.Source != "", `instr(f.sources, ?) > 0`, []any{"," + string(filter.Source) + ","}},

@@ -14,14 +14,17 @@ import (
 
 // describe states one record as observed. Denied and failed operations are only ever "attempted".
 func describe(r *forensics.Record) string {
-	who := "pid " + strconv.FormatUint(uint64(r.Proc.PID), 10) + ": "
+	return "pid " + strconv.FormatUint(uint64(r.Proc.PID), 10) + ": " + observed(r)
+}
+
+func observed(r *forensics.Record) string {
 	switch r.Outcome {
 	case forensics.OutcomeDenied:
-		return who + "attempted " + attempt(r) + ": denied" + via(r) + count(r)
+		return "attempted " + attempt(r) + ": denied" + via(r) + count(r)
 	case forensics.OutcomeFailed:
-		return who + "attempted " + attempt(r) + ": failed" + count(r)
+		return "attempted " + attempt(r) + ": failed" + count(r)
 	}
-	return who + action(r) + count(r)
+	return action(r) + count(r)
 }
 
 func attempt(r *forensics.Record) string {

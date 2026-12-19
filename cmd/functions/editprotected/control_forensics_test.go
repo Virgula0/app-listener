@@ -94,3 +94,15 @@ func TestForensicsSession_RefusesLineBreakInPassword(t *testing.T) {
 	_, err := NewForensicsSession(client, "pw\nFORENSICS 2")
 	require.ErrorContains(t, err, "line break")
 }
+
+func TestForensicsSession_PingSendsPingFrame(t *testing.T) {
+	client, server := net.Pipe()
+	got := fakeForensicsDaemon(t, server, "pw", func(*wire.Request) (*wire.Response, string) {
+		return &wire.Response{}, ""
+	})
+	s, err := NewForensicsSession(client, "pw")
+	require.NoError(t, err)
+	require.NoError(t, s.Ping())
+	require.NoError(t, s.Close())
+	require.Equal(t, []*wire.Request{{Op: wire.OpPing}, nil}, <-got)
+}

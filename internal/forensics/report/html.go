@@ -20,16 +20,16 @@ import (
 var htmlTemplate = template.Must(template.New("report").Parse(embeds.ReportHTML()))
 
 type htmlView struct {
-	ID, Severity, Score, Sources, Dataset, Tags, Verdict string
-	EpisodeID, Root, Start, End, Closed, Lineage         string
-	Facts                                                []factView
-	Reasons                                              []reasonView
-	Inferences                                           []inferenceView
-	SuggestedRule                                        string
-	Graph                                                graphView
-	Timeline                                             timelineView
-	Events                                               []eventView
-	Edges                                                []edgeView
+	ID, Severity, Score, Sources, Dataset, Tags, Verdict, Title string
+	EpisodeID, Root, Start, End, Closed, Lineage                string
+	Facts                                                       []factView
+	Reasons                                                     []reasonView
+	Inferences                                                  []inferenceView
+	SuggestedRule                                               string
+	Graph                                                       graphView
+	Timeline                                                    timelineView
+	Events                                                      []eventView
+	Edges                                                       []edgeView
 }
 
 type factView struct {
@@ -67,6 +67,7 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 		Dataset:       shown(f.Dataset),
 		Tags:          shownJoin(f.Tags, ", "),
 		Verdict:       verdictText(f.Verdict),
+		Title:         f.Title,
 		EpisodeID:     shown(f.Episode.ID),
 		Root:          procText(f.Episode.Root),
 		Start:         wallUTC(f.Episode.Start),
@@ -78,7 +79,7 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 		Timeline:      layoutTimeline(f.Timeline),
 	}
 	for _, x := range f.Facts {
-		v.Facts = append(v.Facts, factView{Text: shown(x.Text), Outcome: outcomeText(x.Outcome),
+		v.Facts = append(v.Facts, factView{Text: shown(x.Text), Outcome: x.Outcome.Label(),
 			Class: outcomeClass(x.Outcome), Time: wallUTC(x.Wall), Evidence: x.Evidence})
 	}
 	for _, x := range f.Reasons {
@@ -95,7 +96,7 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 	}
 	for _, e := range f.Graph.Edges {
 		v.Edges = append(v.Edges, edgeView{Src: shown(string(e.Src)), Dst: shown(string(e.Dst)),
-			Type: shown(string(e.Type)), Outcome: outcomeText(e.Outcome), Class: outcomeClass(e.Outcome),
+			Type: shown(string(e.Type)), Outcome: e.Outcome.Label(), Class: outcomeClass(e.Outcome),
 			Hook: shown(e.Hook), Reason: shown(e.Reason), First: wallUTC(e.FirstTS),
 			Last: wallUTC(e.LastTS), Count: strconv.FormatUint(e.Count, 10),
 			Bytes: bytesText(e.Bytes, e.BytesKnown), Events: e.Events})
@@ -129,7 +130,7 @@ func eventViewOf(r *forensics.Record) eventView {
 		b = strconv.FormatInt(r.Bytes, 10) + " B"
 	}
 	return eventView{ID: r.ID, Time: wallUTC(r.Wall), Kind: r.Kind.String(), Op: shown(r.Op),
-		Outcome: outcomeText(r.Outcome), Class: outcomeClass(r.Outcome), Proc: procText(r.Proc),
+		Outcome: r.Outcome.Label(), Class: outcomeClass(r.Outcome), Proc: procText(r.Proc),
 		Exe:    shown(r.ExePath) + " (" + r.Exe.String() + ") " + shown(r.Comm),
 		Object: shown(obj), Bytes: b, Hook: shown(r.Hook), Reason: shown(r.Reason), Count: count}
 }
@@ -175,14 +176,6 @@ func wallUTC(ns int64) string {
 func procText(p forensics.ProcKey) string {
 	return "pid " + strconv.FormatUint(uint64(p.PID), 10) +
 		" (start " + strconv.FormatUint(p.StartTime, 10) + ", boot " + shown(p.BootID) + ")"
-}
-
-// outcomeText never words a denial as anything that succeeded.
-func outcomeText(o forensics.Outcome) string {
-	if o == forensics.OutcomeDenied {
-		return "DENIED"
-	}
-	return o.String()
 }
 
 func outcomeClass(o forensics.Outcome) string {

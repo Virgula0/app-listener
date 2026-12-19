@@ -70,6 +70,9 @@ type Segment struct {
 // Query selects records. Zero fields don't filter.
 type Query struct {
 	Dataset  string
+	Kind     forensics.Kind
+	PID      uint32
+	Resource string
 	From     int64 // wall ns
 	To       int64
 	Exe      forensics.InodeKey
@@ -84,6 +87,9 @@ type Query struct {
 
 // FindingFilter selects findings for `findings ls`.
 type FindingFilter struct {
+	Dataset string
+	// Episode is a graph.Episode ID.
+	Episode  string
 	Since    time.Time
 	Severity doc.Severity
 	Source   doc.Source

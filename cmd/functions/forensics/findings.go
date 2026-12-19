@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -102,15 +103,9 @@ func runFindingsLs(cmd *cobra.Command, _ []string) error {
 	return tw.Flush()
 }
 
-// findingTitle is a finding's first reason, else its first fact (doc.Finding has no title).
+// findingTitle is view.FindingTitle, cut to fit a table row.
 func findingTitle(f *doc.Finding) string {
-	text := ""
-	switch {
-	case len(f.Reasons) > 0:
-		text = f.Reasons[0].Text
-	case len(f.Facts) > 0:
-		text = f.Facts[0].Text
-	}
+	text := view.FindingTitle(f)
 	if r := []rune(text); len(r) > maxTitleRunes {
 		text = string(r[:maxTitleRunes-1]) + "…"
 	}

@@ -13,6 +13,7 @@
     "exfiltration",
     "defense-evasion"
   ],
+  "title": "node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443",
   "episode": {
     "id": "ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100",
     "root": {

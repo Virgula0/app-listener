@@ -38,6 +38,8 @@ const (
 	OpRecords = "records"
 	OpVerdict = "verdict"
 	OpReport  = "report"
+	// OpPing keeps a long-lived session (analyze, the GUI page) inside the per-frame deadline.
+	OpPing = "ping"
 )
 
 // Request is one client frame; only the fields its Op uses are read.
@@ -57,9 +59,14 @@ type Request struct {
 	// IDs are record ids for OpRecords (edge drill-down).
 	IDs []int64 `json:"ids,omitempty"`
 
-	Since    time.Time    `json:"since,omitzero"`
-	Severity doc.Severity `json:"severity,omitempty"`
-	Limit    int          `json:"limit,omitempty"`
+	// Since, Severity (a minimum), Source, Exe, Resource and VerdictFilter narrow OpFindingsLs.
+	Since         time.Time          `json:"since,omitzero"`
+	Severity      doc.Severity       `json:"severity,omitempty"`
+	Source        doc.Source         `json:"source,omitempty"`
+	Exe           forensics.InodeKey `json:"exe,omitzero"`
+	Resource      string             `json:"resource,omitempty"`
+	VerdictFilter *doc.Verdict       `json:"verdict_filter,omitempty"`
+	Limit         int                `json:"limit,omitempty"`
 	// Format is OpReport's html | csv | json | yaml; the client writes the bytes (safeio).
 	Format string `json:"format,omitempty"`
 }

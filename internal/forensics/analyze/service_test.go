@@ -88,7 +88,7 @@ func TestService_PivotReturnsNodeActivity(t *testing.T) {
 		t.Error("pivot on exe A: graph holds exe B")
 	}
 
-	for _, bad := range []graph.NodeID{graph.ResourceID("ssh"), "exe/x:y", "nonsense", ""} {
+	for _, bad := range []graph.NodeID{graph.ResourceID(""), graph.UnixPeerID("x"), "exe/x:y", "nonsense", ""} {
 		if _, err := s.Handle(context.Background(), &wire.Request{Op: wire.OpPivot, Dataset: f.ds, Node: bad}); err == nil {
 			t.Errorf("pivot %q: no error", bad)
 		}
@@ -233,5 +233,71 @@ func TestService_ManyRecordsTruncatedUnderMaxFrame(t *testing.T) {
 	resp = handle(t, s, &wire.Request{Op: wire.OpPivot, Dataset: f.ds, Node: graph.ExeID(exeA)})
 	if len(resp.Records) != defaultLimit || len(resp.Notes) == 0 {
 		t.Fatalf("default limit: %d records, notes %q; want %d with a note", len(resp.Records), resp.Notes, defaultLimit)
+	}
+}
+
+func TestService_PivotResource(t *testing.T) {
+	f := newFixture(t)
+	gpg := secretRead(procB, exeB, t0+3*sec)
+	gpg.Resource = "gpg"
+	recs := f.add(t, secretRead(procA, exeA, t0+sec), send(procA, exeA, t0+2*sec, "1.2.3.4:443"), gpg)
+	resp := handle(t, NewService(f.st), &wire.Request{Op: wire.OpPivot, Dataset: f.ds, Node: graph.ResourceID("ssh")})
+	if got := ids(resp.Records); !slices.Equal(got, []int64{recs[0].ID}) {
+		t.Fatalf("pivot resource ssh: records %v, want %v", got, []int64{recs[0].ID})
+	}
+}
+
+// TestService_FindingsFilters: every filter runs in SQL, so a Limit counts matching findings only.
+func TestService_FindingsFilters(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	other, err := f.st.CreateDataset(ctx, store.DatasetConfig{Name: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(ds string, sev doc.Severity, exe forensics.InodeKey, res string) int64 {
+		t.Helper()
+		fd := &doc.Finding{Dataset: ds, Severity: sev, Sources: []doc.Source{doc.SourceRule},
+			Timeline: []doc.TimelineEntry{{Record: forensics.Record{Exe: exe, Resource: res}}}}
+		id, err := f.st.SaveFinding(ctx, fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a := save(f.ds, doc.SeverityHigh, exeA, "ssh")
+	b := save(f.ds, doc.SeverityLow, exeB, "gpg")
+	o := save(other.ID, doc.SeverityHigh, exeA, "ssh")
+	if err := f.st.SetVerdict(ctx, b, doc.VerdictBenign); err != nil {
+		t.Fatal(err)
+	}
+	benign := doc.VerdictBenign
+	s := NewService(f.st)
+	cases := map[string]struct {
+		req  wire.Request
+		want []int64
+	}{
+		"dataset with limit": {wire.Request{Dataset: f.ds, Limit: 1}, []int64{b}},
+		"exe":                {wire.Request{Exe: exeA}, []int64{o, a}},
+		"resource":           {wire.Request{Dataset: f.ds, Resource: "gpg"}, []int64{b}},
+		"source":             {wire.Request{Source: doc.SourceModel}, nil},
+		"verdict":            {wire.Request{VerdictFilter: &benign}, []int64{b}},
+	}
+	for name, c := range cases {
+		c.req.Op = wire.OpFindingsLs
+		resp := handle(t, s, &c.req)
+		var got []int64
+		for _, x := range resp.Findings {
+			got = append(got, x.ID)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: findings %v, want %v", name, got, c.want)
+		}
+	}
+	if _, err := s.Handle(ctx, &wire.Request{Op: wire.OpFindingsLs, Source: "bogus"}); err == nil {
+		t.Error("unknown source: no error")
+	}
+	if _, err := s.Handle(ctx, &wire.Request{Op: wire.OpFindingsLs, VerdictFilter: new(doc.Verdict("bogus"))}); err == nil {
+		t.Error("unknown verdict filter: no error")
 	}
 }
