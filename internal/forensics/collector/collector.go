@@ -35,7 +35,9 @@ const (
 	ProbeNetwork = "network"
 	// ProbeNetworkFull: an exe the network probes should watch did not fit their table.
 	ProbeNetworkFull = "network: watch set full"
-	probeInterrupted = "interrupted: daemon stopped while collecting"
+	// ProbeNetworkUnnamed: a process that touched a resource had no exe key to watch.
+	ProbeNetworkUnnamed = "network: exe unnamed"
+	probeInterrupted    = "interrupted: daemon stopped while collecting"
 )
 
 // FileSource is a running monitor: file events and lineage records until Stop.
@@ -48,6 +50,8 @@ type FileSource interface {
 // NetSource is a running network monitor.
 type NetSource interface {
 	Events() <-chan ebpf.NetEvent
+	// Watch adds exe (a kernel exe key, no multicall tag) to the running probes' table.
+	Watch(exe forensics.InodeKey) error
 	Stop()
 }
 
@@ -55,8 +59,8 @@ type NetSource interface {
 // it never touches the guards.
 type Engines interface {
 	Monitor(targets []string) (FileSource, error)
-	// Network watches exes (paths; the kernel keys them by inode, a path is only how to name one).
-	Network(exes []string) (NetSource, error)
+	// Network attaches the network probes watching no exe yet (NetSource.Watch adds them).
+	Network() (NetSource, error)
 }
 
 // AnalyzeFunc turns a dataset's records in [from, to] (wall ns) into saved findings (analyze.Run).

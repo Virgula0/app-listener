@@ -132,7 +132,7 @@ type noEngines struct{}
 func (noEngines) Monitor([]string) (collector.FileSource, error) {
 	return nil, errors.New("no monitor in unit tests")
 }
-func (noEngines) Network([]string) (collector.NetSource, error) {
+func (noEngines) Network() (collector.NetSource, error) {
 	return nil, errors.New("no netmon in unit tests")
 }
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/collector"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/monitor"
@@ -30,7 +31,7 @@ func (daemonEngines) Monitor(targets []string) (collector.FileSource, error) {
 			ts = append(ts, ebpf.Target{Path: p, Dir: filepath.Dir(p), File: p})
 		}
 	}
-	m, err := monitor.NewMonitor(ts, true, 0, monitor.WithLineage())
+	m, err := monitor.NewMonitor(ts, true, 0, monitor.WithLineage(), monitor.WithExeUnlinks())
 	if err != nil {
 		return nil, err
 	}
@@ -40,20 +41,20 @@ func (daemonEngines) Monitor(targets []string) (collector.FileSource, error) {
 	return monitorSource{m}, nil
 }
 
-func (daemonEngines) Network(exes []string) (collector.NetSource, error) {
+type netSource struct{ *networkmonitor.NetworkMonitor }
+
+func (n netSource) Watch(exe forensics.InodeKey) error { return n.WatchExe(exe.Dev, exe.Ino) }
+
+func (daemonEngines) Network() (collector.NetSource, error) {
 	if err := injectedForensicsFault(collector.ProbeNetwork); err != nil {
 		return nil, err
 	}
-	bins := make([]ebpf.BinaryEntry, len(exes))
-	for i, p := range exes {
-		bins[i] = ebpf.BinaryEntry{Path: p}
-	}
-	m, err := networkmonitor.NewNetworkMonitor(bins)
+	m, err := networkmonitor.NewNetworkMonitor(nil)
 	if err != nil {
 		return nil, err
 	}
 	if err := m.Start(); err != nil {
 		return nil, err
 	}
-	return m, nil
+	return netSource{m}, nil
 }

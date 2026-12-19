@@ -38,7 +38,15 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	r.tap = c.cfg.Taps.Subscribe(tapBuffer, nil, nil)
 	r.pumps.Go(r.pumpTap)
 
-	r.net = newNetWatch(r)
+	// The network probes attach first, with an empty table: a resource touch only adds a row, so
+	// the touching process's next connect is already seen.
+	ns, err := c.cfg.Engines.Network()
+	if err != nil {
+		r.degrade(ProbeNetwork, err)
+	} else {
+		r.pumps.Go(func() { r.pumpNet(ns) })
+	}
+	r.net = newNetWatch(r, ns)
 	if fs, err := c.cfg.Engines.Monitor(resources); err != nil {
 		r.degrade(ProbeMonitor, err)
 	} else {

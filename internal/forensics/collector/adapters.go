@@ -20,8 +20,8 @@ import (
 type Env struct {
 	BootID string
 	// FileKey names a path's inode (dev encoded like a guard key; zero when it can't) and whether
-	// it is a directory. The event doesn't carry the inode, so this is a stat after the fact:
-	// graph identity only, never policy.
+	// it is a directory: a stat after the fact, for events that carry no kernel file key (guard
+	// events, user-string monitor events). Graph identity only, never policy.
 	FileKey func(path string) (key forensics.InodeKey, dir bool)
 	// ResourceOf is the resource a path belongs to, "" outside every one.
 	ResourceOf func(path string) string
@@ -53,10 +53,15 @@ func FromFileEvent(ev *ebpf.FileEvent, env *Env) forensics.Record {
 		Kind: forensics.KindFile, Op: ev.Type.String(), Wall: ev.Timestamp, KTime: ev.KTime,
 		Proc: env.proc(ev.PID, ev.StartTime), UID: ev.UID, Exe: forensics.InodeKey{Dev: ev.ExeDev, Ino: ev.ExeIno},
 		ExePath: ev.Exe, Comm: ev.Comm, Path: ev.Path, Dest: ev.Dest, Resource: env.resource(ev.Path),
-		Outcome: forensics.OutcomeAllowed,
+		Outcome: forensics.OutcomeAllowed, Hook: ev.Hook,
 	}
 	var dir bool
 	r.File, dir = env.file(ev.Path)
+	// The kernel's key wins: a stat after the fact misses an unlinked file and may name a newer one.
+	if kernel := (forensics.InodeKey{Dev: ev.FileDev, Ino: ev.FileIno}); !kernel.IsZero() {
+		dir = dir && r.File == kernel
+		r.File = kernel
+	}
 	if dir && ev.Type == ebpf.EventRead {
 		r.Op = string(graph.EdgeReaddir)
 	}

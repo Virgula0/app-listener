@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -177,5 +179,42 @@ func TestFromLineage(t *testing.T) {
 	exit := ebpf.LineageEvent{Type: ebpf.LineageExit, PID: 42, StartTime: 600, ExitCode: 3, Timestamp: 4_200}
 	if r = FromLineage(&exit, testEnv()); r.Op != "EXIT" || r.Reason != "exit=3" {
 		t.Fatalf("exit: %+v", r)
+	}
+}
+
+// The monitor's DELETE of a process's own exe: by the time the collector maps it the file is gone,
+// so the production stat cache names nothing; the kernel's file key must carry it to the rule.
+func TestFromFileEvent_UnlinkedExeKeepsKernelKey(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "stealer")
+	if err := os.WriteFile(exe, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dev, ino, err := ebpf.StatInode(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	env := &Env{BootID: boot, FileKey: newStatCache().key, ResourceOf: func(string) string { return "" }}
+	proc := forensics.ProcKey{BootID: boot, PID: 41, StartTime: 555}
+	read := forensics.Record{ID: 1, Kind: forensics.KindGuard, Op: "READ", Wall: 1, Proc: proc,
+		Exe: forensics.InodeKey{Dev: dev, Ino: ino}, File: forensics.InodeKey{Dev: 2049, Ino: 77},
+		Path: "/home/a/.ssh/id_ed25519", Resource: "/home/a/.ssh", Bytes: 411, Outcome: forensics.OutcomeAllowed}
+	ev := ebpf.FileEvent{PID: 41, Type: ebpf.EventDelete, Path: exe, Timestamp: 2, StartTime: 555,
+		ExeDev: dev, ExeIno: ino, FileDev: dev, FileIno: ino, Hook: "vfs_unlink"}
+	del := FromFileEvent(&ev, env)
+	del.ID = 2
+	if del.File != (forensics.InodeKey{Dev: dev, Ino: ino}) || del.Hook != "vfs_unlink" {
+		t.Fatalf("DELETE record file %+v hook %q, want the kernel's %d:%d and vfs_unlink", del.File, del.Hook, dev, ino)
+	}
+	recs := []forensics.Record{read, del}
+	ep := graph.Episode{ID: "ep", Root: proc, Procs: []forensics.ProcKey{proc}, Records: []int64{1, 2}}
+	var fired bool
+	for _, h := range rules.Evaluate(&ep, recs, rules.Options{}) {
+		fired = fired || h.Detector == rules.DetectorSelfDelete
+	}
+	if !fired {
+		t.Fatal("a secret read then the exe's own unlink did not fire exe-self-delete")
 	}
 }

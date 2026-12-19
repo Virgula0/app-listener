@@ -19,8 +19,12 @@ var netEdges = map[string]EdgeType{
 	"BIND": EdgeBind, "LISTEN": EdgeListen, "DNS": EdgeResolve,
 }
 
-// copyHooks are the monitor probes whose read/write is an in-kernel copy (COPY edges).
-var copyHooks = map[string]bool{"splice": true, "sendfile": true, "copy_file_range": true}
+// copyHooks are the monitor probes (FileEvent.Hook) whose read/write is an in-kernel copy (COPY
+// edges): splice, sendfile and copy_file_range.
+var copyHooks = map[string]bool{
+	"do_splice": true, "__do_splice": true, "do_splice_direct": true, "splice_file_range": true,
+	"do_sendfile": true, "splice_file_to_pipe": true, "vfs_copy_file_range": true,
+}
 
 type edgeKey struct {
 	src, dst     NodeID

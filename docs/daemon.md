@@ -218,13 +218,21 @@ While a dataset collects, one segment is open and the daemon records:
 
 - every guard event of every resource and of its own self guards (allows and denials, gates and
   suspect launches), through the same event tap `FORWARD` streams from;
-- the file monitor's kprobes and its process lineage (exec, fork, exit) over the resource paths;
+- the file monitor's kprobes and its process lineage (exec, fork, exit) over the resource paths,
+  plus any process unlinking its own executable, wherever that file is. File events carry the
+  kernel's inode key and the kernel function that reported them, so a file deleted right after the
+  event keeps its identity;
 - network activity of the executables that touched a resource or were denied anywhere, and of what
-  their children exec. At most 64 executables (the network monitor's map size); the probes
-  re-attach as the set grows.
+  their children exec. The network probes attach once per segment and watch these executables by
+  the kernel's inode key, added as each is seen: an executable no path names (a `memfd` exec, or
+  one deleted after it started) is watched too. Its socket calls are recorded from the moment the
+  daemon reads the guard event, so a connect issued within that delay can be missed. At most 64
+  executables (the network monitor's map size).
 
 The daemon's own reads and writes are not recorded. A probe that won't attach marks the segment
-degraded (`monitor`, `network`, or `network: watch set full`) and the rest keeps collecting:
+degraded (`monitor`, `network`), as does an executable the network probes can't watch
+(`network: watch set full` past 64, `network: exe unnamed` for a process without one), and the
+rest keeps collecting:
 
 ```
 forensics: monitor probes unavailable for segment 3 (...): collection continues without them, enforcement is unaffected

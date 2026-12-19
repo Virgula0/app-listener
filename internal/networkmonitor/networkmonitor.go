@@ -214,6 +214,13 @@ func (m *NetworkMonitor) attachMulticallTagger() error {
 	return nil
 }
 
+// WatchExe adds a kernel exe key (inode_dev encoding, no applet tag) to the running probes'
+// table: that exe's next socket call is reported. No path, so an exe no name reaches (memfd,
+// unlinked) is watched too. A multicall file's applets all report as it: no applet table is written.
+func (m *NetworkMonitor) WatchExe(dev, ino uint64) error {
+	return m.objs.WatchExeInodes.Put(&NetMonInodeKey{Dev: dev, Ino: ino}, uint8(1))
+}
+
 func statInodeKey(path string) (*NetMonInodeKey, error) {
 	dev, ino, err := ebpf.StatInode(path)
 	if err != nil {

@@ -62,17 +62,21 @@ type Monitor struct {
 	execMaps atomic.Bool
 
 	// lineage is nil unless WithLineage.
-	lineage chan ebpf.LineageEvent
+	lineage    chan ebpf.LineageEvent
+	exeUnlinks bool
 }
 
 // Option configures NewMonitor.
 type Option func(*options)
 
-type options struct{ lineage bool }
+type options struct{ lineage, exeUnlinks bool }
 
 // WithLineage also records every process's EXEC/FORK/EXIT (Lineage). NewMonitor fails when the
 // lineage programs can't attach.
 func WithLineage() Option { return func(o *options) { o.lineage = true } }
+
+// WithExeUnlinks also passes a process's unlink of its own executable, wherever that file is.
+func WithExeUnlinks() Option { return func(o *options) { o.exeUnlinks = true } }
 
 type exeKey struct{ dev, ino uint64 }
 
@@ -135,16 +139,17 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 	}
 
 	m := &Monitor{
-		events:    make(chan ebpf.FileEvent, 1024),
-		done:      make(chan struct{}),
-		targets:   targets,
-		recursive: recursive,
-		depth:     depth,
-		ownPID:    os.Getpid(),
-		paths:     newPathCache(),
-		mounts:    newMountTable(),
-		exes:      make(map[exeKey]string, 1024),
-		execs:     make(map[uint32]string, 1024),
+		events:     make(chan ebpf.FileEvent, 1024),
+		done:       make(chan struct{}),
+		targets:    targets,
+		recursive:  recursive,
+		depth:      depth,
+		ownPID:     os.Getpid(),
+		paths:      newPathCache(),
+		mounts:     newMountTable(),
+		exes:       make(map[exeKey]string, 1024),
+		execs:      make(map[uint32]string, 1024),
+		exeUnlinks: o.exeUnlinks,
 	}
 	m.eventTypes.Store(ebpf.EventTypes())
 
@@ -475,14 +480,11 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 		return nil, true
 	}
 
-	var be ebpf.BpfEvent
-	if len(record.RawSample) < bpfEventLen || !ebpf.DecodeBpfEvent(record.RawSample, &be) {
+	ev, be, ok := decodeRecord(record.RawSample)
+	if !ok {
 		log.Errorf("decode event: short record (%d bytes, want %d)", len(record.RawSample), bpfEventLen)
 		return nil, true
 	}
-
-	ev := be.ToFileEvent()
-	decodeEventTail(record.RawSample[ebpf.BpfEventSize:], &ev)
 	ev.Timestamp = time.Now().UnixNano()
 
 	if be.Type == bpfEventExec {
@@ -500,14 +502,45 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 	return &ev, true
 }
 
-// bpfEventLen is struct event's size (monitor.bpf.c): ebpf.BpfEvent, then bytes, start_time, ktime.
-const bpfEventLen = ebpf.BpfEventSize + 3*8
+// bpfEventLen is struct event's size (monitor.bpf.c): ebpf.BpfEvent, then bytes, start_time, ktime,
+// file_dev.
+const bpfEventLen = ebpf.BpfEventSize + 4*8
+
+// decodeRecord decodes one ring-buffer record; false for a short one.
+func decodeRecord(raw []byte) (ebpf.FileEvent, ebpf.BpfEvent, bool) {
+	var be ebpf.BpfEvent
+	if len(raw) < bpfEventLen || !ebpf.DecodeBpfEvent(raw, &be) {
+		return ebpf.FileEvent{}, be, false
+	}
+	ev := be.ToFileEvent()
+	decodeEventTail(raw[ebpf.BpfEventSize:], &ev)
+	if ev.FileDev != 0 {
+		ev.FileIno = be.Ino
+	}
+	if int(be.Probe) < len(probeNames) {
+		ev.Hook = probeNames[be.Probe]
+	}
+	return ev, be, true
+}
 
 // decodeEventTail reads the fields after ebpf.BpfEvent. A negative Bytes is the call's -errno.
 func decodeEventTail(tail []byte, ev *ebpf.FileEvent) {
 	_, _ = binary.Decode(tail[0:8], binary.LittleEndian, &ev.Bytes)
 	ev.StartTime = binary.LittleEndian.Uint64(tail[8:16])
 	ev.KTime = binary.LittleEndian.Uint64(tail[16:24])
+	ev.FileDev = binary.LittleEndian.Uint64(tail[24:32])
+}
+
+// probeNames is indexed by monitor.bpf.c's enum probe_id.
+var probeNames = []string{"",
+	"vfs_open", "vfs_read", "vfs_write", "vfs_readv", "vfs_copy_file_range", "do_splice", "__do_splice",
+	"do_splice_direct", "splice_file_range", "do_sendfile", "splice_file_to_pipe", "vfs_iter_read",
+	"io_read", "io_write", "security_mmap_file", "security_file_mprotect", "security_path_mknod",
+	"security_inode_getattr", "security_inode_getxattr", "security_inode_listxattr",
+	"security_unix_stream_connect", "security_unix_may_send", "security_file_permission",
+	"security_file_truncate", "sched_process_exec", "vfs_mkdir", "vfs_rmdir", "vfs_unlink", "vfs_rename",
+	"vfs_symlink", "vfs_link", "notify_change", "vfs_setxattr", "vfs_removexattr", "vfs_mknod",
+	"vfs_readlink", "do_faccessat", "sys_enter_mmap",
 }
 
 // isExecMapping: a code mapping of a file outside every target, passed under RecordExecMappings.
@@ -599,6 +632,9 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 	if m.inWatchPath(ev.Path, ev.Dest) {
 		return m.matchesFilter(ev)
 	}
+	if m.exeUnlinks && isExeUnlink(ev) {
+		return true
+	}
 
 	hardlinkPath := m.hardlinkByInode(be.Dev, be.Ino, ev.Path)
 	if hardlinkPath == "" {
@@ -606,6 +642,11 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 	}
 	ev.Path = hardlinkPath
 	return m.matchesFilter(ev)
+}
+
+// isExeUnlink: the kernel's key of the unlinked file is the acting process's exe key.
+func isExeUnlink(ev *ebpf.FileEvent) bool {
+	return ev.Type == ebpf.EventDelete && ev.FileIno != 0 && ev.FileIno == ev.ExeIno && ev.FileDev == ev.ExeDev
 }
 
 // mapKernelPaths rewrites the superblock-relative paths the BPF walk yields to absolute ones.

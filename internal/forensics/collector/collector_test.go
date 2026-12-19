@@ -46,17 +46,35 @@ func (f *fakeFiles) Files() <-chan ebpf.FileEvent      { return f.files }
 func (f *fakeFiles) Lineage() <-chan ebpf.LineageEvent { return f.lineage }
 func (f *fakeFiles) Stop()                             { close(f.stopped) }
 
-type fakeNet struct{ events chan ebpf.NetEvent }
+type fakeNet struct {
+	events chan ebpf.NetEvent
+	mu     sync.Mutex
+	keys   []forensics.InodeKey
+}
 
 func (n *fakeNet) Events() <-chan ebpf.NetEvent { return n.events }
 func (n *fakeNet) Stop()                        {}
+
+func (n *fakeNet) Watch(exe forensics.InodeKey) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.keys = append(n.keys, exe)
+	return nil
+}
+
+func (n *fakeNet) watched() []forensics.InodeKey {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.keys)
+}
 
 type fakeEngines struct {
 	monErr, netErr error
 	files          *fakeFiles
 
-	mu      sync.Mutex
-	netSets [][]string
+	mu       sync.Mutex
+	networks int
+	net      *fakeNet
 }
 
 func (e *fakeEngines) Monitor([]string) (FileSource, error) {
@@ -66,20 +84,15 @@ func (e *fakeEngines) Monitor([]string) (FileSource, error) {
 	return e.files, nil
 }
 
-func (e *fakeEngines) Network(exes []string) (NetSource, error) {
+func (e *fakeEngines) Network() (NetSource, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.netSets = append(e.netSets, slices.Clone(exes))
+	e.networks++
 	if e.netErr != nil {
 		return nil, e.netErr
 	}
-	return &fakeNet{events: make(chan ebpf.NetEvent, 8)}, nil
-}
-
-func (e *fakeEngines) sets() [][]string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.netSets)
+	e.net = &fakeNet{events: make(chan ebpf.NetEvent, 8)}
+	return e.net, nil
 }
 
 func newTestCollector(t *testing.T, eng *fakeEngines, analyze AnalyzeFunc) (*Collector, *store.DB, *tapGuard) {
@@ -220,48 +233,67 @@ func TestCollector_AnalyzesAtStopAndReportsOnce(t *testing.T) {
 	}
 }
 
-// A process that touched a resource gets its exe watched by the network probes, and so does
-// what its child execs afterwards (a stealer's curl).
-func TestNetWatch_TouchAndTaintedExec(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	selfDev, selfIno, err := ebpf.StatInode("/proc/self/exe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	shDev, shIno, err := ebpf.StatInode("/bin/sh")
-	if err != nil {
-		t.Skip("no /bin/sh")
-	}
-	sh, err := filepath.EvalSymlinks("/bin/sh")
-	if err != nil {
-		t.Fatal(err)
-	}
+// A process that touched a resource gets its exe watched by the network probes at once, by the
+// kernel's key alone (a memfd or unlinked exe has no path to name it), and so does what its child
+// execs afterwards (a stealer's curl). One attach for the whole segment: no restart window.
+func TestNetWatch_TouchAndTaintedExecByKernelKey(t *testing.T) {
 	eng := &fakeEngines{monErr: errors.New("x")}
 	c, _, _ := newTestCollector(t, eng, nil)
-	if _, _, err := c.Start(context.Background(), store.DatasetConfig{Name: "x"}); err != nil {
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	r := c.active
-	pid := uint32(os.Getpid()) //nolint:gosec // a pid
-	r.net.touch(pid, forensics.InodeKey{Dev: selfDev, Ino: selfIno})
-	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageFork, PID: 999999, PPID: pid})
-	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageExec, PID: 999999, ExeDev: shDev, ExeIno: shIno, ExecName: sh})
-	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageExec, PID: 999998, ExeDev: shDev, ExeIno: shIno + 1, ExecName: sh})
+	memfd := forensics.InodeKey{Dev: 1, Ino: 4242} // no path names it; pid 999990 is not in /proc
+	child := forensics.InodeKey{Dev: 2049, Ino: 31}
+	tagged := forensics.InodeKey{Dev: 2049 | 5<<32, Ino: 32} // a multicall applet's key
+	r.net.touch(999990, memfd)
+	if got := eng.net.watched(); !slices.Equal(got, []forensics.InodeKey{memfd}) {
+		t.Fatalf("after the touch the probes watch %v, want %v right away", got, memfd)
+	}
+	r.net.touch(999990, memfd)
+	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageFork, PID: 999991, PPID: 999990})
+	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageExec, PID: 999991, ExeDev: child.Dev, ExeIno: child.Ino})
+	r.net.lineage(&ebpf.LineageEvent{Type: ebpf.LineageExec, PID: 999992, ExeDev: 2049, ExeIno: 99})
+	r.net.touch(999993, tagged)
+	want := []forensics.InodeKey{memfd, child, {Dev: 2049, Ino: 32}}
+	if got := eng.net.watched(); !slices.Equal(got, want) {
+		t.Fatalf("watched %v, want %v (each once, the untainted exec not, the applet by its file)", got, want)
+	}
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eng.networks != 1 || len(seg.Degraded) != 1 || seg.Degraded[0] != ProbeMonitor {
+		t.Fatalf("network attaches %d, degraded %v: want one attach and only the monitor degraded",
+			eng.networks, seg.Degraded)
+	}
+}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for len(eng.sets()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+// What the probes can't watch degrades the segment instead of going unseen: a touching process
+// without an exe key, and an exe past the table's size.
+func TestNetWatch_UnwatchableDegrades(t *testing.T) {
+	eng := &fakeEngines{monErr: errors.New("x")}
+	c, _, _ := newTestCollector(t, eng, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
 	}
-	sets := eng.sets()
-	if len(sets) != 1 {
-		t.Fatalf("network probe restarts: %v, want one coalesced", sets)
+	r := c.active
+	r.net.touch(10, forensics.InodeKey{})
+	for i := range maxNetExes + 2 {
+		r.net.touch(11, forensics.InodeKey{Dev: 2049, Ino: uint64(100 + i)}) //nolint:gosec // small
 	}
-	selfPath, _ := filepath.EvalSymlinks(self)
-	got := sets[0]
-	if len(got) != 2 || !slices.Contains(got, sh) || (!slices.Contains(got, self) && !slices.Contains(got, selfPath)) {
-		t.Fatalf("watched %v, want this test binary and %s only", got, sh)
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{ProbeNetworkUnnamed, ProbeNetworkFull} {
+		if !slices.Contains(seg.Degraded, p) {
+			t.Fatalf("degraded %v, want %q", seg.Degraded, p)
+		}
+	}
+	if n := len(eng.net.watched()); n != maxNetExes {
+		t.Fatalf("watched %d exes, want the table's %d", n, maxNetExes)
 	}
 }

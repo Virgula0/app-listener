@@ -152,3 +152,20 @@ func TestGraph_PidReuseSplitsProcs(t *testing.T) {
 		t.Fatalf("%d proc nodes, want 3", procs)
 	}
 }
+
+// A monitor READ or WRITE reported by an in-kernel copy probe is a COPY edge; a plain read is not.
+func TestGraph_CopyProbesMakeCopyEdges(t *testing.T) {
+	for _, hook := range []string{"do_splice", "__do_splice", "do_splice_direct", "splice_file_range",
+		"do_sendfile", "splice_file_to_pipe", "vfs_copy_file_range"} {
+		r := guardRead(1, 1000, 100, forensics.OutcomeAllowed)
+		r.Kind, r.Hook = forensics.KindFile, hook
+		if c := edgesOf(Build([]forensics.Record{r}, nil), EdgeCopy); len(c) != 1 {
+			t.Fatalf("hook %s: %d COPY edges, want 1", hook, len(c))
+		}
+	}
+	r := guardRead(1, 1000, 100, forensics.OutcomeAllowed)
+	r.Kind, r.Hook = forensics.KindFile, "vfs_read"
+	if c := edgesOf(Build([]forensics.Record{r}, nil), EdgeCopy); len(c) != 0 {
+		t.Fatal("a vfs_read is a COPY edge")
+	}
+}
