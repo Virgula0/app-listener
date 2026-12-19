@@ -205,9 +205,8 @@ func (s *DB) Dataset(ctx context.Context, id string) (Dataset, error) {
 	return d, err
 }
 
-// RemoveDataset deletes a dataset with its segments, records and findings; refused while it
-// collects (ErrActive).
-func (s *DB) RemoveDataset(ctx context.Context, id string) error {
+// RemoveDataset deletes a dataset with its segments, records and findings (see Store).
+func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := loadDataset(ctx, tx, id); err != nil {
 			return err
@@ -217,7 +216,7 @@ func (s *DB) RemoveDataset(ctx context.Context, id string) error {
 			Scan(&open); err != nil {
 			return err
 		}
-		if open > 0 {
+		if open > 0 && !dropOpen {
 			return fmt.Errorf("dataset %s: %w", id, ErrActive)
 		}
 		for _, q := range []string{

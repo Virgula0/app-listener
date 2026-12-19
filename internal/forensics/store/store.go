@@ -167,7 +167,10 @@ type Store interface {
 	CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, error)
 	Datasets(ctx context.Context) ([]Dataset, error)
 	Dataset(ctx context.Context, id string) (Dataset, error)
-	RemoveDataset(ctx context.Context, id string) error
+	// RemoveDataset deletes the dataset with everything recorded in it. An open segment refuses
+	// (ErrActive) unless dropOpen: the collector's word that nothing writes to it (a killed
+	// daemon's leftover, never sealed).
+	RemoveDataset(ctx context.Context, id string, dropOpen bool) error
 
 	// OpenSegment starts a segment of phase on dataset; ErrActive if one is open.
 	OpenSegment(ctx context.Context, dataset string, phase Phase) (Segment, error)

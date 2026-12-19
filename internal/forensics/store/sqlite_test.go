@@ -279,7 +279,7 @@ func TestSegment_AppendSealedAndOpenWhileActive(t *testing.T) {
 	if _, err := s.OpenSegment(ctx, other.ID, PhaseBaseline); !errors.Is(err, ErrActive) {
 		t.Fatalf("OpenSegment on another dataset while one collects: %v, want ErrActive", err)
 	}
-	if err := s.RemoveDataset(ctx, ds.ID); !errors.Is(err, ErrActive) {
+	if err := s.RemoveDataset(ctx, ds.ID, false); !errors.Is(err, ErrActive) {
 		t.Fatalf("RemoveDataset while collecting: %v, want ErrActive", err)
 	}
 	if _, err := s.Seal(ctx, seg.ID); err != nil {
@@ -572,7 +572,7 @@ func TestDataset_ListAndRemove(t *testing.T) {
 	if len(list) != 2 || list[0].ID != a.ID || list[1].ID != b.ID {
 		t.Fatalf("Datasets = %+v", list)
 	}
-	if err := s.RemoveDataset(ctx, a.ID); err != nil {
+	if err := s.RemoveDataset(ctx, a.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Dataset(ctx, a.ID); !errors.Is(err, ErrNotFound) {
@@ -584,7 +584,7 @@ func TestDataset_ListAndRemove(t *testing.T) {
 	if got, _ := s.Findings(ctx, FindingFilter{}); len(got) != 0 {
 		t.Fatal("findings survived RemoveDataset")
 	}
-	if err := s.RemoveDataset(ctx, a.ID); !errors.Is(err, ErrNotFound) {
+	if err := s.RemoveDataset(ctx, a.ID, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second remove: %v", err)
 	}
 }

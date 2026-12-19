@@ -175,7 +175,7 @@ func TestRepeats_CountedOnTheFinding(t *testing.T) {
 	if err := s.SaveRepeat(ctx, &Repeat{Finding: id + 99, Episode: "x", Detector: "d"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("repeat of a missing finding: %v, want ErrNotFound", err)
 	}
-	if err := s.RemoveDataset(ctx, ds.ID); err != nil {
+	if err := s.RemoveDataset(ctx, ds.ID, false); err != nil {
 		t.Fatal(err)
 	}
 }

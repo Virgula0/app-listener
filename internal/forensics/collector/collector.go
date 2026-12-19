@@ -464,7 +464,8 @@ func (c *Collector) remove(ctx context.Context, id string) error {
 	if c.active != nil && c.active.ds == id {
 		return errors.New("the dataset is collecting: stop it first")
 	}
-	return c.cfg.Store.RemoveDataset(ctx, id)
+	// Under mu and not ours: an open segment is an interrupted run's (one open segment store-wide).
+	return c.cfg.Store.RemoveDataset(ctx, id, true)
 }
 
 // analyze runs the analysis over what r collected since the last run that completed (Analyze's

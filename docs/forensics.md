@@ -146,7 +146,8 @@ and op, each with its share of the rows. `--top N` sets the groups per table (de
 behind it meanwhile.
 
 `dataset rm ID` removes the dataset with its segments, findings and verdicts. It is refused while
-the dataset is collecting: `stop` it first.
+the dataset is collecting: `stop` it first. An `interrupted` dataset needs no stop: its open
+segment, never sealed, goes with it.
 
 ### Defaults
 

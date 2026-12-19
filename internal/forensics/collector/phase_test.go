@@ -246,3 +246,30 @@ func TestCollector_StopReportsProgressAndActivity(t *testing.T) {
 		t.Fatalf("activity after stop %+v, want none", a)
 	}
 }
+
+// A segment a killed daemon left open doesn't block rm (the dataset goes, rows and all); one the
+// collector is writing does.
+func TestCollector_RemoveInterruptedDataset(t *testing.T) {
+	c, st, _ := newTestCollector(t, noEngines(), nil)
+	ctx := context.Background()
+	ds, err := st.CreateDataset(ctx, store.DatasetConfig{Name: "killed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.OpenSegment(ctx, ds.ID, store.PhaseBaseline); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Handle(ctx, &wire.Request{Op: wire.OpDatasetRm, Dataset: ds.ID}); err != nil {
+		t.Fatalf("rm of an interrupted dataset: %v", err)
+	}
+	if _, err := st.Dataset(ctx, ds.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("dataset still there: %v", err)
+	}
+	live, _, err := c.Start(ctx, store.DatasetConfig{Name: "live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Handle(ctx, &wire.Request{Op: wire.OpDatasetRm, Dataset: live.ID}); err == nil {
+		t.Fatal("rm of the collecting dataset succeeded")
+	}
+}
