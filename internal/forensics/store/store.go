@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -13,7 +14,7 @@ import (
 )
 
 // SchemaVersion is the migration level Open brings the database to.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 var (
 	ErrNotFound = errors.New("forensics: not found")
@@ -25,6 +26,39 @@ var (
 	ErrActive = errors.New("forensics: a segment is already open")
 )
 
+// Phase is what a segment's records are for: the baseline (what normal looks like, assumed clean)
+// or detection (judged against the baseline).
+type Phase uint8
+
+const (
+	PhaseBaseline Phase = iota
+	PhaseDetection
+)
+
+func (p Phase) String() string {
+	switch p {
+	case PhaseBaseline:
+		return "baseline"
+	case PhaseDetection:
+		return "detection"
+	}
+	return "unknown"
+}
+
+func (p Phase) MarshalText() ([]byte, error) { return []byte(p.String()), nil }
+
+func (p *Phase) UnmarshalText(b []byte) error {
+	switch string(b) {
+	case "baseline":
+		*p = PhaseBaseline
+	case "detection":
+		*p = PhaseDetection
+	default:
+		return fmt.Errorf("unknown phase %q", b)
+	}
+	return nil
+}
+
 // DatasetConfig is fixed at dataset creation.
 type DatasetConfig struct {
 	Name string `json:"name"`
@@ -32,6 +66,8 @@ type DatasetConfig struct {
 	RetentionSec int64 `json:"retention_sec"`
 	MaxSize      int64 `json:"max_size"`
 	AlertBudget  int   `json:"alert_budget"`
+	// BaselineMaxSec caps the baseline's total time (0 = forensics.DefaultBaselineMax).
+	BaselineMaxSec int64 `json:"baseline_max_sec"`
 }
 
 // Dataset is ls's metadata row: no path or event content.
@@ -48,6 +84,11 @@ type Dataset struct {
 	Open int64 `json:"open,omitempty"`
 	// Pruned counts segments removed by retention or the size cap.
 	Pruned int `json:"pruned,omitempty"`
+	// Phase is the newest segment's (what resume continues); baseline before any segment.
+	Phase Phase `json:"phase"`
+	// BaselineSec and BaselineSize total the baseline segments (the open one up to now).
+	BaselineSec  int64 `json:"baseline_sec"`
+	BaselineSize int64 `json:"baseline_size"`
 }
 
 // Segment is one collection run between start/resume and stop.
@@ -65,6 +106,23 @@ type Segment struct {
 	Hash   string `json:"hash,omitempty"`
 	MAC    string `json:"mac,omitempty"`
 	Sealed bool   `json:"sealed"`
+	Phase  Phase  `json:"phase"`
+	// Pruned: retention or the size cap removed its rows; the sealed metadata stays in the chain.
+	Pruned bool `json:"pruned,omitempty"`
+	// FirstID and LastID bound its record ids (0 when it has none): one segment is open
+	// store-wide, so no other segment's record falls between them.
+	FirstID int64 `json:"first_id,omitempty"`
+	LastID  int64 `json:"last_id,omitempty"`
+}
+
+// Repeat is one hit grouped into an earlier finding instead of raising its own.
+type Repeat struct {
+	Finding  int64
+	Episode  string
+	Detector string
+	// Wall is the repeat's episode start (ns).
+	Wall     int64
+	Evidence []int64
 }
 
 // Query selects records. Zero fields don't filter.
@@ -82,7 +140,10 @@ type Query struct {
 	Domain   string
 	Outcome  forensics.Outcome
 	IDs      []int64
-	Limit    int
+	// Phase keeps only records of segments in that phase; AfterID only ids above it.
+	Phase   *Phase
+	AfterID int64
+	Limit   int
 }
 
 // FindingFilter selects findings for `findings ls`.
@@ -108,8 +169,8 @@ type Store interface {
 	Dataset(ctx context.Context, id string) (Dataset, error)
 	RemoveDataset(ctx context.Context, id string) error
 
-	// OpenSegment starts a segment on dataset (start and resume); ErrActive if one is open.
-	OpenSegment(ctx context.Context, dataset string) (Segment, error)
+	// OpenSegment starts a segment of phase on dataset; ErrActive if one is open.
+	OpenSegment(ctx context.Context, dataset string, phase Phase) (Segment, error)
 	// Append stores recs in the open segment, assigning each Record.ID.
 	Append(ctx context.Context, segment int64, recs []forensics.Record) error
 	// NoteDrops and NoteDegraded record collection loss on the open segment.
@@ -129,4 +190,8 @@ type Store interface {
 	Finding(ctx context.Context, id int64) (*doc.Finding, error)
 	Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding, error)
 	SetVerdict(ctx context.Context, finding int64, v doc.Verdict) error
+	// SaveRepeat groups a hit into its finding (once per episode and detector).
+	SaveRepeat(ctx context.Context, r *Repeat) error
+	// Repeats lists dataset's repeats from wall ns since on, oldest first.
+	Repeats(ctx context.Context, dataset string, since int64) ([]Repeat, error)
 }

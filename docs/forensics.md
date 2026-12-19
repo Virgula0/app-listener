@@ -30,9 +30,13 @@ deterministic rules, findings, verdicts, reports and the interactive `forensics 
 ```text
 app-listener forensics
 ├── dataset
-│   ├── start [--name N] [--retention D]   begin collecting a new dataset
+│   ├── start [--name N] [--retention D] [--baseline-max D]
+│   │                                      begin collecting a new dataset (baseline first)
+│   ├── baseline
+│   │   ├── stop                           end the baseline, keep collecting in detection
+│   │   └── restart                        go back to recording the baseline
 │   ├── stop                               seal the segment being collected
-│   ├── resume ID                          append a new segment to a dataset
+│   ├── resume ID                          append a new segment, in the phase it was in
 │   ├── ls                                 list the datasets
 │   └── rm ID                              remove a dataset
 ├── analyze [--dataset D] [--finding N]   investigate findings interactively
@@ -47,31 +51,75 @@ app-listener forensics
 
 ## Datasets
 
+Everything lives in one SQLite database inside the daemon, `/var/lib/app-listener/forensics/forensics.db`:
+datasets, their events, findings and verdicts. No file is written per dataset. The daemon guards
+that directory, so not even a root shell can read it while the daemon runs; the commands below are
+the way in.
+
 A dataset has a stable id and is made of **segments**: one per collection run, from `start` or
-`resume` to `stop`. `stop` seals the segment with a sha256 hash chained to the previous segment's
-and an HMAC keyed from the daemon's fscrypt key. A sealed segment is never rewritten: `resume`
-appends a new one. The dataset hash is the chain over its sealed segments.
+`resume` to `stop`, and one more at each phase switch. `stop` seals the segment with a sha256 hash
+chained to the previous segment's and an HMAC keyed from the daemon's fscrypt key. A sealed segment
+is never rewritten: `resume` appends a new one. The dataset hash is the chain over its sealed
+segments.
+
+### Baseline and detection
+
+A dataset learns first and judges afterwards. Each segment belongs to one of two **phases**:
+
+- **Baseline**: what normal looks like on this machine. It is assumed clean: run it while you use
+  the machine as usual, with nothing suspicious installed. A new dataset always starts here.
+- **Detection**: collection goes on, and activity is compared with the baseline. A program
+  contacting an endpoint it never contacted during the baseline, within a minute of reading a
+  protected file, raises a finding.
 
 ```bash
-sudo app-listener forensics dataset start --name baseline --retention 30d
+sudo app-listener forensics dataset start --name laptop
+# ... use the machine normally for a few days ...
+sudo app-listener forensics dataset baseline stop      # findings from now on, still collecting
+sudo app-listener forensics dataset baseline restart   # learn again (a new app, say)
+sudo app-listener forensics dataset baseline stop
 sudo app-listener forensics dataset stop
-sudo app-listener forensics dataset resume 3f2a...
+sudo app-listener forensics dataset resume 3f2a...     # continues in the phase it stopped in
 ```
+
+`baseline stop` and `baseline restart` need a dataset that is collecting. They seal the current
+segment and open the next one in the other phase without a gap: events that arrive meanwhile are
+kept, or counted as dropped. Each prints the sealed segment.
+
+Only what the baseline saw counts as known. Activity recorded during detection never becomes
+normal by itself, however often it repeats: the baseline grows only through `baseline restart`.
+Anything that runs during a restarted baseline is learned as normal too, so restart it only while
+the machine is in a state you trust.
+
+The rules that need no history still run during the baseline (denied bypass classes, an executable
+deleting itself, staging a secret into another file). One of them firing means the baseline itself
+may not be clean.
+
+The baseline is **capped**, so a dataset can't stay in learning mode forever: by default 14 days of
+baseline collection in total, set with `--baseline-max` at `start`. It also ends once its segments
+fill half the dataset's size cap, because baseline segments are never pruned and detection needs
+the other half. At the cap the daemon switches the dataset to detection by itself and logs it;
+`baseline restart` and a `resume` into the baseline are refused from then on. Ending a baseline
+shorter than a day prints a warning: a program it has not seen yet raises a finding the first time
+it connects.
 
 `start` flags:
 
 | Flag | Meaning |
 |---|---|
 | `--name N` | A display name for the dataset. |
-| `--retention D` | How long sealed segments are kept: a Go duration (`36h`) or whole days (`90d`). At least one second. Default `90d`. |
+| `--retention D` | How long sealed detection segments are kept: a Go duration (`36h`) or whole days (`90d`). At least one second. Default `90d`. Baseline segments are kept for the dataset's lifetime. |
+| `--baseline-max D` | The baseline's total collection time: a Go duration or whole days. Default `14d`. |
 
 `stop` prints the sealed segment's rows, the events dropped before storage (ring-buffer or tap
 overflow, never hidden) and its hash, plus any probe that would not attach (collection went on
 without it).
 
-`dataset ls` lists each dataset's name, id, creation time, segments, rows, size on disk, hash,
-the segment being collected (`OPEN`, `-` when none) and how many segments retention or the size
-cap removed (`PRUNED`).
+`dataset ls` lists each dataset's name, id, creation time, phase (`baseline` or `detection`), the
+baseline time so far against its cap (`2h5m/14d`), segments, rows, size on disk, hash, the segment
+being collected (`OPEN`, `-` when none) and how many segments retention or the size cap removed
+(`PRUNED`). A pruned segment's events are deleted; its sealed hash stays in the chain, so the rest
+still verifies.
 
 `dataset rm ID` removes the dataset with its segments, findings and verdicts. It is refused while
 the dataset is collecting: `stop` it first.
@@ -80,8 +128,9 @@ the dataset is collecting: `stop` it first.
 
 | Setting | Default |
 |---|---|
-| Retention | 90 days |
-| Maximum dataset size | 4 GiB (the oldest sealed segments are pruned past it) |
+| Retention | 90 days (detection segments) |
+| Maximum dataset size | 4 GiB (the oldest sealed detection segments are pruned past it) |
+| Baseline cap | 14 days, or half the size cap |
 | Alert budget | 3 findings per day (the target model calibration aims at, phase 3) |
 
 ## Findings
@@ -99,8 +148,14 @@ sudo app-listener forensics findings ls --since 7d --severity high
 | `--severity S` | Only findings of at least this severity: `low`, `medium`, `high`, `critical`. |
 
 Each row shows the finding's id, the start time of its episode, severity, source (`rule`, later
-`model`) and its first reason. Paths, names and process names in the output come from the
-monitored programs, so control characters in them are shown as `?`.
+`model`) and its title, named after the program's executable. Paths, names and process names in the
+output come from the monitored programs, so control characters in them are shown as `?`.
+
+Repeats are grouped: once a rule fired for an executable, the same rule firing again for the same
+executable within the next hour is counted on that finding instead of raising a new one. Its title
+then starts with the count, `(+7 similar)`, and reports name the newest. A browser that meets a new
+site every few seconds after reading its profile makes one finding an hour, not hundreds. A
+different executable, or the same one after the hour, raises its own.
 
 ### Verdicts
 
@@ -108,9 +163,14 @@ monitored programs, so control characters in them are shown as `?`.
 sudo app-listener forensics verdict 12 benign
 ```
 
-`benign`, `malicious` or `ignore-exe` (stop raising findings for the finding's executable). The
-verdict is stored with the finding: it suppresses repeats of a false positive and later becomes a
-label for training.
+`benign`, `malicious` or `ignore-exe`. Only `ignore-exe` changes what is raised: no more findings
+whose acting executable is that one (by inode: a replaced binary at the same path is not ignored),
+within the same dataset. `benign` and `malicious` are your assessment, stored with the finding; they
+suppress nothing.
+
+Verdicts are optional. The models planned for later phases learn from the baseline and need no
+labels; a verdict can only help them, by keeping an episode you marked `malicious` out of training
+or telling a threshold where false positives sit.
 
 ## Analyze
 

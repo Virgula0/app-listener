@@ -66,16 +66,17 @@ func Build(ep *graph.Episode, recs []forensics.Record, hits []rules.Hit, opts Op
 	}
 	slices.Sort(f.Tags)
 	f.Facts = facts(hits, byID)
+	labels := procLabels(ev)
 	if len(hits) > 0 {
-		f.Lineage = lineage(ev, ep.Root, byID[hits[0].Evidence[len(hits[0].Evidence)-1]])
+		f.Lineage = lineage(ev, labels, ep.Root, byID[hits[0].Evidence[len(hits[0].Evidence)-1]])
 	}
-	f.Title = title(hits, byID, f.Lineage)
+	f.Title = title(hits, byID, labels)
 	return f
 }
 
 // title is the actor and the most severe hit's first and last evidence, each worded exactly as
 // its fact is (so a denied operation still reads "attempted ...: denied").
-func title(hits []rules.Hit, byID map[int64]*forensics.Record, chain []string) string {
+func title(hits []rules.Hit, byID map[int64]*forensics.Record, labels map[forensics.ProcKey]string) string {
 	top := -1
 	for i := range hits {
 		if len(hits[i].Evidence) > 0 && (top < 0 || severityRank[hits[i].Severity] > severityRank[hits[top].Severity]) {
@@ -99,11 +100,7 @@ func title(hits []rules.Hit, byID map[int64]*forensics.Record, chain []string) s
 	if last == nil {
 		return ""
 	}
-	actor := procLabel(last)
-	if actor == "" && len(chain) > 0 {
-		actor = chain[len(chain)-1]
-	}
-	actor = cmp.Or(actor, "pid "+strconv.FormatUint(uint64(last.Proc.PID), 10))
+	actor := cmp.Or(labels[last.Proc], "pid "+strconv.FormatUint(uint64(last.Proc.PID), 10))
 	return actor + ": " + strings.Join(clauses, ", then ")
 }
 
@@ -154,18 +151,16 @@ func interval(a, b *forensics.Record) string {
 }
 
 // lineage is the exe labels from the episode root down to actor's process (display only).
-func lineage(ev []forensics.Record, root forensics.ProcKey, actor *forensics.Record) []string {
+func lineage(ev []forensics.Record, label map[forensics.ProcKey]string, root forensics.ProcKey,
+	actor *forensics.Record,
+) []string {
 	if actor == nil {
 		return nil
 	}
-	parent, label := map[forensics.ProcKey]forensics.ProcKey{}, map[forensics.ProcKey]string{}
+	parent := map[forensics.ProcKey]forensics.ProcKey{}
 	for i := range ev {
-		r := &ev[i]
-		if r.Op == "FORK" && r.Parent.PID != 0 {
+		if r := &ev[i]; r.Op == "FORK" && r.Parent.PID != 0 {
 			parent[r.Proc] = r.Parent
-		}
-		if l := procLabel(r); l != "" && (label[r.Proc] == "" || r.Op == "EXEC") {
-			label[r.Proc] = l
 		}
 	}
 	var chain []string
@@ -181,9 +176,22 @@ func lineage(ev []forensics.Record, root forensics.ProcKey, actor *forensics.Rec
 	return chain
 }
 
-func procLabel(r *forensics.Record) string {
-	if r.ExePath != "" {
-		return path.Base(r.ExePath)
+// procLabels names each process by its exe: an EXEC's path, else any record's, else a comm. Comm
+// is per thread ("DNS Resolver #1"), so it is the last resort.
+func procLabels(ev []forensics.Record) map[forensics.ProcKey]string {
+	label, rank := map[forensics.ProcKey]string{}, map[forensics.ProcKey]int{}
+	for i := range ev {
+		r := &ev[i]
+		l, k := r.Comm, 1
+		if r.ExePath != "" {
+			l, k = path.Base(r.ExePath), 2
+			if r.Op == "EXEC" {
+				k = 3
+			}
+		}
+		if l != "" && (k > rank[r.Proc] || k == 3) {
+			label[r.Proc], rank[r.Proc] = l, k
+		}
 	}
-	return r.Comm
+	return label
 }

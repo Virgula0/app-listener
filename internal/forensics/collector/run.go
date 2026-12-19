@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -22,9 +23,11 @@ import (
 // failures only degrade the segment.
 func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	resources := c.cfg.Resources()
-	r := &run{c: c, ds: ds, seg: seg.ID, start: seg.Start.UnixNano(), resources: resources,
+	r := &run{c: c, ds: ds, start: seg.Start.UnixNano(), resources: resources,
 		in: make(chan forensics.Record, queueSize), stop: make(chan struct{}),
-		writer: make(chan struct{}), ticker: make(chan struct{})}
+		writer: make(chan struct{}), ticker: make(chan struct{}), rotations: make(chan rotation)}
+	r.seg.Store(seg.ID)
+	r.phase.Store(uint32(seg.Phase))
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.env = &Env{BootID: c.cfg.BootID, FileKey: c.cfg.FileKey, ResourceOf: resourceOf(resources)}
 	if r.env.FileKey == nil {
@@ -34,9 +37,9 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	if r.selfPID == 0 {
 		r.selfPID = uint32(os.Getpid()) //nolint:gosec // a pid
 	}
-	go r.write()
-
 	r.tap = c.cfg.Taps.Subscribe(tapBuffer, nil, nil)
+	// The writer reads r.tap (flushDrops): start it only once that is set.
+	go r.write()
 	r.pumps.Go(r.pumpTap)
 
 	// The network probes attach first, with an empty table: a resource touch only adds a row, so
@@ -64,10 +67,8 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 
 func (r *run) degrade(probe string, err error) {
 	log.Warnf("forensics: %s probes unavailable for segment %d (%v): collection continues without them, "+
-		"enforcement is unaffected", probe, r.seg, err)
-	if nerr := r.c.cfg.Store.NoteDegraded(context.Background(), r.seg, probe); nerr != nil {
-		log.Errorf("forensics: recording degraded probe %s on segment %d: %v", probe, r.seg, nerr)
-	}
+		"enforcement is unaffected", probe, r.seg.Load(), err)
+	r.noteDegraded(probe)
 }
 
 // degradeEach records an engine's probes that are missing although the engine attached.
@@ -75,10 +76,22 @@ func (r *run) degradeEach(engine string, probes []string) {
 	for _, p := range probes {
 		probe := engine + ": " + p
 		log.Warnf("forensics: %s probe unavailable for segment %d: collection continues without it, "+
-			"enforcement is unaffected", probe, r.seg)
-		if err := r.c.cfg.Store.NoteDegraded(context.Background(), r.seg, probe); err != nil {
-			log.Errorf("forensics: recording degraded probe %s on segment %d: %v", probe, r.seg, err)
-		}
+			"enforcement is unaffected", probe, r.seg.Load())
+		r.noteDegraded(probe)
+	}
+}
+
+// noteDegraded records probe on the open segment and remembers it for the segments a phase
+// switch opens later (the engines, and what they miss, carry over).
+func (r *run) noteDegraded(probe string) {
+	r.degMu.Lock()
+	defer r.degMu.Unlock()
+	if !slices.Contains(r.degraded, probe) {
+		r.degraded = append(r.degraded, probe)
+	}
+	seg := r.seg.Load()
+	if err := r.c.cfg.Store.NoteDegraded(context.Background(), seg, probe); err != nil {
+		log.Errorf("forensics: recording degraded probe %s on segment %d: %v", probe, seg, err)
 	}
 }
 
@@ -174,6 +187,11 @@ func (r *run) write() {
 	batch := make([]forensics.Record, 0, batchSize)
 	for {
 		select {
+		case rot := <-r.rotations:
+			r.flush(batch)
+			batch = make([]forensics.Record, 0, batchSize)
+			r.flushDrops()
+			rot.done <- r.rotate(rot.phase)
 		case rec, ok := <-r.in:
 			if !ok {
 				r.flush(batch)
@@ -200,11 +218,12 @@ func (r *run) flush(batch []forensics.Record) {
 	if len(batch) == 0 {
 		return
 	}
-	if err := r.c.cfg.Store.Append(context.Background(), r.seg, batch); err != nil {
+	seg := r.seg.Load()
+	if err := r.c.cfg.Store.Append(context.Background(), seg, batch); err != nil {
 		r.drops.Add(int64(len(batch)))
 		r.appendErrs++
 		if r.appendErrs == 1 || r.appendErrs%100 == 0 {
-			log.Warnf("forensics: segment %d: %d record(s) not stored: %v", r.seg, len(batch), err)
+			log.Warnf("forensics: segment %d: %d record(s) not stored: %v", seg, len(batch), err)
 		}
 	}
 }
@@ -244,15 +263,17 @@ func (r *run) flushDrops() {
 	if n == 0 {
 		return
 	}
-	if err := r.c.cfg.Store.NoteDrops(context.Background(), r.seg, n); err != nil {
+	seg := r.seg.Load()
+	if err := r.c.cfg.Store.NoteDrops(context.Background(), seg, n); err != nil {
 		r.drops.Add(n) // kept for the next flush
-		log.Warnf("forensics: segment %d: recording %d dropped event(s): %v", r.seg, n, err)
+		log.Warnf("forensics: segment %d: recording %d dropped event(s): %v", seg, n, err)
 	}
 }
 
+// tick analyzes periodically and ends a baseline that reached its cap.
 func (r *run) tick() {
 	defer close(r.ticker)
-	if r.c.cfg.Analyze == nil || r.c.cfg.Tick == nil {
+	if r.c.cfg.Tick == nil {
 		return
 	}
 	sub := r.c.cfg.Tick()
@@ -263,6 +284,83 @@ func (r *run) tick() {
 		case <-sub.C():
 			sub.Ack()
 			r.c.analyze(r.ctx, r)
+			r.enforceBaselineCap()
+		}
+	}
+}
+
+// rotation asks the writer to seal the open segment and open one of phase in its place.
+type rotation struct {
+	phase store.Phase
+	done  chan rotated
+}
+
+type rotated struct {
+	sealed, opened store.Segment
+	err            error
+}
+
+// switchPhase runs a rotation on the writer, so no batch lands in the wrong segment; producers
+// keep queueing meanwhile (a full queue drops and counts, as always).
+func (r *run) switchPhase(phase store.Phase) rotated {
+	rot := rotation{phase: phase, done: make(chan rotated, 1)}
+	select {
+	case r.rotations <- rot:
+	case <-r.writer:
+		return rotated{err: errIdle}
+	}
+	return <-rot.done
+}
+
+// rotate seals the open segment and opens the next. Writer goroutine only. If the open fails the
+// run has no segment: it keeps segment id 0 (every append fails and counts as drops) until the
+// collector tears it down.
+func (r *run) rotate(phase store.Phase) rotated {
+	ctx := context.Background()
+	sealed, err := r.c.cfg.Store.Seal(ctx, r.seg.Load())
+	if err != nil {
+		return rotated{err: fmt.Errorf("sealing segment %d: %w", r.seg.Load(), err)}
+	}
+	opened, err := r.c.cfg.Store.OpenSegment(ctx, r.ds, phase)
+	if err != nil {
+		r.seg.Store(0)
+		return rotated{sealed: sealed, err: fmt.Errorf("opening the %s segment: %w", phase, err)}
+	}
+	r.seg.Store(opened.ID)
+	r.phase.Store(uint32(phase))
+	r.degMu.Lock()
+	for _, p := range r.degraded {
+		if err := r.c.cfg.Store.NoteDegraded(ctx, opened.ID, p); err != nil {
+			log.Errorf("forensics: recording degraded probe %s on segment %d: %v", p, opened.ID, err)
+		}
+	}
+	r.degMu.Unlock()
+	r.c.prune(ctx, r.ds)
+	log.Infof("forensics: dataset %s: sealed %s segment %d (%d rows), now collecting %s in segment %d", r.ds,
+		sealed.Phase, sealed.ID, sealed.Rows, phase, opened.ID)
+	return rotated{sealed: sealed, opened: opened}
+}
+
+// enforceBaselineCap switches a baseline that reached its cap to detection (more detection, never
+// less: the cap can't leave a dataset learning forever).
+func (r *run) enforceBaselineCap() {
+	if store.Phase(r.phase.Load()) != store.PhaseBaseline { //nolint:gosec // a Phase
+		return
+	}
+	ds, err := r.c.cfg.Store.Dataset(r.ctx, r.ds)
+	if err != nil {
+		log.Warnf("forensics: dataset %s: checking the baseline cap: %v", r.ds, err)
+		return
+	}
+	full, why := baselineFull(&ds)
+	if !full {
+		return
+	}
+	log.Warnf("forensics: dataset %s: the baseline %s; switching to detection", r.ds, why)
+	if res := r.switchPhase(store.PhaseDetection); res.err != nil {
+		log.Errorf("forensics: dataset %s: ending the baseline: %v", r.ds, res.err)
+		if res.opened.ID == 0 && res.sealed.ID != 0 {
+			go r.c.abort(r)
 		}
 	}
 }

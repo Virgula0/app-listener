@@ -47,7 +47,7 @@ func newEndpoints(ev []forensics.Record, o *Options) []Hit {
 		r := &ev[i]
 		exe := exes.of(r)
 		if graph.IsSecretRead(r, o.Classify) {
-			lastRead = r
+			lastRead = latestRead(lastRead, r)
 			continue
 		}
 		if !isContact(r) || exe.IsZero() {
@@ -67,6 +67,24 @@ func newEndpoints(ev []forensics.Record, o *Options) []Hit {
 			Window: window})
 	}
 	return hits
+}
+
+// sameReadGap bounds how far apart two engines' records of one read are (the guard's copy has no
+// KTime, so wall clocks of different ring buffers are compared).
+const sameReadGap = 10 * time.Millisecond
+
+// latestRead is the read evidence should cite after r: r, unless r is an unsized copy (the guard's,
+// or an EOF read) of the sized read prev of the same process and file.
+func latestRead(prev, r *forensics.Record) *forensics.Record {
+	if prev == nil || r.Bytes > 0 || prev.Bytes <= 0 || prev.Proc.BootID != r.Proc.BootID ||
+		prev.Proc.PID != r.Proc.PID || !sameStart(prev.Proc.StartTime, r.Proc.StartTime) ||
+		RealKey(prev.File) != RealKey(r.File) {
+		return r
+	}
+	if d, _ := Interval(prev, r); d < 0 || d > sameReadGap {
+		return r
+	}
+	return prev
 }
 
 // Bypass classes (Hit.Classes).
@@ -211,7 +229,7 @@ func selfDelete(ev []forensics.Record, o *Options) []Hit {
 		exe := exes.of(r)
 		switch {
 		case graph.IsSecretRead(r, o.Classify):
-			lastRead = r
+			lastRead = latestRead(lastRead, r)
 		case lastRead != nil && removesFile(r) && r.Outcome == forensics.OutcomeAllowed &&
 			!r.File.IsZero() && !exe.IsZero() && RealKey(r.File) == RealKey(exe):
 			hits = append(hits, Hit{Detector: DetectorSelfDelete, Severity: doc.SeverityHigh,

@@ -160,7 +160,7 @@ func TestCollector_StoresMonitorAndSealsInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, err := st.OpenSegment(ctx, crashed.ID)
+	left, err := st.OpenSegment(ctx, crashed.ID, store.PhaseBaseline)
 	if err != nil {
 		t.Fatal(err)
 	}

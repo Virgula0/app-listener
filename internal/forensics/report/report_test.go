@@ -277,3 +277,12 @@ func TestReport_HTMLShowsTitle(t *testing.T) {
 	out := string(render(t, sampleFinding(), FormatHTML))
 	require.Contains(t, out, `<p class="title">node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443</p>`)
 }
+
+func TestReport_RepeatsShownInEveryFormat(t *testing.T) {
+	f := sampleFinding()
+	require.NotContains(t, string(render(t, f, FormatHTML)), "grouped here")
+	f.Repeats, f.LastRepeat = 7, 1_800_000_000_000_000_000
+	require.Contains(t, string(render(t, f, FormatHTML)), "7 similar hit(s) of the same rule and exe grouped here")
+	require.Contains(t, string(render(t, f, FormatJSON)), `"repeats": 7`)
+	require.Contains(t, string(render(t, f, FormatYAML)), "repeats: 7")
+}

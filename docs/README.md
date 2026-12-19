@@ -51,9 +51,11 @@ app-listener
 │   ├── list
 │   └── add PATH...
 ├── forensics                           record and review activity   forensics.md
-│   ├── dataset start [--name N] [--retention D]
+│   ├── dataset start [--name N] [--retention D] [--baseline-max D]
+│   ├── dataset baseline stop           end the baseline, keep collecting
+│   ├── dataset baseline restart        record the baseline again
 │   ├── dataset stop                    seal the current segment
-│   ├── dataset resume ID               append a segment
+│   ├── dataset resume ID               append a segment, same phase
 │   ├── dataset ls
 │   ├── dataset rm ID
 │   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]

@@ -159,7 +159,8 @@ func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.
 	switch req.Op {
 	case wire.OpPing:
 		return &wire.Response{}, nil
-	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm:
+	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm,
+		wire.OpDatasetBaselineStop, wire.OpDatasetBaselineRestart:
 		return r.dataset.Handle(ctx, req)
 	}
 	if r.analysis == nil {

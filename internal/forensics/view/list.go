@@ -98,15 +98,20 @@ func ListRowOf(f *doc.Finding) ListRow {
 	return row
 }
 
-// FindingTitle is the title, else the first reason, else the first fact.
+// FindingTitle is the title, else the first reason, else the first fact, led by the count of
+// hits grouped into it (first, so a row cut to fit keeps it).
 func FindingTitle(f *doc.Finding) string {
+	var t string
 	switch {
 	case f.Title != "":
-		return f.Title
+		t = f.Title
 	case len(f.Reasons) > 0:
-		return f.Reasons[0].Text
+		t = f.Reasons[0].Text
 	case len(f.Facts) > 0:
-		return f.Facts[0].Text
+		t = f.Facts[0].Text
 	}
-	return ""
+	if f.Repeats > 0 {
+		t = "(+" + strconv.Itoa(f.Repeats) + " similar) " + t
+	}
+	return t
 }

@@ -99,11 +99,16 @@ func newDataset(t *testing.T, s *DB) Dataset {
 	return ds
 }
 
-// collect opens a segment on ds, appends recs and seals it.
+// collect opens a baseline segment on ds, appends recs and seals it.
 func collect(t *testing.T, s *DB, ds string, recs []forensics.Record) Segment {
 	t.Helper()
+	return collectPhase(t, s, ds, PhaseBaseline, recs)
+}
+
+func collectPhase(t *testing.T, s *DB, ds string, phase Phase, recs []forensics.Record) Segment {
+	t.Helper()
 	ctx := context.Background()
-	seg, err := s.OpenSegment(ctx, ds)
+	seg, err := s.OpenSegment(ctx, ds, phase)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +133,7 @@ func TestStore_SchemaRoundTrip(t *testing.T) {
 		ds.Config.AlertBudget != 5 {
 		t.Fatalf("created dataset = %+v", ds)
 	}
-	seg, err := s.OpenSegment(ctx, ds.ID)
+	seg, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +195,8 @@ func TestStore_DatasetDefaults(t *testing.T) {
 	s, _ := openTest(t)
 	ds := newDataset(t, s)
 	want := DatasetConfig{Name: "t", RetentionSec: int64(forensics.DefaultRetention / time.Second),
-		MaxSize: forensics.DefaultMaxDatasetSize, AlertBudget: forensics.DefaultAlertBudget}
+		MaxSize: forensics.DefaultMaxDatasetSize, AlertBudget: forensics.DefaultAlertBudget,
+		BaselineMaxSec: int64(forensics.DefaultBaselineMax / time.Second)}
 	if ds.Config != want {
 		t.Fatalf("config = %+v, want %+v", ds.Config, want)
 	}
@@ -262,14 +268,14 @@ func TestSegment_AppendSealedAndOpenWhileActive(t *testing.T) {
 	s, _ := openTest(t)
 	ds := newDataset(t, s)
 	other := newDataset(t, s)
-	seg, err := s.OpenSegment(ctx, ds.ID)
+	seg, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.OpenSegment(ctx, ds.ID); !errors.Is(err, ErrActive) {
+	if _, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline); !errors.Is(err, ErrActive) {
 		t.Fatalf("second OpenSegment: %v, want ErrActive", err)
 	}
-	if _, err := s.OpenSegment(ctx, other.ID); !errors.Is(err, ErrActive) {
+	if _, err := s.OpenSegment(ctx, other.ID, PhaseBaseline); !errors.Is(err, ErrActive) {
 		t.Fatalf("OpenSegment on another dataset while one collects: %v, want ErrActive", err)
 	}
 	if err := s.RemoveDataset(ctx, ds.ID); !errors.Is(err, ErrActive) {
@@ -290,7 +296,7 @@ func TestSegment_AppendSealedAndOpenWhileActive(t *testing.T) {
 	if err := s.Append(ctx, 9999, records(1)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Append to missing segment: %v, want ErrNotFound", err)
 	}
-	if _, err := s.OpenSegment(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.OpenSegment(ctx, "nope", PhaseBaseline); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("OpenSegment on missing dataset: %v, want ErrNotFound", err)
 	}
 }
@@ -325,7 +331,7 @@ func TestSegment_TamperClassesFailVerify(t *testing.T) {
 			ctx := context.Background()
 			s, path := openTest(t)
 			ds := newDataset(t, s)
-			seg, err := s.OpenSegment(ctx, ds.ID)
+			seg, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -424,10 +430,10 @@ func TestPrune_Retention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := collect(t, s, ds.ID, records(2))
+	old := collectPhase(t, s, ds.ID, PhaseDetection, records(2))
 	clock = clock.Add(2 * time.Hour)
-	kept := collect(t, s, ds.ID, records(2))
-	open, err := s.OpenSegment(ctx, ds.ID)
+	kept := collectPhase(t, s, ds.ID, PhaseDetection, records(2))
+	open, err := s.OpenSegment(ctx, ds.ID, PhaseDetection)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +452,8 @@ func TestPrune_Retention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(segs) != 2 || segs[0].ID != kept.ID || segs[1].ID != open.ID {
+	if len(segs) != 3 || segs[0].ID != old.ID || !segs[0].Pruned || segs[1].ID != kept.ID || segs[1].Pruned ||
+		segs[2].ID != open.ID || segs[2].Pruned {
 		t.Fatalf("segments after prune = %+v", segs)
 	}
 	back, err := s.Dataset(ctx, ds.ID)
@@ -466,7 +473,7 @@ func TestPrune_Retention(t *testing.T) {
 	if n, err := s.Prune(ctx, ds.ID, clock.Add(1000*time.Hour)); err != nil || n != 1 {
 		t.Fatalf("second prune: %d, %v", n, err)
 	}
-	if segs, _ := s.Segments(ctx, ds.ID); len(segs) != 1 || segs[0].ID != open.ID {
+	if segs, _ := s.Segments(ctx, ds.ID); len(segs) != 3 || !segs[1].Pruned || segs[2].Pruned {
 		t.Fatalf("open segment pruned: %+v", segs)
 	}
 	if back, _ := s.Dataset(ctx, ds.ID); back.Pruned != 2 || back.Hash != kept.Hash {
@@ -481,7 +488,7 @@ func TestPrune_TamperedEndNotTrusted(t *testing.T) {
 	ctx := context.Background()
 	s, path := openTest(t)
 	ds := newDataset(t, s)
-	seg := collect(t, s, ds.ID, records(2))
+	seg := collectPhase(t, s, ds.ID, PhaseDetection, records(2))
 	rawExec(t, path, `UPDATE segments SET end_ns = 1 WHERE id = ?`, seg.ID)
 	if _, err := s.Prune(ctx, ds.ID, time.Now()); !errors.Is(err, ErrIntegrity) {
 		t.Fatalf("Prune on a back-dated segment: %v, want ErrIntegrity", err)
@@ -498,9 +505,9 @@ func TestPrune_SizeCapSealedOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := collect(t, s, ds.ID, records(2))
-	b := collect(t, s, ds.ID, records(2))
-	seg, err := s.OpenSegment(ctx, ds.ID)
+	a := collectPhase(t, s, ds.ID, PhaseDetection, records(2))
+	b := collectPhase(t, s, ds.ID, PhaseDetection, records(2))
+	seg, err := s.OpenSegment(ctx, ds.ID, PhaseDetection)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +522,7 @@ func TestPrune_SizeCapSealedOnly(t *testing.T) {
 		t.Fatalf("removed %d, want both sealed segments", n)
 	}
 	segs, _ := s.Segments(ctx, ds.ID)
-	if len(segs) != 1 || segs[0].ID != seg.ID || segs[0].Sealed {
+	if len(segs) != 3 || !segs[0].Pruned || !segs[1].Pruned || segs[2].ID != seg.ID || segs[2].Sealed || segs[2].Pruned {
 		t.Fatalf("size cap touched the open segment: %+v", segs)
 	}
 	if back, _ := s.Dataset(ctx, ds.ID); back.Pruned != 2 || back.Hash != b.Hash {
@@ -525,7 +532,7 @@ func TestPrune_SizeCapSealedOnly(t *testing.T) {
 	// A cap that fits exactly one segment keeps the newest and drops only the oldest.
 	s2, _ := openTest(t)
 	probe := newDataset(t, s2)
-	collect(t, s2, probe.ID, records(2))
+	collectPhase(t, s2, probe.ID, PhaseDetection, records(2))
 	one, err := s2.Dataset(ctx, probe.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -534,12 +541,13 @@ func TestPrune_SizeCapSealedOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := collect(t, s2, fit.ID, records(2))
-	second := collect(t, s2, fit.ID, records(2))
+	first := collectPhase(t, s2, fit.ID, PhaseDetection, records(2))
+	second := collectPhase(t, s2, fit.ID, PhaseDetection, records(2))
 	if n, err := s2.Prune(ctx, fit.ID, second.End); err != nil || n != 1 {
 		t.Fatalf("prune to fit: %d, %v", n, err)
 	}
-	if segs, _ := s2.Segments(ctx, fit.ID); len(segs) != 1 || segs[0].ID != second.ID {
+	if segs, _ := s2.Segments(ctx, fit.ID); len(segs) != 2 || !segs[0].Pruned || segs[1].ID != second.ID ||
+		segs[1].Pruned {
 		t.Fatalf("kept %+v, want only %d (dropped %d)", segs, second.ID, first.ID)
 	}
 	if err := s2.Verify(ctx, fit.ID); err != nil {

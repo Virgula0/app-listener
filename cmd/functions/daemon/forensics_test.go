@@ -235,3 +235,33 @@ func TestForensicsRouter_PingAnswersEmpty(t *testing.T) {
 		t.Fatalf("ping: %+v, %v", resp, err)
 	}
 }
+
+// The baseline verbs reach the collector over the socket and switch the phase in place.
+func TestForensicsRouter_BaselineVerbsSwitchPhase(t *testing.T) {
+	st := testStore(t)
+	taps := usecase.NewEventTaps()
+	taps.SetGuards("test", []usecase.TapTarget{{Resource: "/res", Guard: &fakeTapGuard{}}})
+	coll := collector.New(&collector.Config{Store: st, Taps: taps, Engines: noEngines{}, BootID: "b",
+		Resources: func() []string { return []string{"/res"} }})
+	defer coll.Close()
+	cs := &controlServer{uc: &fakeDaemon{}, verify: func(string) error { return nil },
+		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil), nil }}
+	c, r := serveAuthed(t, cs)
+	send(t, c, "AUTH\nx\n")
+	if line, _ := r.ReadString('\n'); line != "OK 0\n" {
+		t.Fatalf("AUTH: %q", line)
+	}
+	fc := &frameClient{t: t, c: c, r: r}
+	started := fc.do(&wire.Request{Op: wire.OpDatasetStart})
+	ended := fc.do(&wire.Request{Op: wire.OpDatasetBaselineStop})
+	if ended.Segment == nil || ended.Segment.Phase != store.PhaseDetection || ended.Segment.ID == started.Segment.ID ||
+		ended.Dataset == nil || ended.Dataset.Phase != store.PhaseDetection || len(ended.Notes) == 0 {
+		t.Fatalf("baseline stop: %+v", ended)
+	}
+	back := fc.do(&wire.Request{Op: wire.OpDatasetBaselineRestart})
+	if back.Segment == nil || back.Segment.Phase != store.PhaseBaseline {
+		t.Fatalf("baseline restart: %+v", back)
+	}
+	fc.do(&wire.Request{Op: wire.OpDatasetStop})
+	send(t, c, "END\n")
+}

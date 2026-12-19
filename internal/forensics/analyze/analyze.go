@@ -24,8 +24,11 @@ const (
 	// lookback widens every window by one episode span, so an episode open at from is rebuilt with
 	// its earlier records and reads (episode IDs stay stable across overlapping ticks).
 	lookback = episode.DefaultMaxWindow
-	// historySpan bounds the first (cold) history load; later runs extend the cached index.
-	historySpan = 30 * 24 * time.Hour
+	// historyBatch bounds one load of baseline rows into the history index.
+	historyBatch = 50_000
+	// groupWindow: a hit within this long after a finding of the same detector and acting exe is
+	// counted on that finding (store.Repeat) instead of raising its own.
+	groupWindow = time.Hour
 )
 
 // analyzer serializes runs (dedup is check-then-save) and caches each dataset's history index.
@@ -39,16 +42,19 @@ type histKey struct {
 	dataset string
 }
 
+// histState indexes the dataset's baseline: "known" means contacted while the baseline recorded,
+// never in detection, so detection data can't quietly become normal.
 type histState struct {
 	idx *rules.HistoryIndex
-	// to is the wall up to which every stored record has been added to idx.
-	to int64
+	// after is the last baseline record id added to idx (records are append-only, ids increase).
+	after int64
 }
 
 var shared = analyzer{hist: map[histKey]*histState{}}
 
 // Run evaluates the deterministic rules over dataset's records in [from, to] (wall ns) and saves
-// and returns only findings not saved before: safe on every tick and again at seal.
+// and returns only findings not saved before: safe on every tick and again at seal. A hit grouped
+// into an earlier finding is saved as its repeat and not returned.
 func Run(ctx context.Context, st store.Store, dataset string, from, to int64) ([]*doc.Finding, error) {
 	a := &shared
 	a.mu.Lock()
@@ -58,16 +64,53 @@ func Run(ctx context.Context, st store.Store, dataset string, from, to int64) ([
 	if err != nil {
 		return nil, err
 	}
-	h, err := a.history(ctx, st, dataset, loadFrom)
+	h, err := a.history(ctx, st, dataset)
 	if err != nil {
 		return nil, err
 	}
-	h.idx.Add(recs)
-	h.to = max(h.to, to)
 	if len(recs) == 0 {
 		return nil, nil
 	}
-	seen, err := loadSaved(ctx, st, dataset, loadFrom-2*int64(episode.DefaultMaxWindow))
+	// After the records: a row appended in between is still inside its segment's range.
+	segs, err := st.Segments(ctx, dataset)
+	if err != nil {
+		return nil, err
+	}
+	past, err := loadPast(ctx, st, dataset, loadFrom)
+	if err != nil {
+		return nil, err
+	}
+	resolved := graph.ResolveProcs(recs)
+	ev := evaluation{st: st, dataset: dataset, past: past, hist: h.idx, detection: detectionIDs(segs),
+		marks: markRecords(resolved), recs: resolved}
+	var out []*doc.Finding
+	eps := episode.Build(resolved, episode.Options{})
+	for i := range eps {
+		f, err := ev.episode(ctx, &eps[i])
+		if err != nil {
+			return out, err
+		}
+		if f != nil {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// past is what earlier runs left that this one must respect.
+type past struct {
+	seen    *saved
+	groups  groups
+	ignored map[forensics.InodeKey]bool
+}
+
+func loadPast(ctx context.Context, st store.Store, dataset string, loadFrom int64) (*past, error) {
+	since := min(loadFrom-2*int64(episode.DefaultMaxWindow), loadFrom-int64(groupWindow))
+	fs, err := st.Findings(ctx, store.FindingFilter{Dataset: dataset, Since: time.Unix(0, since), Source: doc.SourceRule})
+	if err != nil {
+		return nil, err
+	}
+	reps, err := st.Repeats(ctx, dataset, since)
 	if err != nil {
 		return nil, err
 	}
@@ -75,36 +118,102 @@ func Run(ctx context.Context, st store.Store, dataset string, from, to int64) ([
 	if err != nil {
 		return nil, err
 	}
-	resolved := graph.ResolveProcs(recs)
-	marks := markRecords(resolved)
-	var out []*doc.Finding
-	eps := episode.Build(resolved, episode.Options{})
-	for i := range eps {
-		ep := &eps[i]
-		if !marks.relevant(ep) {
-			continue
-		}
-		hits := rules.Evaluate(ep, resolved, rules.Options{History: h.idx.Before(ep.Start)})
-		hits = seen.fresh(ep, hits, marks)
-		if len(ignored) > 0 && len(hits) > 0 {
-			hits = unignored(hits, graph.Select(ep, resolved), ignored)
-		}
-		if len(hits) == 0 {
-			continue
-		}
-		f := explain.Build(ep, resolved, hits, explain.Options{Dataset: dataset})
-		if _, err := st.SaveFinding(ctx, &f); err != nil {
-			return out, err
-		}
-		seen.note(&f)
-		out = append(out, &f)
+	p := &past{seen: newSaved(), groups: groups{}, ignored: ignored}
+	for _, f := range slices.Backward(fs) { // oldest first: a later finding opens the newer group
+		p.seen.note(f)
+		p.groups.note(f)
 	}
-	return out, nil
+	for i := range reps {
+		p.seen.noteRepeat(&reps[i])
+	}
+	return p, nil
 }
 
-// history returns dataset's index, extended with the stored records before loadFrom it lacks. A
-// record stored more than one lookback after its wall time may be missed by later runs' history.
-func (a *analyzer) history(ctx context.Context, st store.Store, dataset string, loadFrom int64) (*histState, error) {
+// evaluation is one Run's state across its episodes.
+type evaluation struct {
+	st        store.Store
+	dataset   string
+	past      *past
+	hist      *rules.HistoryIndex
+	detection func(id int64) bool
+	marks     marks
+	recs      []forensics.Record
+}
+
+// episode evaluates one episode and saves its finding (nil when none, or when every hit grouped).
+func (e *evaluation) episode(ctx context.Context, ep *graph.Episode) (*doc.Finding, error) {
+	if !e.marks.relevant(ep) {
+		return nil, nil
+	}
+	hist := e.hist.Before(ep.Start)
+	hits := rules.Evaluate(ep, e.recs, rules.Options{History: hist})
+	hits = slices.DeleteFunc(hits, func(h rules.Hit) bool { return !e.claimable(&h, hist) })
+	hits = e.past.seen.fresh(ep, hits, e.marks)
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	ev := graph.Select(ep, e.recs)
+	if len(e.past.ignored) > 0 {
+		hits = unignored(hits, ev, e.past.ignored)
+	}
+	hits, err := e.groupRepeats(ctx, ep, hits, ev)
+	if err != nil || len(hits) == 0 {
+		return nil, err
+	}
+	f := explain.Build(ep, e.recs, hits, explain.Options{Dataset: e.dataset})
+	if _, err := e.st.SaveFinding(ctx, &f); err != nil {
+		return nil, err
+	}
+	e.past.seen.note(&f)
+	e.past.groups.note(&f)
+	return &f, nil
+}
+
+// claimable: a "new endpoint" needs a baseline before the episode and a contact made in
+// detection (the baseline is assumed clean: it teaches, it isn't judged). Rules that need no
+// history fire in either phase.
+func (e *evaluation) claimable(h *rules.Hit, hist rules.History) bool {
+	if h.Detector != rules.DetectorSecretThenNewEndpoint {
+		return true
+	}
+	return hist != nil && len(h.Evidence) > 0 && e.detection(h.Evidence[len(h.Evidence)-1])
+}
+
+// groupRepeats saves each hit an open group covers as that finding's repeat and returns the rest.
+func (e *evaluation) groupRepeats(ctx context.Context, ep *graph.Episode, hits []rules.Hit,
+	ev []forensics.Record,
+) ([]rules.Hit, error) {
+	var own []rules.Hit
+	for _, h := range hits {
+		g, ok := e.past.groups.covering(h.Detector, actingExe(h.Evidence, ev), ep.Start)
+		if !ok {
+			own = append(own, h)
+			continue
+		}
+		rp := store.Repeat{Finding: g.finding, Episode: ep.ID, Detector: h.Detector, Wall: ep.Start,
+			Evidence: h.Evidence}
+		if err := e.st.SaveRepeat(ctx, &rp); err != nil {
+			return nil, err
+		}
+		e.past.seen.noteRepeat(&rp)
+	}
+	return own, nil
+}
+
+// detectionIDs tells whether a record id lies in a detection segment.
+func detectionIDs(segs []store.Segment) func(int64) bool {
+	return func(id int64) bool {
+		for i := range segs {
+			if g := &segs[i]; g.FirstID != 0 && id >= g.FirstID && id <= g.LastID {
+				return g.Phase == store.PhaseDetection
+			}
+		}
+		return false
+	}
+}
+
+// history returns dataset's baseline index, extended with the baseline rows stored since.
+func (a *analyzer) history(ctx context.Context, st store.Store, dataset string) (*histState, error) {
 	k := histKey{dataset: dataset}
 	cache := reflect.TypeOf(st).Comparable()
 	if cache {
@@ -112,20 +221,68 @@ func (a *analyzer) history(ctx context.Context, st store.Store, dataset string, 
 	}
 	h := a.hist[k]
 	if h == nil {
-		h = &histState{idx: rules.NewHistoryIndex(), to: loadFrom - int64(historySpan)}
+		h = &histState{idx: rules.NewHistoryIndex()}
 	}
-	if h.to < loadFrom-1 {
-		recs, err := st.Records(ctx, store.Query{Dataset: dataset, From: h.to + 1, To: loadFrom - 1})
+	baseline := store.PhaseBaseline
+	for {
+		recs, err := st.Records(ctx, store.Query{Dataset: dataset, Phase: &baseline, AfterID: h.after,
+			Limit: historyBatch})
 		if err != nil {
 			return nil, err
 		}
 		h.idx.Add(recs)
-		h.to = loadFrom - 1
+		if len(recs) > 0 {
+			h.after = recs[len(recs)-1].ID
+		}
+		if len(recs) < historyBatch {
+			break
+		}
 	}
 	if cache {
 		a.hist[k] = h
 	}
 	return h, nil
+}
+
+// groupKey is what grouping keys on: a detector and the acting exe's dev:ino.
+type groupKey struct {
+	detector string
+	exe      forensics.InodeKey
+}
+
+type group struct {
+	finding int64
+	start   int64
+}
+
+// groups is the newest finding per groupKey; a hit within groupWindow of its start repeats it.
+type groups map[groupKey]group
+
+func (g groups) note(f *doc.Finding) {
+	recs := make([]forensics.Record, len(f.Timeline))
+	for i := range f.Timeline {
+		recs[i] = f.Timeline[i].Record
+	}
+	for _, r := range f.Reasons {
+		if r.Source != doc.SourceRule {
+			continue
+		}
+		k := groupKey{r.Detector, actingExe(r.Evidence, recs)}
+		if k.exe.IsZero() {
+			continue
+		}
+		if cur, ok := g[k]; !ok || f.Episode.Start >= cur.start+int64(groupWindow) {
+			g[k] = group{finding: f.ID, start: f.Episode.Start}
+		}
+	}
+}
+
+func (g groups) covering(detector string, exe forensics.InodeKey, start int64) (group, bool) {
+	if exe.IsZero() {
+		return group{}, false
+	}
+	cur, ok := g[groupKey{detector, exe}]
+	return cur, ok && start >= cur.start && start < cur.start+int64(groupWindow)
 }
 
 // marks is which records are allowed secret reads (secret) or either that or a denial (useful).
@@ -163,18 +320,15 @@ type saved struct {
 	evidence map[idRule]bool
 }
 
-func loadSaved(ctx context.Context, st store.Store, dataset string, since int64) (*saved, error) {
-	fs, err := st.Findings(ctx, store.FindingFilter{Since: time.Unix(0, since), Source: doc.SourceRule})
-	if err != nil {
-		return nil, err
+func newSaved() *saved {
+	return &saved{episodes: map[epRule]bool{}, evidence: map[idRule]bool{}}
+}
+
+func (s *saved) noteRepeat(r *store.Repeat) {
+	s.episodes[epRule{r.Episode, r.Detector}] = true
+	for _, id := range r.Evidence {
+		s.evidence[idRule{id, r.Detector}] = true
 	}
-	s := &saved{episodes: map[epRule]bool{}, evidence: map[idRule]bool{}}
-	for _, f := range fs {
-		if f.Dataset == dataset {
-			s.note(f)
-		}
-	}
-	return s, nil
 }
 
 func (s *saved) note(f *doc.Finding) {

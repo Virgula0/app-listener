@@ -32,9 +32,13 @@ type segmentRow struct {
 	hash     []byte
 	mac      []byte
 	sealed   bool
+	phase    Phase
+	// prunedMAC marks a tombstone (rows removed by Prune); see tombstoneMessage.
+	prunedMAC []byte
 }
 
-const segmentCols = `id, dataset, start_ns, end_ns, rows, size, drops, degraded, prev, hash, mac, sealed`
+const segmentCols = `id, dataset, start_ns, end_ns, rows, size, drops, degraded, prev, hash, mac, sealed, phase,
+	pruned_mac`
 
 func scanSegment(sc interface{ Scan(...any) error }) (segmentRow, error) {
 	var (
@@ -42,7 +46,7 @@ func scanSegment(sc interface{ Scan(...any) error }) (segmentRow, error) {
 		deg string
 	)
 	if err := sc.Scan(&g.id, &g.dataset, &g.start, &g.end, &g.rows, &g.size, &g.drops, &deg, &g.prev, &g.hash,
-		&g.mac, &g.sealed); err != nil {
+		&g.mac, &g.sealed, &g.phase, &g.prunedMAC); err != nil {
 		return g, err
 	}
 	if err := json.Unmarshal([]byte(deg), &g.degraded); err != nil {
@@ -54,7 +58,7 @@ func scanSegment(sc interface{ Scan(...any) error }) (segmentRow, error) {
 func (g *segmentRow) public() Segment {
 	out := Segment{
 		ID: g.id, Dataset: g.dataset, Start: time.Unix(0, g.start), Rows: g.rows, Drops: g.drops,
-		Degraded: g.degraded, Sealed: g.sealed,
+		Degraded: g.degraded, Sealed: g.sealed, Phase: g.phase, Pruned: g.prunedMAC != nil,
 	}
 	if len(out.Degraded) == 0 {
 		out.Degraded = nil
@@ -73,7 +77,14 @@ func (g *segmentRow) public() Segment {
 func (g *segmentRow) macMessage() []byte {
 	var b bytes.Buffer
 	e := integrity.NewEncoder(&b)
-	e.String("app-listener forensics segment v1")
+	// A baseline segment keeps the v1 message (v1 had no phases); any other phase is bound under v2,
+	// so relabelling either way breaks the MAC.
+	if g.phase == PhaseBaseline {
+		e.String("app-listener forensics segment v1")
+	} else {
+		e.String("app-listener forensics segment v2")
+		e.Uint(uint64(g.phase))
+	}
 	e.String(g.dataset)
 	e.Int(g.id)
 	e.Int(g.start)
@@ -86,6 +97,18 @@ func (g *segmentRow) macMessage() []byte {
 		e.String(p)
 	}
 	e.Bytes(g.prev)
+	e.Bytes(g.hash)
+	return b.Bytes()
+}
+
+// tombstoneMessage is what a pruned segment's pruned_mac binds: without the key a segment's rows
+// can't be deleted and passed off as pruned.
+func (g *segmentRow) tombstoneMessage() []byte {
+	var b bytes.Buffer
+	e := integrity.NewEncoder(&b)
+	e.String("app-listener forensics pruned segment v1")
+	e.String(g.dataset)
+	e.Int(g.id)
 	e.Bytes(g.hash)
 	return b.Bytes()
 }
@@ -124,9 +147,12 @@ func datasetSegments(ctx context.Context, q querier, dataset string) ([]segmentR
 	return out, rows.Err()
 }
 
-// OpenSegment starts a segment on dataset. One collection stream: ErrActive while any segment of
-// any dataset is open.
-func (s *DB) OpenSegment(ctx context.Context, dataset string) (Segment, error) {
+// OpenSegment starts a segment of phase on dataset. One collection stream: ErrActive while any
+// segment of any dataset is open.
+func (s *DB) OpenSegment(ctx context.Context, dataset string, phase Phase) (Segment, error) {
+	if phase != PhaseBaseline && phase != PhaseDetection {
+		return Segment{}, fmt.Errorf("unknown phase %d", phase)
+	}
 	var out Segment
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := loadDataset(ctx, tx, dataset); err != nil {
@@ -139,7 +165,8 @@ func (s *DB) OpenSegment(ctx context.Context, dataset string) (Segment, error) {
 		if open > 0 {
 			return ErrActive
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO segments (dataset, start_ns) VALUES (?, ?)`, dataset, s.now().UnixNano())
+		res, err := tx.ExecContext(ctx, `INSERT INTO segments (dataset, start_ns, phase) VALUES (?, ?, ?)`, dataset,
+			s.now().UnixNano(), phase)
 		if err != nil {
 			return err
 		}
@@ -238,9 +265,10 @@ func (s *DB) NoteDegraded(ctx context.Context, segment int64, probe string) erro
 
 // rowDigest is a segment's rows as stored: the chained hash, row count and encoded size.
 type rowDigest struct {
-	sum  []byte
-	n    int64
-	size int64
+	sum         []byte
+	n           int64
+	size        int64
+	first, last int64
 }
 
 // digestRows is sha256 over the segment's rows as stored, chained to g.prev (git-style).
@@ -262,6 +290,10 @@ func digestRows(ctx context.Context, q querier, g *segmentRow) (rowDigest, error
 		if err != nil {
 			return d, err
 		}
+		if d.first == 0 {
+			d.first = r.ID
+		}
+		d.last = r.ID
 		before := e.Len()
 		encodeRecord(e, &r)
 		d.size += e.Len() - before
@@ -306,26 +338,46 @@ func (s *DB) Seal(ctx context.Context, segment int64) (Segment, error) {
 		}
 		g.sealed = true
 		out = g.public()
+		out.FirstID, out.LastID = dg.first, dg.last
 		return nil
 	})
 	return out, err
 }
 
-// Segments lists dataset's segments, oldest first.
+// Segments lists dataset's segments, oldest first, with their record id ranges.
 func (s *DB) Segments(ctx context.Context, dataset string) ([]Segment, error) {
 	if _, err := loadDataset(ctx, s.db, dataset); err != nil {
 		return nil, err
 	}
-	rows, err := datasetSegments(ctx, s.db, dataset)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+segmentCols+`,
+		(SELECT COALESCE(MIN(r.id), 0) FROM records r WHERE r.segment = segments.id),
+		(SELECT COALESCE(MAX(r.id), 0) FROM records r WHERE r.segment = segments.id)
+		FROM segments WHERE dataset = ? ORDER BY id`, dataset)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Segment, len(rows))
-	for i := range rows {
-		out[i] = rows[i].public()
+	defer rows.Close()
+	var out []Segment
+	for rows.Next() {
+		var first, last int64
+		g, err := scanSegment(scanTail{rows, []any{&first, &last}})
+		if err != nil {
+			return nil, err
+		}
+		seg := g.public()
+		seg.FirstID, seg.LastID = first, last
+		out = append(out, seg)
 	}
-	return out, nil
+	return out, rows.Err()
 }
+
+// scanTail scans extra columns after a segment row's.
+type scanTail struct {
+	sc   interface{ Scan(...any) error }
+	tail []any
+}
+
+func (t scanTail) Scan(dest ...any) error { return t.sc.Scan(append(dest, t.tail...)...) }
 
 // checkLink verifies a sealed segment's MAC and that it chains onto expected; it does not rehash
 // the rows (see checkRows).
@@ -337,8 +389,21 @@ func (s *DB) checkLink(g *segmentRow, expected []byte) error {
 		return fmt.Errorf("%w: segment %d: MAC mismatch", ErrIntegrity, g.id)
 	case !bytes.Equal(g.prev, expected):
 		return fmt.Errorf("%w: segment %d: does not chain to the previous segment", ErrIntegrity, g.id)
+	case g.prunedMAC != nil && !s.key.Verify(g.tombstoneMessage(), g.prunedMAC):
+		return fmt.Errorf("%w: segment %d: pruned mark MAC mismatch", ErrIntegrity, g.id)
 	}
 	return nil
+}
+
+// checkSegment is checkLink plus the rows, which a pruned segment no longer has.
+func (s *DB) checkSegment(ctx context.Context, q querier, g *segmentRow, expected []byte) error {
+	if err := s.checkLink(g, expected); err != nil {
+		return err
+	}
+	if g.prunedMAC != nil {
+		return nil
+	}
+	return checkRows(ctx, q, g)
 }
 
 func checkRows(ctx context.Context, q querier, g *segmentRow) error {
@@ -370,10 +435,7 @@ func (s *DB) Verify(ctx context.Context, dataset string) error {
 			if !g.sealed && i == len(segs)-1 && g.hash == nil && g.mac == nil {
 				break
 			}
-			if err := s.checkLink(g, expected); err != nil {
-				return err
-			}
-			if err := checkRows(ctx, tx, g); err != nil {
+			if err := s.checkSegment(ctx, tx, g, expected); err != nil {
 				return err
 			}
 			expected = g.hash
@@ -385,10 +447,11 @@ func (s *DB) Verify(ctx context.Context, dataset string) error {
 	})
 }
 
-// Prune removes the oldest sealed segments that ended before now minus the retention, then more
-// while the dataset exceeds its size cap. Only a chain prefix goes, each segment's MAC and link
-// checked first (a back-dated end_ns can't get one pruned), and the anchor and prune count are
-// re-MACed so the truncation stays verifiable. The open segment is never pruned.
+// Prune removes the rows of the oldest sealed detection segments that ended before now minus the
+// retention, then more while the dataset exceeds its size cap. Baseline segments are never pruned:
+// detection is judged against them. A pruned segment stays in the chain as a tombstone (metadata
+// kept, its MAC and link checked first so a back-dated end_ns can't get it pruned, a MAC on the
+// mark), and the prune count is re-MACed. The open segment is never pruned.
 func (s *DB) Prune(ctx context.Context, dataset string, now time.Time) (int, error) {
 	removed := 0
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -400,11 +463,9 @@ func (s *DB) Prune(ctx context.Context, dataset string, now time.Time) (int, err
 		if err != nil {
 			return err
 		}
-		var anchor []byte
-		if removed, anchor, err = s.prunePrefix(ctx, tx, &d, segs, now); err != nil || removed == 0 {
+		if removed, err = s.pruneDetection(ctx, tx, &d, segs, now); err != nil || removed == 0 {
 			return err
 		}
-		d.anchor = anchor
 		d.pruned += removed
 		return s.saveDatasetChain(ctx, tx, &d)
 	})
@@ -414,41 +475,47 @@ func (s *DB) Prune(ctx context.Context, dataset string, now time.Time) (int, err
 	return removed, nil
 }
 
-// prunePrefix deletes the prunable chain prefix of segs and returns the new anchor.
-func (s *DB) prunePrefix(ctx context.Context, tx *sql.Tx, d *datasetRow, segs []segmentRow, now time.Time) (
-	removed int, anchor []byte, err error,
+// pruneDetection tombstones the prunable detection segments of segs, oldest first.
+func (s *DB) pruneDetection(ctx context.Context, tx *sql.Tx, d *datasetRow, segs []segmentRow, now time.Time) (
+	int, error,
 ) {
 	var total int64
 	for i := range segs {
-		total += segs[i].size
+		if segs[i].prunedMAC == nil {
+			total += segs[i].size
+		}
 	}
 	cutoff := now.UnixNano() - d.cfg.RetentionSec*int64(time.Second)
-	anchor = d.anchor
+	expected, removed := d.anchor, 0
 	for i := range segs {
 		g := &segs[i]
 		if !g.sealed {
 			break
 		}
-		if err := s.checkLink(g, anchor); err != nil {
-			return 0, nil, err
+		if err := s.checkLink(g, expected); err != nil {
+			return 0, err
+		}
+		expected = g.hash
+		if g.phase == PhaseBaseline || g.prunedMAC != nil {
+			continue
 		}
 		if g.end >= cutoff && total <= d.cfg.MaxSize {
 			break
 		}
-		if err := deleteSegment(ctx, tx, g.id); err != nil {
-			return 0, nil, err
+		if err := s.tombstone(ctx, tx, g); err != nil {
+			return 0, err
 		}
 		total -= g.size
-		anchor = g.hash
 		removed++
 	}
-	return removed, anchor, nil
+	return removed, nil
 }
 
-func deleteSegment(ctx context.Context, tx *sql.Tx, id int64) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM records WHERE segment = ?`, id); err != nil {
+func (s *DB) tombstone(ctx context.Context, tx *sql.Tx, g *segmentRow) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM records WHERE segment = ?`, g.id); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM segments WHERE id = ?`, id)
+	g.prunedMAC = s.key.MAC(g.tombstoneMessage())
+	_, err := tx.ExecContext(ctx, `UPDATE segments SET pruned_mac = ? WHERE id = ?`, g.prunedMAC, g.id)
 	return err
 }

@@ -130,17 +130,27 @@ func (c *Collector) Handle(ctx context.Context, req *wire.Request) (*wire.Respon
 	switch req.Op {
 	case wire.OpDatasetStart:
 		ds, seg, err := c.Start(ctx, store.DatasetConfig{Name: req.Name, RetentionSec: req.RetentionSec,
-			MaxSize: req.MaxSize})
+			MaxSize: req.MaxSize, BaselineMaxSec: req.BaselineMaxSec})
 		if err != nil {
 			return nil, err
 		}
 		return &wire.Response{Dataset: &ds, Segment: &seg}, nil
 	case wire.OpDatasetResume:
-		ds, seg, err := c.Resume(ctx, req.Dataset)
+		ds, seg, notes, err := c.resume(ctx, req.Dataset)
 		if err != nil {
 			return nil, err
 		}
-		return &wire.Response{Dataset: &ds, Segment: &seg}, nil
+		return &wire.Response{Dataset: &ds, Segment: &seg, Notes: notes}, nil
+	case wire.OpDatasetBaselineStop, wire.OpDatasetBaselineRestart:
+		phaseFn := c.BaselineStop
+		if req.Op == wire.OpDatasetBaselineRestart {
+			phaseFn = c.BaselineRestart
+		}
+		ds, seg, notes, err := phaseFn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &wire.Response{Dataset: &ds, Segment: &seg, Notes: notes}, nil
 	case wire.OpDatasetStop:
 		seg, err := c.Stop(ctx)
 		if err != nil {
@@ -170,20 +180,111 @@ func (c *Collector) Start(ctx context.Context, cfg store.DatasetConfig) (store.D
 	if err != nil {
 		return store.Dataset{}, store.Segment{}, err
 	}
-	return c.openLocked(ctx, ds.ID)
+	return c.openLocked(ctx, ds.ID, store.PhaseBaseline)
 }
 
-// Resume appends a new segment to an existing dataset; sealed segments are never reopened.
+// Resume appends a new segment to an existing dataset in the phase it was in; sealed segments are
+// never reopened.
 func (c *Collector) Resume(ctx context.Context, id string) (store.Dataset, store.Segment, error) {
+	ds, seg, _, err := c.resume(ctx, id)
+	return ds, seg, err
+}
+
+func (c *Collector) resume(ctx context.Context, id string) (store.Dataset, store.Segment, []string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.readyLocked(ctx); err != nil {
-		return store.Dataset{}, store.Segment{}, err
+		return store.Dataset{}, store.Segment{}, nil, err
 	}
-	if _, err := c.cfg.Store.Dataset(ctx, id); err != nil {
-		return store.Dataset{}, store.Segment{}, err
+	ds, err := c.cfg.Store.Dataset(ctx, id)
+	if err != nil {
+		return store.Dataset{}, store.Segment{}, nil, err
 	}
-	return c.openLocked(ctx, id)
+	phase, notes := ds.Phase, []string(nil)
+	if full, why := baselineFull(&ds); phase == store.PhaseBaseline && full {
+		phase = store.PhaseDetection
+		notes = append(notes, "the baseline "+why+": collecting in detection")
+	}
+	out, seg, err := c.openLocked(ctx, id, phase)
+	return out, seg, notes, err
+}
+
+var errBaselineCapped = errors.New("the baseline reached its cap")
+
+// baselineFull: the baseline reached its time cap, or half the dataset's size cap (baseline rows
+// are never pruned, so they must leave room for detection's).
+func baselineFull(ds *store.Dataset) (full bool, why string) {
+	limit := ds.Config.BaselineMax()
+	switch {
+	case time.Duration(ds.BaselineSec)*time.Second >= limit:
+		return true, "reached its cap (" + limit.String() + ")"
+	case ds.Config.MaxSize > 0 && ds.BaselineSize >= ds.Config.MaxSize/2:
+		return true, "filled half the dataset's size cap"
+	}
+	return false, ""
+}
+
+// BaselineStop ends the baseline while collection goes on: its segment is sealed and a detection
+// segment opens, judged against it.
+func (c *Collector) BaselineStop(ctx context.Context) (store.Dataset, store.Segment, []string, error) {
+	return c.switchLocked(ctx, store.PhaseDetection)
+}
+
+// BaselineRestart goes back to the baseline from detection (findings that need a baseline stop
+// until the next BaselineStop); refused once the baseline reached its cap.
+func (c *Collector) BaselineRestart(ctx context.Context) (store.Dataset, store.Segment, []string, error) {
+	return c.switchLocked(ctx, store.PhaseBaseline)
+}
+
+func (c *Collector) switchLocked(ctx context.Context, to store.Phase) (store.Dataset, store.Segment, []string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.active
+	if r == nil {
+		return store.Dataset{}, store.Segment{}, nil, errIdle
+	}
+	if store.Phase(r.phase.Load()) == to { //nolint:gosec // a Phase
+		return store.Dataset{}, store.Segment{}, nil, fmt.Errorf("the dataset is already in its %s phase", to)
+	}
+	ds, err := c.cfg.Store.Dataset(ctx, r.ds)
+	if err != nil {
+		return store.Dataset{}, store.Segment{}, nil, err
+	}
+	var notes []string
+	switch full, why := baselineFull(&ds); {
+	case to == store.PhaseBaseline && full:
+		return store.Dataset{}, store.Segment{}, nil, fmt.Errorf("%w: %s", errBaselineCapped, why)
+	case to == store.PhaseDetection && time.Duration(ds.BaselineSec)*time.Second < forensics.BaselineWarnBelow:
+		notes = append(notes, fmt.Sprintf("the baseline is %s, shorter than %s: programs it has not seen yet "+
+			"will raise findings the first time they connect", time.Duration(ds.BaselineSec)*time.Second,
+			forensics.BaselineWarnBelow))
+	}
+	res := r.switchPhase(to)
+	if res.err != nil {
+		if res.sealed.ID != 0 {
+			c.abortLocked(r)
+		}
+		return store.Dataset{}, store.Segment{}, nil, res.err
+	}
+	notes = append(notes, fmt.Sprintf("sealed %s segment %d: %d rows, %d dropped, hash %s", res.sealed.Phase,
+		res.sealed.ID, res.sealed.Rows, res.sealed.Drops, res.sealed.Hash))
+	out, err := c.cfg.Store.Dataset(ctx, r.ds)
+	return out, res.opened, notes, err
+}
+
+// abort tears down a run whose phase switch sealed its segment but could not open the next.
+func (c *Collector) abort(r *run) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active == r {
+		c.abortLocked(r)
+	}
+}
+
+func (c *Collector) abortLocked(r *run) {
+	c.active = nil
+	r.end()
+	log.Errorf("forensics: dataset %s stopped collecting: no segment to write to (resume it)", r.ds)
 }
 
 // readyLocked refuses while collecting and seals a segment a crash left open (OpenSegment's
@@ -215,8 +316,8 @@ func (c *Collector) readyLocked(ctx context.Context) error {
 	return nil
 }
 
-func (c *Collector) openLocked(ctx context.Context, id string) (store.Dataset, store.Segment, error) {
-	seg, err := c.cfg.Store.OpenSegment(ctx, id)
+func (c *Collector) openLocked(ctx context.Context, id string, phase store.Phase) (store.Dataset, store.Segment, error) {
+	seg, err := c.cfg.Store.OpenSegment(ctx, id, phase)
 	if err != nil {
 		return store.Dataset{}, store.Segment{}, err
 	}
@@ -225,7 +326,7 @@ func (c *Collector) openLocked(ctx context.Context, id string) (store.Dataset, s
 	if err != nil {
 		return store.Dataset{}, seg, err
 	}
-	log.Infof("forensics: collecting dataset %s (segment %d)", id, seg.ID)
+	log.Infof("forensics: collecting dataset %s (%s segment %d)", id, seg.Phase, seg.ID)
 	return ds, seg, nil
 }
 
@@ -257,18 +358,22 @@ func (c *Collector) stopLocked(ctx context.Context) (store.Segment, error) {
 	c.active = nil
 	r.end()
 	c.analyze(ctx, r)
-	seg, err := c.cfg.Store.Seal(ctx, r.seg)
+	seg, err := c.cfg.Store.Seal(ctx, r.seg.Load())
 	if err != nil {
 		return store.Segment{}, err
 	}
-	if n, perr := c.cfg.Store.Prune(ctx, r.ds, time.Now()); perr != nil {
-		log.Warnf("forensics: applying dataset %s retention: %v", r.ds, perr)
-	} else if n > 0 {
-		log.Infof("forensics: retention removed %d segment(s) of dataset %s", n, r.ds)
-	}
+	c.prune(ctx, r.ds)
 	log.Infof("forensics: sealed segment %d of dataset %s (%d rows, %d dropped, degraded: %s)", seg.ID, r.ds,
 		seg.Rows, seg.Drops, degradedText(seg.Degraded))
 	return seg, nil
+}
+
+func (c *Collector) prune(ctx context.Context, ds string) {
+	if n, err := c.cfg.Store.Prune(ctx, ds, time.Now()); err != nil {
+		log.Warnf("forensics: applying dataset %s retention: %v", ds, err)
+	} else if n > 0 {
+		log.Infof("forensics: retention removed %d segment(s) of dataset %s", n, ds)
+	}
 }
 
 func degradedText(probes []string) string {
@@ -320,9 +425,11 @@ func (c *Collector) firstSight(id int64) bool {
 
 // run is one open segment's collection.
 type run struct {
-	c         *Collector
-	ds        string
-	seg       int64
+	c  *Collector
+	ds string
+	// seg and phase change only on the writer (rotate); 0 = no segment after a failed rotation.
+	seg       atomic.Int64
+	phase     atomic.Uint32
 	start     int64
 	resources []string
 	env       *Env
@@ -344,4 +451,8 @@ type run struct {
 	pumps  sync.WaitGroup
 	writer chan struct{}
 	ticker chan struct{}
+
+	rotations chan rotation
+	degMu     sync.Mutex
+	degraded  []string
 }

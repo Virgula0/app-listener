@@ -239,3 +239,42 @@ func TestExplain_RenameOverOwnExeWorded(t *testing.T) {
 		}
 	}
 }
+
+// firefoxTree: a browser started before the dataset (no EXEC); only its monitor records carry the
+// exe path, the guard and network ones name the thread. guardFirst puts the unsized guard copy of
+// the read before the monitor's sized one instead of after it.
+func firefoxTree(guardFirst bool) []forensics.Record {
+	ff := forensics.ProcKey{BootID: "b1", PID: 40, StartTime: 400}
+	ffExe := forensics.InodeKey{Dev: 259, Ino: 4040}
+	const places = "/home/u/.mozilla/firefox/p/places.sqlite"
+	file := forensics.InodeKey{Dev: 259, Ino: 88}
+	rec := func(id int64, kind forensics.Kind, op string, ms int64, comm string) forensics.Record {
+		return forensics.Record{ID: id, Kind: kind, Op: op, Wall: t0 + ms*int64(time.Millisecond), Proc: ff,
+			Exe: ffExe, Comm: comm, Outcome: forensics.OutcomeAllowed}
+	}
+	mon := rec(1, forensics.KindFile, "READ", 100, "Socket Thread")
+	mon.ExePath, mon.File, mon.Path, mon.Resource, mon.Bytes, mon.Hook = "/usr/lib/firefox/firefox", file, places,
+		"firefox", 32768, "vfs_read"
+	grd := rec(2, forensics.KindGuard, "READ", 100, "Socket Thread")
+	grd.File, grd.Path, grd.Resource, grd.Hook = file, places, "firefox", "file_permission"
+	if guardFirst {
+		grd.ID, mon.ID = 1, 2
+		grd, mon = mon, grd
+	}
+	conn := rec(3, forensics.KindNet, "CONNECT", 160, "DNS Resolver #1")
+	conn.Endpoint, conn.Proto = "93.184.215.14:443", 6
+	return []forensics.Record{mon, grd, conn}
+}
+
+func TestExplain_TitleNamesExeNotThread(t *testing.T) {
+	for _, guardFirst := range []bool{false, true} {
+		f := explainOf(t, firefoxTree(guardFirst), history())
+		if !strings.HasPrefix(f.Title, "firefox: ") {
+			t.Errorf("guardFirst=%v: title %q, want the exe name, not a thread name", guardFirst, f.Title)
+		}
+		if !strings.Contains(f.Title, "read 32768 B of") {
+			t.Errorf("guardFirst=%v: title %q cites the unsized copy of a read whose size is known",
+				guardFirst, f.Title)
+		}
+	}
+}

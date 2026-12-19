@@ -78,6 +78,34 @@ func TestFrame_ErrorLine(t *testing.T) {
 	}
 }
 
+func TestFrame_LongErrorLineIsRemoteError(t *testing.T) {
+	reason := "dataset reports are not supported yet: report a finding or an episode"
+	var buf bytes.Buffer
+	if err := WriteError(&buf, reason); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReadResponse(bufio.NewReader(&buf))
+	var re *RemoteError
+	if !errors.As(err, &re) || re.Reason != reason {
+		t.Fatalf("got %v, want RemoteError %q", err, reason)
+	}
+	// An endless ERR line is still bounded, and an OK header keeps the short cap.
+	if _, err := ReadResponse(reader("ERR " + strings.Repeat("x", 1<<20) + "\n")); !errors.Is(err, ErrFrame) {
+		t.Fatalf("unbounded ERR line: got %v, want ErrFrame", err)
+	}
+	if _, err := ReadResponse(reader("OK " + strings.Repeat("1", 80) + "\n")); !errors.Is(err, ErrFrame) {
+		t.Fatalf("long OK header: got %v, want ErrFrame", err)
+	}
+	// The writer truncates a reason past the reader's bound instead of breaking the frame.
+	buf.Reset()
+	if err := WriteError(&buf, strings.Repeat("y", 2*maxErrLine)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadResponse(bufio.NewReader(&buf)); !errors.As(err, &re) {
+		t.Fatalf("truncated reason: got %v, want RemoteError", err)
+	}
+}
+
 func TestFrame_OversizeRefusedBeforeBody(t *testing.T) {
 	// No body follows: reading one would block or fail differently than ErrFrame.
 	hdr := Verb + " " + strconv.Itoa(MaxFrame+1) + "\n"

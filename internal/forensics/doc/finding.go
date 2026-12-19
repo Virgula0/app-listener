@@ -105,4 +105,8 @@ type Finding struct {
 	Graph    graph.Graph     `json:"graph"`
 	Timeline []TimelineEntry `json:"timeline"`
 	Verdict  Verdict         `json:"verdict,omitempty"`
+	// Repeats counts later hits of the same detector and acting exe grouped into this finding
+	// (instead of a finding each); LastRepeat is the newest one's episode start (wall ns).
+	Repeats    int   `json:"repeats,omitempty"`
+	LastRepeat int64 `json:"last_repeat,omitempty"`
 }

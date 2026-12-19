@@ -2,6 +2,7 @@ package view
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
@@ -58,5 +59,17 @@ func TestListRow_ScoreIsNeverAVerdict(t *testing.T) {
 	untitled := ListRowOf(&doc.Finding{Facts: []doc.Fact{{Text: "pid 1: read"}}})
 	if untitled.Title != "pid 1: read" {
 		t.Fatalf("untitled row %+v, want the first fact", untitled)
+	}
+}
+
+func TestFindingTitle_CountsGroupedRepeats(t *testing.T) {
+	f := &doc.Finding{Title: "firefox: read 32768 B of places.sqlite, then connected to 1.2.3.4:443"}
+	if got := FindingTitle(f); got != f.Title {
+		t.Fatalf("title %q, want it unchanged without repeats", got)
+	}
+	f.Repeats = 7
+	// First, so a row cut to fit still shows it.
+	if got := FindingTitle(f); !strings.HasPrefix(got, "(+7 similar) firefox: ") {
+		t.Fatalf("title %q, want the repeat count first", got)
 	}
 }

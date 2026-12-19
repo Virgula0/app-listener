@@ -122,21 +122,26 @@ func episodeRecords(ctx context.Context, tx *sql.Tx, f *doc.Finding) ([]forensic
 	return out, rows.Err()
 }
 
-const findingSelect = `SELECT f.body, COALESCE(v.verdict, '') FROM findings f LEFT JOIN verdicts v ON v.finding = f.id`
+const findingSelect = `SELECT f.body, COALESCE(v.verdict, ''),
+	(SELECT COUNT(*) FROM finding_repeats r WHERE r.finding = f.id),
+	(SELECT COALESCE(MAX(r.wall), 0) FROM finding_repeats r WHERE r.finding = f.id)
+	FROM findings f LEFT JOIN verdicts v ON v.finding = f.id`
 
 func scanFinding(sc interface{ Scan(...any) error }) (*doc.Finding, error) {
 	var (
 		body    []byte
 		verdict string
+		repeats int
+		last    int64
 	)
-	if err := sc.Scan(&body, &verdict); err != nil {
+	if err := sc.Scan(&body, &verdict, &repeats, &last); err != nil {
 		return nil, err
 	}
 	f := new(doc.Finding)
 	if err := json.Unmarshal(body, f); err != nil {
 		return nil, fmt.Errorf("finding body: %w", err)
 	}
-	f.Verdict = doc.Verdict(verdict)
+	f.Verdict, f.Repeats, f.LastRepeat = doc.Verdict(verdict), repeats, last
 	return f, nil
 }
 
@@ -224,4 +229,50 @@ func setVerdict(ctx context.Context, tx *sql.Tx, finding int64, v doc.Verdict, n
 	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO verdicts (finding, verdict, updated_ns) VALUES (?, ?, ?)`,
 		finding, string(v), now)
 	return err
+}
+
+// SaveRepeat groups r into its finding; a second save of the same episode and detector is a no-op.
+func (s *DB) SaveRepeat(ctx context.Context, r *Repeat) error {
+	ev, err := json.Marshal(r.Evidence)
+	if err != nil {
+		return err
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE id = ?`, r.Finding).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("finding %d: %w", r.Finding, ErrNotFound)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO finding_repeats (finding, episode, detector, wall, evidence)
+			VALUES (?, ?, ?, ?, ?)`, r.Finding, r.Episode, r.Detector, r.Wall, string(ev))
+		return err
+	})
+}
+
+// Repeats lists dataset's repeats whose wall is at least since, oldest first.
+func (s *DB) Repeats(ctx context.Context, dataset string, since int64) ([]Repeat, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.finding, r.episode, r.detector, r.wall, r.evidence
+		FROM finding_repeats r JOIN findings f ON f.id = r.finding WHERE f.dataset = ? AND r.wall >= ?
+		ORDER BY r.wall, r.rowid`, dataset, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Repeat
+	for rows.Next() {
+		var (
+			r  Repeat
+			ev string
+		)
+		if err := rows.Scan(&r.Finding, &r.Episode, &r.Detector, &r.Wall, &ev); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(ev), &r.Evidence); err != nil {
+			return nil, fmt.Errorf("repeat evidence: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

@@ -33,9 +33,9 @@ func (h *recordHistory) SeenEndpoint(exe forensics.InodeKey, endpoint string) bo
 // HistoryIndex is each exe's first contact of each endpoint over the records added to it, so a
 // rolling analysis can ask "seen before this episode began" without reloading the dataset.
 type HistoryIndex struct {
-	first    map[exeEndpoint]int64
-	earliest int64
-	any      bool
+	first            map[exeEndpoint]int64
+	earliest, latest int64
+	any              bool
 }
 
 func NewHistoryIndex() *HistoryIndex { return &HistoryIndex{first: map[exeEndpoint]int64{}} }
@@ -47,9 +47,10 @@ func (x *HistoryIndex) Add(recs []forensics.Record) {
 	for i := range recs {
 		r := &recs[i]
 		exe := exes.of(r)
-		if !x.any || r.Wall < x.earliest {
-			x.earliest, x.any = r.Wall, true
+		if !x.any {
+			x.earliest, x.latest, x.any = r.Wall, r.Wall, true
 		}
+		x.earliest, x.latest = min(x.earliest, r.Wall), max(x.latest, r.Wall)
 		if !isContact(r) || exe.IsZero() {
 			continue
 		}
@@ -60,13 +61,13 @@ func (x *HistoryIndex) Add(recs []forensics.Record) {
 	}
 }
 
-// Before is the history strictly before wall t: its window runs from the earliest record added.
+// Before is the history strictly before wall t: its window spans the records added, up to t.
 // nil when nothing precedes t, so no "never seen" claim rests on an empty history.
 func (x *HistoryIndex) Before(t int64) History {
 	if !x.any || x.earliest >= t {
 		return nil
 	}
-	return &indexView{x: x, window: doc.Window{From: x.earliest, To: t - 1}}
+	return &indexView{x: x, window: doc.Window{From: x.earliest, To: min(t-1, x.latest)}}
 }
 
 type indexView struct {

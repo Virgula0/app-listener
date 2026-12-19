@@ -37,13 +37,26 @@ type datasetRow struct {
 	mac     []byte
 }
 
-const datasetCols = `id, name, retention_sec, max_size, alert_budget, created_ns, head, anchor, pruned, mac`
+const datasetCols = `id, name, retention_sec, max_size, alert_budget, created_ns, head, anchor, pruned, mac,
+	baseline_max_sec`
+
+func (d *datasetRow) scanArgs() []any {
+	return []any{&d.id, &d.cfg.Name, &d.cfg.RetentionSec, &d.cfg.MaxSize, &d.cfg.AlertBudget, &d.created,
+		&d.head, &d.anchor, &d.pruned, &d.mac, &d.cfg.BaselineMaxSec}
+}
 
 func scanDataset(sc interface{ Scan(...any) error }) (datasetRow, error) {
 	var d datasetRow
-	err := sc.Scan(&d.id, &d.cfg.Name, &d.cfg.RetentionSec, &d.cfg.MaxSize, &d.cfg.AlertBudget, &d.created,
-		&d.head, &d.anchor, &d.pruned, &d.mac)
+	err := sc.Scan(d.scanArgs()...)
 	return d, err
+}
+
+// BaselineMax is the dataset's baseline cap (the default for a v1 dataset, which stored none).
+func (c *DatasetConfig) BaselineMax() time.Duration {
+	if c.BaselineMaxSec <= 0 {
+		return forensics.DefaultBaselineMax
+	}
+	return time.Duration(c.BaselineMaxSec) * time.Second
 }
 
 // macMessage binds every field but the MAC itself: retention, the chain ends and the prune count
@@ -51,7 +64,13 @@ func scanDataset(sc interface{ Scan(...any) error }) (datasetRow, error) {
 func (d *datasetRow) macMessage() []byte {
 	var b bytes.Buffer
 	e := integrity.NewEncoder(&b)
-	e.String("app-listener forensics dataset v1")
+	// v1 datasets stored no baseline cap; a stored one is bound under v2, so zeroing it is caught.
+	if d.cfg.BaselineMaxSec == 0 {
+		e.String("app-listener forensics dataset v1")
+	} else {
+		e.String("app-listener forensics dataset v2")
+		e.Int(d.cfg.BaselineMaxSec)
+	}
 	e.String(d.id)
 	e.String(d.cfg.Name)
 	e.Int(d.cfg.RetentionSec)
@@ -99,6 +118,12 @@ func (s *DB) CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, err
 	if cfg.RetentionSec > maxRetentionSec {
 		return Dataset{}, fmt.Errorf("retention %ds exceeds %ds", cfg.RetentionSec, maxRetentionSec)
 	}
+	if cfg.BaselineMaxSec > maxRetentionSec {
+		return Dataset{}, fmt.Errorf("baseline cap %ds exceeds %ds", cfg.BaselineMaxSec, maxRetentionSec)
+	}
+	if cfg.BaselineMaxSec <= 0 {
+		cfg.BaselineMaxSec = int64(forensics.DefaultBaselineMax / time.Second)
+	}
 	if cfg.RetentionSec <= 0 {
 		cfg.RetentionSec = int64(forensics.DefaultRetention / time.Second)
 	}
@@ -114,39 +139,48 @@ func (s *DB) CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, err
 	}
 	d := datasetRow{id: hex.EncodeToString(raw[:]), cfg: cfg, created: s.now().UnixNano(), head: []byte{}, anchor: []byte{}}
 	d.mac = s.key.MAC(d.macMessage())
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO datasets (`+datasetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.id, cfg.Name, cfg.RetentionSec, cfg.MaxSize, cfg.AlertBudget, d.created, d.head, d.anchor, d.pruned, d.mac); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO datasets (`+datasetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.id, cfg.Name, cfg.RetentionSec, cfg.MaxSize, cfg.AlertBudget, d.created, d.head, d.anchor, d.pruned, d.mac,
+		cfg.BaselineMaxSec); err != nil {
 		return Dataset{}, err
 	}
 	return s.Dataset(ctx, d.id)
 }
 
-// datasetSummary is the per-dataset segment aggregate behind Dataset's counters.
+// datasetSummary is the per-dataset segment aggregate behind Dataset's counters; its one
+// parameter is now (ns), the open baseline segment's end so far. Pruned segments hold no rows.
 const datasetSummary = `SELECT ` + datasetCols + `,
 	(SELECT COUNT(*) FROM segments g WHERE g.dataset = d.id),
-	(SELECT COALESCE(SUM(rows), 0) FROM segments g WHERE g.dataset = d.id),
-	(SELECT COALESCE(SUM(size), 0) FROM segments g WHERE g.dataset = d.id),
-	(SELECT COALESCE(MAX(id), 0) FROM segments g WHERE g.dataset = d.id AND g.sealed = 0)
+	(SELECT COALESCE(SUM(rows), 0) FROM segments g WHERE g.dataset = d.id AND g.pruned_mac IS NULL),
+	(SELECT COALESCE(SUM(size), 0) FROM segments g WHERE g.dataset = d.id AND g.pruned_mac IS NULL),
+	(SELECT COALESCE(MAX(id), 0) FROM segments g WHERE g.dataset = d.id AND g.sealed = 0),
+	(SELECT COALESCE((SELECT phase FROM segments g WHERE g.dataset = d.id ORDER BY id DESC LIMIT 1), 0)),
+	(SELECT COALESCE(SUM(CASE WHEN g.sealed = 1 THEN g.end_ns - g.start_ns ELSE MAX(?1 - g.start_ns, 0) END), 0)
+		FROM segments g WHERE g.dataset = d.id AND g.phase = 0),
+	(SELECT COALESCE(SUM(size), 0) FROM segments g WHERE g.dataset = d.id AND g.phase = 0)
 	FROM datasets d`
 
 func scanSummary(sc interface{ Scan(...any) error }) (Dataset, error) {
 	var (
-		d   datasetRow
-		out Dataset
+		d          datasetRow
+		out        Dataset
+		baselineNs int64
 	)
-	err := sc.Scan(&d.id, &d.cfg.Name, &d.cfg.RetentionSec, &d.cfg.MaxSize, &d.cfg.AlertBudget, &d.created,
-		&d.head, &d.anchor, &d.pruned, &d.mac, &out.Segments, &out.Rows, &out.Size, &out.Open)
-	if err != nil {
+	args := append(d.scanArgs(), &out.Segments, &out.Rows, &out.Size, &out.Open, &out.Phase, &baselineNs,
+		&out.BaselineSize)
+	if err := sc.Scan(args...); err != nil {
 		return out, err
 	}
+	out.BaselineSec = baselineNs / int64(time.Second)
 	out.ID, out.Config, out.Created, out.Pruned = d.id, d.cfg, time.Unix(0, d.created), d.pruned
+	out.Config.BaselineMaxSec = int64(d.cfg.BaselineMax() / time.Second)
 	out.Hash = hex.EncodeToString(d.head)
 	return out, nil
 }
 
 // Datasets lists every dataset, oldest first. Metadata only; Verify checks integrity.
 func (s *DB) Datasets(ctx context.Context) ([]Dataset, error) {
-	rows, err := s.db.QueryContext(ctx, datasetSummary+` ORDER BY d.created_ns, d.rowid`)
+	rows, err := s.db.QueryContext(ctx, datasetSummary+` ORDER BY d.created_ns, d.rowid`, s.now().UnixNano())
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +198,7 @@ func (s *DB) Datasets(ctx context.Context) ([]Dataset, error) {
 
 // Dataset returns one dataset's metadata.
 func (s *DB) Dataset(ctx context.Context, id string) (Dataset, error) {
-	d, err := scanSummary(s.db.QueryRowContext(ctx, datasetSummary+` WHERE d.id = ?`, id))
+	d, err := scanSummary(s.db.QueryRowContext(ctx, datasetSummary+` WHERE d.id = ?2`, s.now().UnixNano(), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, fmt.Errorf("dataset %s: %w", id, ErrNotFound)
 	}
@@ -188,6 +222,7 @@ func (s *DB) RemoveDataset(ctx context.Context, id string) error {
 		}
 		for _, q := range []string{
 			`DELETE FROM verdicts WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
+			`DELETE FROM finding_repeats WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_exes WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_resources WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM findings WHERE dataset = ?`,

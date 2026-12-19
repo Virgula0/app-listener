@@ -104,6 +104,8 @@ func (q *Query) where() (where string, args []any) {
 		{q.Outcome != forensics.OutcomeUnknown, `outcome = ?`, []any{q.Outcome}},
 		// json_each keeps a large drill-down to one bound parameter.
 		{len(ids) > 0, `id IN (SELECT value FROM json_each(?))`, []any{"[" + strings.Join(ids, ",") + "]"}},
+		{q.Phase != nil, `segment IN (SELECT id FROM segments WHERE phase = ?)`, []any{phaseArg(q.Phase)}},
+		{q.AfterID != 0, `id > ?`, []any{q.AfterID}},
 	}
 	return joinConds(conds)
 }
@@ -144,4 +146,11 @@ func (s *DB) Records(ctx context.Context, q Query) ([]forensics.Record, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func phaseArg(p *Phase) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }

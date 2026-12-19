@@ -26,7 +26,7 @@ svg line{stroke:#ccc}
 <body>
 <h1>Finding #{{.ID}} <span class="badge">severity {{.Severity}}</span></h1>
 {{if .Title}}<p class="title">{{.Title}}</p>
-{{end}}<p class="meta">score {{.Score}} | sources: {{.Sources}} | dataset <code>{{.Dataset}}</code>{{if .Tags}} | tags: {{.Tags}}{{end}} | verdict: {{.Verdict}}</p>
+{{end}}<p class="meta">score {{.Score}} | sources: {{.Sources}} | dataset <code>{{.Dataset}}</code>{{if .Tags}} | tags: {{.Tags}}{{end}} | verdict: {{.Verdict}}{{if .Repeats}} | {{.Repeats}}{{end}}</p>
 <p class="meta">episode <code>{{.EpisodeID}}</code>: <code>{{.Lineage}}</code>, root {{.Root}}, {{.Start}} to {{.End}} UTC{{if .Closed}}, closed on {{.Closed}}{{end}}</p>
 
 <h2>Observed (facts)</h2>

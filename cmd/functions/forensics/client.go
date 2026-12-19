@@ -17,13 +17,14 @@ import (
 )
 
 const (
-	flagName      = "name"
-	flagRetention = "retention"
-	flagSince     = "since"
-	flagSeverity  = "severity"
-	flagDataset   = "dataset"
-	flagFormat    = "format"
-	flagOutput    = "output"
+	flagName        = "name"
+	flagRetention   = "retention"
+	flagBaselineMax = "baseline-max"
+	flagSince       = "since"
+	flagSeverity    = "severity"
+	flagDataset     = "dataset"
+	flagFormat      = "format"
+	flagOutput      = "output"
 )
 
 // session is one authenticated forensics connection (editprotected.ForensicsSession).

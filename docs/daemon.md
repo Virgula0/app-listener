@@ -245,12 +245,19 @@ forensics: network: sys_enter_connect probe unavailable for segment 3: collectio
 Events lost are counted per segment, never lost silently: those the collector can't keep up with,
 and those the kernel probes drop when their ring buffer is full.
 Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
-`resume` opens a new segment and never rewrites a sealed one. A segment a crash or `SIGKILL` left
+`resume` opens a new segment and never rewrites a sealed one. Each segment is a baseline or a
+detection one, and the phase is part of what its HMAC covers, so detection events can't be
+relabelled as baseline (which would make them "known"). A phase switch (`baseline stop`,
+`baseline restart`, or the baseline cap) seals the segment and opens the next while the probes stay
+attached. Retention and the size cap prune only detection segments: they delete the events and
+keep the sealed hash in the chain, with its own HMAC marking it pruned. A segment a crash or `SIGKILL` left
 open is sealed and marked `interrupted` before the next start or resume. A clean daemon stop seals
 the open segment while every guard still enforces.
 
 The deterministic rules run every minute over the open segment and once more when it is sealed.
-Each new finding is logged once:
+A "new endpoint" is judged against the baseline segments only, and only for activity in detection
+(see [forensics](forensics.md#baseline-and-detection)). The same tick ends a baseline that reached
+its cap. Each new finding is logged once:
 
 ```
 DAEMON FINDING  id=12  severity=high  dataset=...  detectors=...  lineage=bash>curl  tags=...  fact=...

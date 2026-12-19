@@ -21,15 +21,17 @@ var htmlTemplate = template.Must(template.New("report").Parse(embeds.ReportHTML(
 
 type htmlView struct {
 	ID, Severity, Score, Sources, Dataset, Tags, Verdict, Title string
-	EpisodeID, Root, Start, End, Closed, Lineage                string
-	Facts                                                       []factView
-	Reasons                                                     []reasonView
-	Inferences                                                  []inferenceView
-	SuggestedRule                                               string
-	Graph                                                       graphView
-	Timeline                                                    timelineView
-	Events                                                      []eventView
-	Edges                                                       []edgeView
+	// Repeats is "" without grouped hits.
+	Repeats                                      string
+	EpisodeID, Root, Start, End, Closed, Lineage string
+	Facts                                        []factView
+	Reasons                                      []reasonView
+	Inferences                                   []inferenceView
+	SuggestedRule                                string
+	Graph                                        graphView
+	Timeline                                     timelineView
+	Events                                       []eventView
+	Edges                                        []edgeView
 }
 
 type factView struct {
@@ -67,6 +69,7 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 		Dataset:       shown(f.Dataset),
 		Tags:          shownJoin(f.Tags, ", "),
 		Verdict:       verdictText(f.Verdict),
+		Repeats:       repeatsText(f),
 		Title:         f.Title,
 		EpisodeID:     shown(f.Episode.ID),
 		Root:          procText(f.Episode.Root),
@@ -201,6 +204,14 @@ func scoreText(f *doc.Finding) string {
 		return "rule-only (no model score)"
 	}
 	return strconv.FormatFloat(f.Score, 'f', -1, 64) + " (percentile, not a verdict)"
+}
+
+func repeatsText(f *doc.Finding) string {
+	if f.Repeats == 0 {
+		return ""
+	}
+	return strconv.Itoa(f.Repeats) + " similar hit(s) of the same rule and exe grouped here, the last at " +
+		wallUTC(f.LastRepeat)
 }
 
 func verdictText(v doc.Verdict) string {

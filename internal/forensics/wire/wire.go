@@ -31,8 +31,12 @@ const (
 	OpDatasetResume = "dataset_resume"
 	OpDatasetLs     = "dataset_ls"
 	OpDatasetRm     = "dataset_rm"
-	OpFindingsLs    = "findings_ls"
-	OpFinding       = "finding"
+	// OpDatasetBaselineStop ends the collecting dataset's baseline (detection follows, still
+	// collecting); OpDatasetBaselineRestart goes back to the baseline.
+	OpDatasetBaselineStop    = "dataset_baseline_stop"
+	OpDatasetBaselineRestart = "dataset_baseline_restart"
+	OpFindingsLs             = "findings_ls"
+	OpFinding                = "finding"
 	// OpPivot returns every record and the graph around one node across the dataset.
 	OpPivot   = "pivot"
 	OpRecords = "records"
@@ -50,6 +54,8 @@ type Request struct {
 	// RetentionSec: 0 = forensics.DefaultRetention.
 	RetentionSec int64 `json:"retention_sec,omitempty"`
 	MaxSize      int64 `json:"max_size,omitempty"`
+	// BaselineMaxSec: 0 = forensics.DefaultBaselineMax.
+	BaselineMaxSec int64 `json:"baseline_max_sec,omitempty"`
 
 	Finding int64       `json:"finding,omitempty"`
 	Episode string      `json:"episode,omitempty"`

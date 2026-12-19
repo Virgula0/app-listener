@@ -3,11 +3,14 @@ package analyze
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 )
 
 func TestAnalyze_FindingSavedOnce(t *testing.T) {
@@ -51,27 +54,85 @@ func TestAnalyze_FindingSavedOnce(t *testing.T) {
 	})
 }
 
-func TestAnalyze_HistoryReachesEpisodeStart(t *testing.T) {
+// "Known" means contacted in the baseline: an endpoint first seen in detection stays new, however
+// often detection meets it (detection never quietly becomes normal).
+func TestAnalyze_KnownMeansBaselineOnly(t *testing.T) {
 	f := newFixture(t)
+	f.phase(t, store.PhaseBaseline)
+	f.add(t, send(procA, exeA, t0, "9.9.9.9:443"))
+	f.phase(t, store.PhaseDetection)
 	start := t0 + 20*mn
 	recs := f.add(t,
-		send(procA, exeA, t0, "9.9.9.9:443"),
+		send(procB, exeA, start-10*mn, "5.5.5.5:443"),
 		secretRead(procA, exeA, start),
 		send(procA, exeA, start+sec, "9.9.9.9:443"),
 		send(procA, exeA, start+2*sec, "5.5.5.5:443"))
 	got := f.run(t, start, start+mn)
 	if len(got) != 1 {
-		t.Fatalf("%d findings, want 1 (9.9.9.9 was contacted 20 min earlier)", len(got))
+		t.Fatalf("%d findings, want 1 (9.9.9.9 is in the baseline, 5.5.5.5 only in detection)", len(got))
 	}
 	r := got[0].Reasons
 	if len(r) != 1 || r[0].Detector != rules.DetectorSecretThenNewEndpoint ||
 		!slices.Equal(r[0].Evidence, []int64{recs[1].ID, recs[3].ID}) {
 		t.Fatalf("reasons %+v: want the new-endpoint hit on 5.5.5.5", r)
 	}
-	w := r[0].Window
-	if w.From > t0 || w.To >= got[0].Episode.Start || w.To < start {
-		t.Fatalf("window %+v: want it to start by %d and end just before the episode start %d", w, t0,
-			got[0].Episode.Start)
+	if w := r[0].Window; w.From > t0-day || w.To != t0 {
+		t.Fatalf("window %+v: want the baseline's span, %d to %d", w, t0-day, t0)
+	}
+}
+
+// During the baseline nothing that needs one is claimed, but the rules that need no history still
+// fire: a stealer running while the baseline records is worth knowing about.
+func TestAnalyze_BaselineRaisesOnlyHistoryFreeRules(t *testing.T) {
+	f := newBaselineFixture(t)
+	f.add(t, secretRead(procA, exeA, t0), send(procA, exeA, t0+sec, "1.2.3.4:443"))
+	if got := f.run(t, t0, t0+mn); len(got) != 0 {
+		t.Fatalf("baseline raised %+v", detectors(got[0]))
+	}
+	f.add(t, deniedVia(procB, exeB, t0+2*mn, "open_by_handle_at"), deniedVia(procB, exeB, t0+2*mn+sec, "io_uring"),
+		deniedVia(procB, exeB, t0+2*mn+2*sec, "process_vm_readv"))
+	got := f.run(t, t0, t0+3*mn)
+	if len(got) != 1 || !slices.Equal(detectors(got[0]), []string{rules.DetectorBypassClasses}) {
+		t.Fatalf("baseline findings %+v, want the bypass rule alone", got)
+	}
+}
+
+// A detection phase with no baseline before it can't call anything new.
+func TestAnalyze_NoBaselineNoNoveltyClaim(t *testing.T) {
+	f := newBaselineFixture(t)
+	f.phase(t, store.PhaseDetection)
+	f.add(t, secretRead(procA, exeA, t0), send(procA, exeA, t0+sec, "1.2.3.4:443"))
+	if got := f.run(t, t0, t0+mn); len(got) != 0 {
+		t.Fatalf("no baseline, yet %+v", detectors(got[0]))
+	}
+}
+
+// A browser reads its profile and meets a new site every few seconds: one finding per exe, rule
+// and hour, the rest counted on it.
+func TestAnalyze_RepeatsGroupedIntoOneFinding(t *testing.T) {
+	f := newFixture(t)
+	const sites = 8
+	for i := range sites {
+		w := t0 + int64(i)*5*sec
+		f.add(t, secretRead(procA, exeA, w), send(procA, exeA, w+sec, "10.0.0."+strconv.Itoa(i+1)+":443"))
+	}
+	got := f.run(t, t0, t0+mn)
+	if len(got) != 1 {
+		t.Fatalf("%d findings, want 1", len(got))
+	}
+	if again := f.run(t, t0, t0+2*mn); len(again) != 0 {
+		t.Fatalf("a rerun saved %d more", len(again))
+	}
+	all := f.findings(t)
+	if len(all) != 1 || all[0].Repeats != sites-1 {
+		t.Fatalf("findings %d, repeats %d; want 1 finding with %d repeats", len(all), all[0].Repeats, sites-1)
+	}
+	// Another exe is its own finding; the same exe past the group window starts a new one.
+	f.add(t, secretRead(procB, exeB, t0+2*mn), send(procB, exeB, t0+2*mn+sec, "10.0.1.1:443"))
+	late := t0 + 2*time.Hour.Nanoseconds()
+	f.add(t, secretRead(procA, exeA, late), send(procA, exeA, late+sec, "10.0.2.1:443"))
+	if n := len(f.run(t, t0+2*mn, late+mn)); n != 2 {
+		t.Fatalf("%d new findings, want exe B's and exe A's next window's", n)
 	}
 }
 

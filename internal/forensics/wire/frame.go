@@ -24,6 +24,9 @@ const End = "END"
 // maxHeader bounds a header line ("FORENSICS 33554432", "OK 33554432") before its body is read.
 const maxHeader = 64
 
+// maxErrLine bounds an ERR line; WriteError truncates a longer reason to fit.
+const maxErrLine = 1024
+
 var (
 	// ErrEnd: the client sent END instead of a frame.
 	ErrEnd = errors.New("forensics: end of session")
@@ -50,9 +53,12 @@ func WriteResponse(w io.Writer, resp *Response) error {
 	return writeFrame(w, "OK", resp)
 }
 
-// WriteError sends "ERR <reason>\n", line breaks flattened.
+// WriteError sends "ERR <reason>\n", line breaks flattened, cut to maxErrLine.
 func WriteError(w io.Writer, reason string) error {
 	reason = strings.NewReplacer("\r", " ", "\n", " ").Replace(reason)
+	if limit := maxErrLine - len("ERR "); len(reason) > limit {
+		reason = strings.ToValidUTF8(reason[:limit], "")
+	}
 	_, err := io.WriteString(w, "ERR "+reason+"\n")
 	return err
 }
@@ -109,7 +115,7 @@ func RequestAfterHeader(r *bufio.Reader, header string) (*Request, error) {
 
 // ReadResponse reads one daemon frame; an ERR line comes back as *RemoteError.
 func ReadResponse(r *bufio.Reader) (*Response, error) {
-	line, err := ReadHeader(r)
+	line, err := readLine(r, maxErrLine)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +124,9 @@ func ReadResponse(r *bufio.Reader) (*Response, error) {
 	}
 	if reason, ok := strings.CutPrefix(line, "ERR "); ok {
 		return nil, &RemoteError{Reason: reason}
+	}
+	if len(line) > maxHeader {
+		return nil, fmt.Errorf("%w: header longer than %d bytes", ErrFrame, maxHeader)
 	}
 	n, err := frameLen(line, "OK")
 	if err != nil {
@@ -131,7 +140,9 @@ func ReadResponse(r *bufio.Reader) (*Response, error) {
 }
 
 // ReadHeader reads one header line of at most maxHeader bytes, newline stripped.
-func ReadHeader(r *bufio.Reader) (string, error) {
+func ReadHeader(r *bufio.Reader) (string, error) { return readLine(r, maxHeader) }
+
+func readLine(r *bufio.Reader, limit int) (string, error) {
 	var b []byte
 	for {
 		c, err := r.ReadByte()
@@ -144,8 +155,8 @@ func ReadHeader(r *bufio.Reader) (string, error) {
 		if c == '\n' {
 			return string(b), nil
 		}
-		if len(b) == maxHeader {
-			return "", fmt.Errorf("%w: header longer than %d bytes", ErrFrame, maxHeader)
+		if len(b) == limit {
+			return "", fmt.Errorf("%w: header longer than %d bytes", ErrFrame, limit)
 		}
 		b = append(b, c)
 	}

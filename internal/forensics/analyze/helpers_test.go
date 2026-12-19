@@ -16,6 +16,7 @@ const (
 	t0  = int64(1_800_000_000_000_000_000)
 	sec = int64(time.Second)
 	mn  = 60 * sec
+	day = 24 * 60 * mn
 )
 
 var (
@@ -24,6 +25,9 @@ var (
 	exeA   = forensics.InodeKey{Dev: 259, Ino: 1838}
 	exeB   = forensics.InodeKey{Dev: 259, Ino: 1700}
 	keyIno = forensics.InodeKey{Dev: 259, Ino: 77}
+
+	procIdle = forensics.ProcKey{BootID: "b1", PID: 2, StartTime: 1}
+	exeIdle  = forensics.InodeKey{Dev: 259, Ino: 2}
 )
 
 type fixture struct {
@@ -45,11 +49,49 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seg, err := st.OpenSegment(ctx, ds.ID)
+	seg, err := st.OpenSegment(ctx, ds.ID, store.PhaseBaseline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{st: st, ds: ds.ID, seg: seg.ID}
+	f := &fixture{st: st, ds: ds.ID, seg: seg.ID}
+	// A day-old baseline row: detection then has a baseline to judge "new" against.
+	f.add(t, rec(procIdle, exeIdle, forensics.KindLineage, "EXEC", t0-day))
+	f.phase(t, store.PhaseDetection)
+	return f
+}
+
+// newBaselineFixture is a dataset still in its baseline, with no rows yet.
+func newBaselineFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	ctx := context.Background()
+	ds, err := f.st.CreateDataset(ctx, store.DatasetConfig{Name: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Seal(ctx, f.seg); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := f.st.OpenSegment(ctx, ds.ID, store.PhaseBaseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ds, f.seg = ds.ID, seg.ID
+	return f
+}
+
+// phase seals the open segment and continues in a new one of phase.
+func (f *fixture) phase(t *testing.T, phase store.Phase) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.st.Seal(ctx, f.seg); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := f.st.OpenSegment(ctx, f.ds, phase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.seg = seg.ID
 }
 
 // add appends recs and returns them with their store IDs.

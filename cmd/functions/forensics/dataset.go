@@ -30,8 +30,33 @@ func newDatasetCmd() *cobra.Command {
 	}
 	start.Flags().String(flagName, "", "Dataset name (display only)")
 	start.Flags().String(flagRetention, "",
-		"Keep sealed segments this long: a Go duration or days, e.g. 90d, 36h (default 90d)")
-	c.AddCommand(start,
+		"Keep sealed detection segments this long: a Go duration or days, e.g. 90d, 36h (default 90d)")
+	start.Flags().String(flagBaselineMax, "",
+		"End the baseline after this much collection time: a Go duration or days (default 14d)")
+	baseline := &cobra.Command{
+		Use:   "baseline",
+		Short: "End the collecting dataset's baseline, or go back to it",
+		Args:  cobra.NoArgs,
+	}
+	baseline.AddCommand(
+		&cobra.Command{
+			Use:   "stop",
+			Short: "End the baseline: keep collecting, now judged against it (findings)",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return collecting(cmd, &wire.Request{Op: wire.OpDatasetBaselineStop})
+			},
+		},
+		&cobra.Command{
+			Use:   "restart",
+			Short: "Go back to recording the baseline (until baseline stop or its cap)",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return collecting(cmd, &wire.Request{Op: wire.OpDatasetBaselineRestart})
+			},
+		},
+	)
+	c.AddCommand(start, baseline,
 		&cobra.Command{
 			Use:   "stop",
 			Short: "Seal the segment being collected (hash + HMAC)",
@@ -70,6 +95,13 @@ func runDatasetStart(cmd *cobra.Command, _ []string) error {
 		}
 		req.RetentionSec = int64(d / time.Second)
 	}
+	if v, _ := cmd.Flags().GetString(flagBaselineMax); v != "" {
+		d, err := parseSpan(v)
+		if err != nil {
+			return fmt.Errorf("--%s: %w", flagBaselineMax, err)
+		}
+		req.BaselineMaxSec = int64(d / time.Second)
+	}
 	return collecting(cmd, req)
 }
 
@@ -77,7 +109,8 @@ func runDatasetResume(cmd *cobra.Command, args []string) error {
 	return collecting(cmd, &wire.Request{Op: wire.OpDatasetResume, Dataset: args[0]})
 }
 
-// collecting runs start or resume and names the dataset and segment now being collected.
+// collecting runs start, resume or a baseline switch and names the dataset and the segment (with
+// its phase) now being collected.
 func collecting(cmd *cobra.Command, req *wire.Request) error {
 	resp, err := exchange(cmd, req)
 	if err != nil {
@@ -86,7 +119,8 @@ func collecting(cmd *cobra.Command, req *wire.Request) error {
 	if resp.Dataset == nil || resp.Segment == nil {
 		return errors.New("the daemon answered without the dataset and segment")
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "collecting dataset %s, segment %d\n", datasetLabel(resp.Dataset), resp.Segment.ID)
+	fmt.Fprintf(cmd.OutOrStdout(), "collecting dataset %s, %s segment %d\n", datasetLabel(resp.Dataset),
+		resp.Segment.Phase, resp.Segment.ID)
 	return nil
 }
 
@@ -129,16 +163,16 @@ func runDatasetLs(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tID\tCREATED\tSEGMENTS\tROWS\tSIZE\tHASH\tOPEN\tPRUNED")
+	fmt.Fprintln(tw, "NAME\tID\tCREATED\tPHASE\tBASELINE\tSEGMENTS\tROWS\tSIZE\tHASH\tOPEN\tPRUNED")
 	for i := range resp.Datasets {
 		d := &resp.Datasets[i]
 		open := "-"
 		if d.Open != 0 {
 			open = strconv.FormatInt(d.Open, 10)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%d\n", clean(d.Config.Name), clean(d.ID),
-			d.Created.Local().Format("2006-01-02 15:04"), d.Segments, d.Rows, humanSize(d.Size),
-			clean(d.Hash), open, d.Pruned)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s/%s\t%d\t%d\t%s\t%s\t%s\t%d\n", clean(d.Config.Name), clean(d.ID),
+			d.Created.Local().Format("2006-01-02 15:04"), d.Phase, humanSpan(time.Duration(d.BaselineSec)*time.Second),
+			humanSpan(d.Config.BaselineMax()), d.Segments, d.Rows, humanSize(d.Size), clean(d.Hash), open, d.Pruned)
 	}
 	return tw.Flush()
 }
@@ -149,4 +183,20 @@ func runDatasetRm(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "removed dataset %s\n", clean(args[0]))
 	return nil
+}
+
+// humanSpan is d in days and hours, or hours and minutes under a day ("14d", "1d12h", "2h5m").
+func humanSpan(d time.Duration) string {
+	day := 24 * time.Hour
+	if d >= day {
+		days, rest := d/day, (d%day)/time.Hour
+		if rest == 0 {
+			return strconv.FormatInt(int64(days), 10) + "d"
+		}
+		return strconv.FormatInt(int64(days), 10) + "d" + strconv.FormatInt(int64(rest), 10) + "h"
+	}
+	if d < time.Minute {
+		return "0m"
+	}
+	return strings.TrimSuffix(d.Truncate(time.Minute).String(), "0s")
 }
