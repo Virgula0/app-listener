@@ -187,3 +187,32 @@ func TestResolve_GuardRecordTrailingExit(t *testing.T) {
 		t.Fatalf("a guard record past ReceiveLag resolved to %+v, want it unresolved", rs[3].Proc)
 	}
 }
+
+func TestEdgeTypeOf_MatchesBuilder(t *testing.T) {
+	fork := lineage(1, "FORK", 10, 200, 5)
+	fork.Parent = forensics.ProcKey{BootID: boot, PID: 100, StartTime: 1}
+	denied := guardRead(5, 50, 200, forensics.OutcomeDenied)
+	gate := guardRead(6, 60, 200, forensics.OutcomeDenied)
+	gate.Op, gate.Reason, gate.File, gate.Path = "PTRACE", "PTRACE", forensics.InodeKey{}, ""
+	splice := guardRead(7, 70, 200, forensics.OutcomeAllowed)
+	splice.Kind, splice.Hook = forensics.KindFile, "do_splice"
+	recs := []forensics.Record{fork, lineage(2, "EXEC", 20, 200, 5), guardRead(3, 30, 200, forensics.OutcomeAllowed),
+		netSend(4, 40, 200, 5, 9), denied, gate, splice}
+	g := Build(recs, DefaultClassify)
+	byID := map[int64]*forensics.Record{}
+	for i := range recs {
+		byID[recs[i].ID] = &recs[i]
+	}
+	seen := 0
+	for _, e := range g.Edges {
+		for _, id := range e.Events {
+			seen++
+			if got := EdgeTypeOf(byID[id]); got != e.Type {
+				t.Errorf("record %d: EdgeTypeOf = %q, builder edge %q", id, got, e.Type)
+			}
+		}
+	}
+	if seen != len(recs) {
+		t.Fatalf("edges cite %d records, want %d", seen, len(recs))
+	}
+}

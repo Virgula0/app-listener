@@ -14,7 +14,7 @@ import (
 )
 
 // SchemaVersion is the migration level Open brings the database to.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 var (
 	ErrNotFound = errors.New("forensics: not found")

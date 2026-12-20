@@ -26,6 +26,40 @@ var copyHooks = map[string]bool{
 	"do_sendfile": true, "splice_file_to_pipe": true, "vfs_copy_file_range": true,
 }
 
+// EdgeTypeOf is the edge type r makes in a graph ("" when none), ignoring its endpoints.
+func EdgeTypeOf(r *forensics.Record) EdgeType {
+	switch {
+	case r.Kind == forensics.KindLineage:
+		switch {
+		case r.Op == "EXEC" && !r.Exe.IsZero():
+			return EdgeExec
+		case r.Op == "FORK" && r.Parent.PID != 0:
+			return EdgeFork
+		}
+		return ""
+	case r.Outcome == forensics.OutcomeDenied:
+		if GateOf(r) != "" {
+			return EdgeGate
+		}
+		return EdgeDenied
+	case r.Kind == forensics.KindNet:
+		return netEdges[r.Op]
+	}
+	return fileEdgeType(r)
+}
+
+// fileEdgeType: unmapped ops (MKNOD, ...) keep their op as the edge type.
+func fileEdgeType(r *forensics.Record) EdgeType {
+	typ, ok := fileEdges[r.Op]
+	if !ok {
+		typ = EdgeType(r.Op)
+	}
+	if copyHooks[r.Hook] && (typ == EdgeRead || typ == EdgeWrite) {
+		typ = EdgeCopy
+	}
+	return typ
+}
+
 type edgeKey struct {
 	src, dst     NodeID
 	typ          EdgeType
@@ -137,10 +171,10 @@ func (b *builder) edgeFor(r *forensics.Record, k *edgeKey) bool {
 }
 
 func (b *builder) lineageEdge(r *forensics.Record, k *edgeKey) bool {
-	switch {
-	case r.Op == "EXEC" && !r.Exe.IsZero():
+	switch EdgeTypeOf(r) {
+	case EdgeExec:
 		k.typ, k.dst = EdgeExec, ExeID(r.Exe)
-	case r.Op == "FORK" && r.Parent.PID != 0:
+	case EdgeFork:
 		parent := ProcID(r.Parent)
 		b.node(parent, NodeProc, "pid["+strconv.FormatUint(uint64(r.Parent.PID), 10)+"]", r.Wall)
 		k.typ, k.src, k.dst = EdgeFork, parent, k.src
@@ -187,15 +221,8 @@ func (b *builder) netEdge(r *forensics.Record, k *edgeKey) bool {
 	return true
 }
 
-// fileEdge: unmapped ops (MKNOD, ...) keep their op as the edge type.
 func (b *builder) fileEdge(r *forensics.Record, k *edgeKey) bool {
-	typ, ok := fileEdges[r.Op]
-	if !ok {
-		typ = EdgeType(r.Op)
-	}
-	if copyHooks[r.Hook] && (typ == EdgeRead || typ == EdgeWrite) {
-		typ = EdgeCopy
-	}
+	typ := fileEdgeType(r)
 	k.typ = typ
 	switch {
 	case typ == EdgeUnixConnect && r.Path != "":
