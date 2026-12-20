@@ -148,6 +148,10 @@ func TestService_ReportMatchesStoredFinding(t *testing.T) {
 	if err := json.Unmarshal(resp.Report, &got); err != nil {
 		t.Fatal(err)
 	}
+	if got.Features == nil || stored.Features != nil {
+		t.Fatalf("features: report %v, stored %v (computed per report, never stored)", got.Features, stored.Features)
+	}
+	got.Features = nil
 	if !reflect.DeepEqual(&got, stored) {
 		t.Fatalf("report\n%+v\nwant the stored finding\n%+v", got, *stored)
 	}

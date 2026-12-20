@@ -668,5 +668,29 @@
         "outcome": "allowed"
       }
     }
-  ]
+  ],
+  "features": {
+    "schema": 1,
+    "hash": "aeece30a",
+    "values": [
+      {
+        "name": "secret_bytes_read",
+        "group": "file",
+        "raw": 411,
+        "value": 6.0210233
+      },
+      {
+        "name": "read_to_send_ms",
+        "group": "causal",
+        "raw": 282,
+        "value": 5.645447
+      },
+      {
+        "name": "exe_unseen",
+        "group": "identity",
+        "raw": 0,
+        "value": 0
+      }
+    ]
+  }
 }

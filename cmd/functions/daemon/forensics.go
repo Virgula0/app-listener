@@ -37,7 +37,9 @@ var analyzePulse = pulse.New(time.Minute)
 // vars so tests can swap them.
 var (
 	analyzeRun  collector.AnalyzeFunc = analyze.Run
-	newAnalysis                       = func(st store.Store) wire.Handler { return analyze.NewService(st) }
+	newAnalysis                       = func(st store.Store) wire.Handler {
+		return analyze.NewService(st, analyze.WithExeContext(newExeContext))
+	}
 )
 
 // forensicsService is the daemon side of `app-listener forensics`. It opens forensics.db on first

@@ -138,6 +138,11 @@ func sampleFinding() *doc.Finding {
 		SuggestedRule: "deny resource ssh for /usr/bin/node (259:1838)",
 		Graph:         graph.Graph{Nodes: nodes, Edges: edges},
 		Timeline:      timeline,
+		Features: &doc.EpisodeFeatures{Schema: 1, Hash: "aeece30a", Values: []doc.FeatureValue{
+			{Name: "secret_bytes_read", Group: "file", Raw: 411, Value: 6.0210233},
+			{Name: "read_to_send_ms", Group: "causal", Raw: 282, Value: 5.645447},
+			{Name: "exe_unseen", Group: "identity", Raw: 0, Value: 0},
+		}},
 	}
 }
 

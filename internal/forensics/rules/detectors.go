@@ -427,3 +427,28 @@ func stagingWrites(ev []forensics.Record, o *Options) []Hit {
 	}
 	return hits
 }
+
+// DenialClasses is the bypass class of every denied record in ev that has one: its own
+// (BypassClass), or the monitor record's it pairs with (a denied copy or io_uring read).
+func DenialClasses(ev []forensics.Record) map[int64]string {
+	out := probeDenials(ev)
+	for i := range ev {
+		if c := BypassClass(&ev[i]); c != "" {
+			out[ev[i].ID] = c
+		}
+	}
+	return out
+}
+
+// SecretReadBytes totals ev's secret reads as the staging rule does (a splice's twin READ once, an
+// unsized tail of a sized read ignored); known is false when some read's size is unknown.
+func SecretReadBytes(ev []forensics.Record, classify graph.ClassifyFunc) (bytes int64, known bool) {
+	var reads sizeSum
+	twins := spliceTwins{}
+	for i := range ev {
+		if r := &ev[i]; graph.IsSecretRead(r, classify) && !twins.twin(r) {
+			reads.add(r)
+		}
+	}
+	return reads.bytes, len(reads.ids) > 0 && !reads.unknown()
+}

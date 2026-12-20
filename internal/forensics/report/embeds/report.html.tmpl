@@ -72,5 +72,13 @@ svg line{stroke:#ccc}
 <tr><th>src</th><th>dst</th><th>type</th><th>outcome</th><th>hook</th><th>reason</th><th>first (UTC)</th><th>last (UTC)</th><th>count</th><th>bytes</th><th>events</th></tr>
 {{range .Edges}}<tr><td><code>{{.Src}}</code></td><td><code>{{.Dst}}</code></td><td>{{.Type}}</td><td class="{{.Class}}">{{.Outcome}}</td><td>{{.Hook}}</td><td>{{.Reason}}</td><td>{{.First}}</td><td>{{.Last}}</td><td>{{.Count}}</td><td>{{.Bytes}}</td><td>{{range .Events}}<a href="#r{{.}}">#{{.}}</a> {{end}}</td></tr>
 {{end}}</table>
+{{if .FeatureSchema}}
+<h2>Features (schema v{{.FeatureSchema}})</h2>
+<p class="meta">What the episode looks like to the models: each value is computed from the events above and the dataset's baseline.</p>
+<table>
+<tr><th>feature</th><th>group</th><th>raw</th><th>encoded</th></tr>
+{{range .Features}}<tr><td>{{.Name}}</td><td>{{.Group}}</td><td>{{.Raw}}</td><td>{{.Value}}</td></tr>
+{{end}}</table>
+{{end}}
 </body>
 </html>

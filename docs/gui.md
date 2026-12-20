@@ -279,7 +279,7 @@ dataset stays on the command line (`forensics dataset start`).
 | The findings list: **Sort** (newest first, highest score first), **Min. severity**, **Source**, **Verdict**, exe and resource filters, then **Apply** | `forensics findings ls --severity S` |
 | Selecting a finding: its **Graph**, **Lineage**, **Timeline** and **Explain** tabs | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
-| **Export...** (HTML, CSV, JSON, YAML) | `forensics report finding N --format F -o FILE` |
+| **Export...** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
 | **Export dataset...** under the filters: the shown finding's dataset, else the first listed one's (editable) | `forensics report dataset ID --format F -o FILE` |
 
 The exe filter takes the executable's `dev:ino` (as the findings show it), never a path: a path

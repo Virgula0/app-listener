@@ -29,6 +29,7 @@ var (
 		"resource", "endpoint", "proto", "domain", "bytes", colOutcome, "hook", "reason", "count")
 	csvEdgeHeader = csvHeader("src", "dst", "type", colOutcome, "hook", "reason",
 		"first_ts", "last_ts", "count", "bytes", "bytes_known", "events")
+	csvFeatureHeader = csvHeader("name", "group", "raw", "value")
 )
 
 func renderCSV(f *doc.Finding) ([]byte, error) {
@@ -47,6 +48,13 @@ func renderCSV(f *doc.Finding) ([]byte, error) {
 	write(append([]string(nil), csvEdgeHeader...))
 	for _, e := range f.Graph.Edges {
 		write(csvEdgeRow(e))
+	}
+	if f.Features != nil {
+		write(append([]string(nil), csvFeatureHeader...))
+		for _, v := range f.Features.Values {
+			write([]string{"feature", v.Name, v.Group, strconv.FormatFloat(v.Raw, 'g', -1, 64),
+				strconv.FormatFloat(float64(v.Value), 'g', -1, 32)})
+		}
 	}
 	w.Flush()
 	return b.Bytes(), w.Error()

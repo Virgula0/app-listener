@@ -58,7 +58,7 @@ func TestReport_FormatsAgree(t *testing.T) {
 			require.NoError(t, json.Unmarshal(viaJSON, &fromYAML))
 			require.Equal(t, fromJSON, fromYAML, "json and yaml disagree")
 
-			recs, edges := parseCSV(t, render(t, in, FormatCSV))
+			recs, edges, feats := parseCSV(t, render(t, in, FormatCSV))
 			wantRecs := make([]forensics.Record, len(fromJSON.Timeline))
 			for i, e := range fromJSON.Timeline {
 				wantRecs[i] = e.Record
@@ -69,6 +69,11 @@ func TestReport_FormatsAgree(t *testing.T) {
 				wantEdges[i] = *e
 			}
 			require.Equal(t, wantEdges, edges, "json and csv edges disagree")
+			var wantFeats []doc.FeatureValue
+			if fromJSON.Features != nil {
+				wantFeats = fromJSON.Features.Values
+			}
+			require.Equal(t, wantFeats, feats, "json and csv features disagree")
 		})
 	}
 }
@@ -179,7 +184,7 @@ func TestWriteFile(t *testing.T) {
 }
 
 // parseCSV reads the events and edges tables back, undoing the formula guard.
-func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge) {
+func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge, []doc.FeatureValue) {
 	t.Helper()
 	r := csv.NewReader(bytes.NewReader(data))
 	r.FieldsPerRecord = -1
@@ -189,6 +194,7 @@ func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge) {
 		header []string
 		recs   []forensics.Record
 		edges  []graph.Edge
+		feats  []doc.FeatureValue
 	)
 	for _, row := range rows {
 		for i, c := range row {
@@ -210,11 +216,18 @@ func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge) {
 			recs = append(recs, csvRecord(t, cell))
 		case "edge":
 			edges = append(edges, csvEdge(t, cell))
+		case "feature":
+			raw, err := strconv.ParseFloat(cell["raw"], 64)
+			require.NoError(t, err)
+			val, err := strconv.ParseFloat(cell["value"], 32)
+			require.NoError(t, err)
+			feats = append(feats, doc.FeatureValue{Name: cell["name"], Group: cell["group"], Raw: raw,
+				Value: float32(val)})
 		default:
 			t.Fatalf("unknown table %q", row[0])
 		}
 	}
-	return recs, edges
+	return recs, edges, feats
 }
 
 func csvRecord(t *testing.T, c map[string]string) forensics.Record {
@@ -285,4 +298,18 @@ func TestReport_RepeatsShownInEveryFormat(t *testing.T) {
 	require.Contains(t, string(render(t, f, FormatHTML)), "7 similar hit(s) of the same rule and exe grouped here")
 	require.Contains(t, string(render(t, f, FormatJSON)), `"repeats": 7`)
 	require.Contains(t, string(render(t, f, FormatYAML)), "repeats: 7")
+}
+
+func TestReport_FeaturesInEveryFormat(t *testing.T) {
+	f := sampleFinding()
+	html := string(render(t, f, FormatHTML))
+	require.Contains(t, html, "<h2>Features (schema v1)</h2>")
+	require.Contains(t, html, "<td>secret_bytes_read</td><td>file</td><td>411</td>")
+	_, _, feats := parseCSV(t, render(t, f, FormatCSV))
+	require.Equal(t, f.Features.Values, feats)
+
+	f.Features = nil
+	require.NotContains(t, string(render(t, f, FormatHTML)), "Features (schema")
+	_, _, feats = parseCSV(t, render(t, f, FormatCSV))
+	require.Empty(t, feats)
 }

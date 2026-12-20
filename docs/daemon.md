@@ -315,6 +315,10 @@ default) and switches the dataset to detection. Each new finding is logged once:
 DAEMON FINDING  id=12  severity=high  dataset=...  detectors=...  lineage=bash>curl  tags=...  fact=...
 ```
 
+A finding or episode report also states the episode's [features](forensics.md#features). For
+them the daemon reads its guards' whitelist, confinement and supersede tables (only reads them), and
+opens each executable's path `O_PATH` (no content) to check it still names the same inode.
+
 The store is `/var/lib/app-listener/forensics/forensics.db` (0600, in a 0700 directory). Like the
 ledger it discloses protected paths, so the daemon guards the directory with an empty whitelist
 before it opens or creates the database: no other process, root included, can read, write or create

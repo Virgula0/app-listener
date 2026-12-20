@@ -40,6 +40,23 @@ type History interface {
 	ReadResource(exe forensics.InodeKey, resource string) bool
 }
 
+// Baseline is History plus the facts the episode features rest on, over the same Window.
+type Baseline interface {
+	History
+	// FirstSeen is exe's first record.
+	FirstSeen(exe forensics.InodeKey) (wall int64, ok bool)
+	// SeenEndpointAny: any exe contacted endpoint.
+	SeenEndpointAny(endpoint string) bool
+	SeenDomain(domain string) bool
+	// ResourceFiles is how many distinct files of resource were read.
+	ResourceFiles(resource string) int
+	// Execs counts parent-exe processes exec'ing child, all execs under parent, and parent's
+	// distinct children.
+	Execs(parent, child forensics.InodeKey) (pair, fromParent, children int)
+	// ExecTotals counts every exec with a known parent exe, and the distinct parent exes.
+	ExecTotals() (execs, parents int)
+}
+
 // Options tune Evaluate. nil History: only the episode's own earlier contacts count as seen, and
 // hits carry no window (so no "never seen" claim can be made).
 type Options struct {

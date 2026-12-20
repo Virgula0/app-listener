@@ -13,6 +13,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/report"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
@@ -33,11 +34,27 @@ const (
 type Service struct {
 	st     store.Store
 	budget int
+	exeCtx func() features.ExeContext
 }
 
 var _ wire.Handler = (*Service)(nil)
 
-func NewService(st store.Store) *Service { return &Service{st: st, budget: frameBudget} }
+// ServiceOption configures NewService.
+type ServiceOption func(*Service)
+
+// WithExeContext gives reports' features a per-report exe lookup (trust, placement, category);
+// without one those columns are unknown.
+func WithExeContext(fn func() features.ExeContext) ServiceOption {
+	return func(s *Service) { s.exeCtx = fn }
+}
+
+func NewService(st store.Store, opts ...ServiceOption) *Service {
+	s := &Service{st: st, budget: frameBudget}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
 
 // requestError is a refusal worded for the client; any other failure is reported as storeError.
 type requestError struct{ msg string }
@@ -394,6 +411,9 @@ func (s *Service) report(ctx context.Context, req *wire.Request) (*wire.Response
 		return nil, refuse("report needs a finding, an episode or a dataset")
 	}
 	if err != nil {
+		return nil, err
+	}
+	if f.Features, err = s.episodeFeatures(ctx, f); err != nil {
 		return nil, err
 	}
 	body, err := report.Render(f, format)

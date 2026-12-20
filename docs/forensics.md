@@ -296,6 +296,9 @@ sudo app-listener forensics report dataset 3f2a... --format csv -o dataset.csv
 An episode id is in a finding's json, yaml or html report. Every format is built from the same
 document, so no two of them can state different things.
 
+A finding or episode report also carries the episode's [features](#features): a `features` block
+in json and yaml, a `feature` table in csv, a table at the end of the html.
+
 A dataset report holds:
 
 - the dataset's settings and sizes, and which segment is still collecting;
@@ -317,6 +320,41 @@ backlog full` drops on the open segment. The command shows the check's progress.
 The file is written with mode `0600` and owned by root, since a report discloses protected paths;
 an existing regular file is replaced atomically. A symlink at `FILE` or at any folder on its path
 is refused, so a planted link cannot redirect the root write.
+
+## Features
+
+The models of a later release score episodes, not raw events, so each episode is also described
+as a fixed list of numbers: its **features**. A finding or episode report shows them, each with
+its raw value (a count, bytes, milliseconds, a share) and the value a model reads (the log of a
+count, so a burst does not dwarf everything else). The list is versioned (schema v1, 78 values);
+a model records the version it was trained on and refuses any other.
+
+| Group | What it measures |
+|---|---|
+| identity | whether a baseline exists; how long ago the baseline first saw the root's executable, or that it never did; the whitelist state of the executables that touched a resource (allowed, blocked, unlisted, confined); a superseded executable in the tree; one that root did not place, one in a home directory, one run from `/tmp` or `/dev/shm`, or one with no name (a memfd, or deleted after it ran); how rarely the root's parent executable started it during the baseline; the tree's depth and size; whether it runs as root or a system user |
+| file | resources and guarded files touched; secret bytes and files read, and at what rate; the largest share of a resource's baseline files read at once; stats and directory listings; writes, renames, unlinks and maps in guarded trees; reads of a resource the executable never read in the baseline |
+| denial | refusals in total and per bypass class (plain open, btrfs ioctl, open by handle, io_uring, ptrace, process memory, copy syscalls, raw block device, core dump); distinct classes; the most refusals within one second; suspect launches (`PRELOADED`, `LAUNCH`, `ARGV`) |
+| network | connects and endpoints; endpoints new for this executable and new to every executable; bytes sent and received; DNS lookups and new names; ports outside 22, 53, 80, 443 and 853; connects to a guarded unix socket (an agent) |
+| causal | the shortest time from a secret read to a contact, and whether it is exact; bytes sent within a minute of a read, and their ratio to the bytes read; programs started after the first read, and whether one is a shell, interpreter, downloader, archiver or encoder; whether the deterministic rules match (new endpoint after a read, a staging write, an executable deleting itself) |
+
+How they are computed:
+
+- Identities are inode keys. A path only says where a file was when it ran.
+- "New" and "rare" are judged against the baseline segments before the episode. Without a
+  baseline, nothing is new, and the `has_baseline` value says so.
+- No value depends on the time of day or the day of the week: only intervals between events.
+- A value that may be missing has a `has_*` value next to it. A missing value is 0 with its
+  `has_*` at 0, never a guess.
+- Repeated events stored as one row count as many as they were.
+- Whitelist state, placement and categories come from the running daemon when the report is
+  made, not from when the episode happened. The whitelist state is read from the guards' own
+  tables, so a binary that was replaced and demoted shows as blocked, not as whitelisted. "Root
+  placed" is stated only when the executable's path still opens the same inode; otherwise it is
+  unknown. Categories match known programs (`sh`, `python3`, `curl`, `tar`, `base64`, ...) by the
+  inode root installed, never by name.
+
+Schema v1 leaves out what a later version will add: the terminal and cgroup a process ran in
+(not recorded yet), and the sequence likelihoods of the phase 3 Markov model.
 
 ## Limitations
 

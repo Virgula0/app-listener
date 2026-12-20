@@ -32,7 +32,12 @@ type htmlView struct {
 	Timeline                                     timelineView
 	Events                                       []eventView
 	Edges                                        []edgeView
+	// FeatureSchema is 0 without features.
+	FeatureSchema int
+	Features      []featureView
 }
+
+type featureView struct{ Name, Group, Raw, Value string }
 
 type factView struct {
 	Text, Outcome, Class, Time string
@@ -103,6 +108,13 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 			Hook: shown(e.Hook), Reason: shown(e.Reason), First: wallUTC(e.FirstTS),
 			Last: wallUTC(e.LastTS), Count: strconv.FormatUint(e.Count, 10),
 			Bytes: bytesText(e.Bytes, e.BytesKnown), Events: e.Events})
+	}
+	if f.Features != nil {
+		v.FeatureSchema = f.Features.Schema
+		for _, x := range f.Features.Values {
+			v.Features = append(v.Features, featureView{Name: shown(x.Name), Group: shown(x.Group),
+				Raw: strconv.FormatFloat(x.Raw, 'g', -1, 64), Value: strconv.FormatFloat(float64(x.Value), 'g', 6, 32)})
+		}
 	}
 	var b bytes.Buffer
 	if err := htmlTemplate.Execute(&b, v); err != nil {

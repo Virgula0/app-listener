@@ -109,4 +109,21 @@ type Finding struct {
 	// (instead of a finding each); LastRepeat is the newest one's episode start (wall ns).
 	Repeats    int   `json:"repeats,omitempty"`
 	LastRepeat int64 `json:"last_repeat,omitempty"`
+	// Features is the episode's feature vector, computed for a report and never stored.
+	Features *EpisodeFeatures `json:"features,omitempty"`
+}
+
+// EpisodeFeatures is one episode's features (features.Schema order), with the schema they follow.
+type EpisodeFeatures struct {
+	Schema int            `json:"schema"`
+	Hash   string         `json:"hash"`
+	Values []FeatureValue `json:"values"`
+}
+
+// FeatureValue is one column: its raw value (a count, bytes, ms, a share) and the model's encoding.
+type FeatureValue struct {
+	Name  string  `json:"name"`
+	Group string  `json:"group"`
+	Raw   float64 `json:"raw"`
+	Value float32 `json:"value"`
 }

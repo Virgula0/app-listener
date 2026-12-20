@@ -2738,3 +2738,12 @@ func (s *IntegrationSuite) testFdGateHooks(rootOnTmpfs bool) {
 func (s *IntegrationSuite) TestGuard_FdOps_GatedHooksDeny_OverlayRoot() { s.testFdGateHooks(false) }
 
 func (s *IntegrationSuite) TestGuard_FdOps_GatedHooksDeny_TmpfsRoot() { s.testFdGateHooks(true) }
+
+// guard.TrustSnapshot (forensics features) reads live whitelist and blacklist rows from the shared
+// maps and sees them go when their guard stops.
+func (s *IntegrationSuite) TestGuard_TrustSnapshotReadsRows() {
+	c := s.newGuardTestContainer()
+	// pooled: terminated at suite end
+
+	s.runGuardTest(c, "TestTrustSnapshotReadsRows")
+}
