@@ -308,7 +308,8 @@ the open segment while every guard still enforces.
 The deterministic rules run every minute over the open segment and once more when it is sealed.
 A "new endpoint" is judged against the baseline segments only, and only for activity in detection
 (see [forensics](forensics.md#baseline-and-detection)). The same tick ends a baseline that reached
-its cap. Each new finding is logged once:
+its cap (7 days of baseline collection by default, or half the dataset's size cap, 16 GiB by
+default) and switches the dataset to detection. Each new finding is logged once:
 
 ```
 DAEMON FINDING  id=12  severity=high  dataset=...  detectors=...  lineage=bash>curl  tags=...  fact=...

@@ -344,6 +344,31 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | JetBrains IDEs, Sublime Text, `pi`, `opencode`, `codex` | `installPlugins`, `installFrontendPlugins`, `ideScript`, `mcpServer`, `inspect`, `qodana`, `duplocate`, `dump-shared-index`, the remote development hosts (`remoteDevHost`, `serverMode`, `splitMode`, `cwmHost`); `subl --command`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE, run commands from Sublime's palette; keep these in the app's own config |
 | Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
 
+## Forensics
+
+[Forensics](forensics.md) findings are leads to investigate, not proof. Its own list of what it
+can and can't see is in [forensics limitations](forensics.md#limitations).
+
+- **Correlation, not content.** A finding rests on what the kernel reported and when: "read 411 B
+  of the key, then sent 4.1 KB to a new endpoint 282 ms later". The bytes sent are never read, so
+  whether the key was in them can't be known, and a secret sent through a process the collection
+  doesn't watch leaves no trail.
+- **What is watched.** The guarded resources, every process that touched one or was denied
+  anywhere, its children, the files they write afterwards, and their network activity, up to
+  4096 executables per segment. Activity outside that set isn't recorded at all.
+- **Root.** As with [Root](#root) above, root can stop the daemon or keep events from ever reaching
+  it. The segment HMAC proves that no stored row changed after it was written, not that every
+  event was recorded.
+- **Programs that talk to many hosts.** A program that reached at least 32 endpoints during the
+  baseline (a browser) raises no new-endpoint finding while it reads only what it read in the
+  baseline. A compromised browser sending its own profile out therefore stays silent; reading
+  `~/.ssh` would still raise one.
+- **Load.** Under a burst of activity the kernel probes can drop events. Every loss is counted and
+  logged per segment, but a segment with drops may miss the events a finding would have rested on.
+- **Two denials counted under the wrong class.** A denied `open_by_handle_at` is not counted as a
+  bypass class, and inside a pid namespace a denied `/proc/<pid>/mem` open counts as `ptrace`
+  ([details](forensics.md#limitations)). Both are still denied.
+
 ## Project status
 
 This is a vibe-coding experiment, coded mainly with DeepSeek V4 Flash and Claude Code. It is not
