@@ -2,6 +2,7 @@ package rules
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"time"
 
@@ -296,17 +297,41 @@ func selfDelete(ev []forensics.Record, o *Options) []Hit {
 	return hits
 }
 
-// sizeSum totals records' bytes; unknown once any record's size was not reported.
+// sizeSum totals records' bytes. A record without a size counts as unknown only when its process
+// has no sized record of that file: an end-of-file read (0 bytes) and the guard's unsized copy of a
+// monitor read are the same calls' tail, not lost bytes. Keyed by pid, since the guard's records
+// may lack the start time.
 type sizeSum struct {
-	ids     []int64
-	bytes   int64
-	unknown bool
+	ids   []int64
+	bytes int64
+	sized map[pidFile]bool
 }
 
 func (s *sizeSum) add(r *forensics.Record) {
 	s.ids = append(s.ids, r.ID)
-	s.bytes += r.Bytes
-	s.unknown = s.unknown || r.Bytes <= 0
+	if s.sized == nil {
+		s.sized = map[pidFile]bool{}
+	}
+	k := pidFile{r.Proc.BootID, r.Proc.PID, r.File}
+	if r.Bytes > 0 {
+		s.bytes += r.Bytes
+		s.sized[k] = true
+	} else if !s.sized[k] {
+		s.sized[k] = false
+	}
+}
+
+func (s *sizeSum) unknown() bool {
+	for _, sized := range s.sized {
+		if !sized {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *sizeSum) clone() sizeSum {
+	return sizeSum{ids: slices.Clone(s.ids), bytes: s.bytes, sized: maps.Clone(s.sized)}
 }
 
 // staged is one file's writes and the secret reads that preceded its first write.
@@ -314,7 +339,7 @@ type staged struct{ reads, writes sizeSum }
 
 func (f *staged) matches(o *Options) bool {
 	s, w := float64(f.reads.bytes), float64(f.writes.bytes)
-	return !f.reads.unknown && !f.writes.unknown && w >= s*o.StagingMinRatio && w <= s*o.StagingMaxRatio
+	return !f.reads.unknown() && !f.writes.unknown() && w >= s*o.StagingMinRatio && w <= s*o.StagingMaxRatio
 }
 
 func isStagingWrite(r *forensics.Record, o *Options) bool {
@@ -383,7 +408,7 @@ func stagingWrites(ev []forensics.Record, o *Options) []Hit {
 		case len(reads.ids) > 0 && isStagingWrite(r, o):
 			f := files[r.File]
 			if f == nil {
-				f = &staged{reads: sizeSum{ids: slices.Clone(reads.ids), bytes: reads.bytes, unknown: reads.unknown}}
+				f = &staged{reads: reads.clone()}
 				files[r.File] = f
 				order = append(order, f)
 			}

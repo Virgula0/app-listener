@@ -183,3 +183,28 @@ func (s *IntegrationSuite) TestCollector_PathlessExeAttribution() {
 		"and hook='vfs_unlink'", dDev, dIno, dDev, dIno)),
 		"the exe's unlink of itself carries no kernel file key: %s", s.forensicsRows(c, dDev, dIno))
 }
+
+// A whitelisted reader that copies the secret outside every resource leaves that write in the
+// dataset (the staging trail) and raises staging-write; a write by a process that touched nothing
+// is not collected.
+func (s *IntegrationSuite) TestCollector_TaintedWriteOutsideResources() {
+	c := s.startForensicsDaemon("")
+	defer c.Terminate(s.ctx)
+	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
+		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
+	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
+	code, out = s.exec(c, []string{"sh", "-c", fwdListed + " SECRET /protected/secret > /tmp/stage && echo other > /tmp/other"})
+	s.Require().Equalf(0, code, "staging copy: %s", out)
+	time.Sleep(2 * time.Second)
+	sealed := s.stopForensicsDaemon(c)
+
+	staged := s.forensicsCount(c, "select count(*) from record_text where kind=1 and op='WRITE' and "+
+		"path='/tmp/stage' and comm='grep' and file_ino != 0")
+	s.Require().NotEqualf("0", staged, "grep's write of the secret to /tmp/stage was not collected: %s\n%s",
+		s.forensicsCount(c, "select kind||' '||op||' '||path||' '||comm from record_text where path like '/tmp/%'"), sealed)
+	s.Require().Equalf("0", s.forensicsCount(c, "select count(*) from record_text where path='/tmp/other'"),
+		"an untainted shell's write was collected")
+	s.Require().Containsf(s.readDaemonLog(c), "detectors=staging-write", "no staging-write finding; grep's rows:\n%s",
+		s.forensicsCount(c, "select id||' '||kind||' '||op||' '||path||' bytes='||bytes||' n='||count||' out='||outcome||"+
+			"' hook='||hook||' file='||file_ino from record_text where comm='grep' order by id"))
+}

@@ -47,13 +47,20 @@ type fakeFiles struct {
 	degraded []string
 	drops    atomic.Uint64
 	lineDrop atomic.Uint64
+	mu       sync.Mutex
+	tainted  []uint32
 }
 
 func (f *fakeFiles) Files() <-chan ebpf.FileEvent      { return f.files }
 func (f *fakeFiles) Lineage() <-chan ebpf.LineageEvent { return f.lineage }
 func (f *fakeFiles) Stop()                             { close(f.stopped) }
-func (f *fakeFiles) Degraded() []string                { return f.degraded }
-func (f *fakeFiles) Drops() (events, lineage uint64)   { return f.drops.Load(), f.lineDrop.Load() }
+func (f *fakeFiles) Taint(pid uint32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tainted = append(f.tainted, pid)
+}
+func (f *fakeFiles) Degraded() []string              { return f.degraded }
+func (f *fakeFiles) Drops() (events, lineage uint64) { return f.drops.Load(), f.lineDrop.Load() }
 
 type fakeNet struct {
 	events   chan ebpf.NetEvent
@@ -410,5 +417,26 @@ func TestNetWatch_GateWithoutExeUsesLineage(t *testing.T) {
 	}
 	if got := eng.net.watched(); !slices.Equal(got, []forensics.InodeKey{ps}) || slices.Contains(seg.Degraded, ProbeNetworkUnnamed) {
 		t.Fatalf("watched %v, degraded %v: want the exec's exe watched, no unnamed degrade", got, seg.Degraded)
+	}
+}
+
+// A guard touch taints the process in the file monitor too, so its writes outside resources are
+// recorded (the monitor never saw the access when only the guard reported it).
+func TestNetWatch_TouchTaintsFileMonitor(t *testing.T) {
+	files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent),
+		stopped: make(chan struct{})}
+	c, _, _ := newTestCollector(t, &fakeEngines{files: files}, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	c.active.net.touch(999990, forensics.InodeKey{Dev: 1, Ino: 4242})
+	if _, err := c.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	if !slices.Equal(files.tainted, []uint32{999990}) {
+		t.Fatalf("tainted %v, want the touching pid", files.tainted)
 	}
 }

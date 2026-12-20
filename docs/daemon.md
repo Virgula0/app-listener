@@ -220,7 +220,12 @@ While a dataset collects, one segment is open and the daemon records:
   suspect launches), through the same event tap `FORWARD` streams from;
 - the file monitor's kprobes and its process lineage (exec, fork, exit) over the resource paths,
   plus any process unlinking its own executable, or renaming a file over it, wherever that file
-  is. File events carry the kernel's inode key and the kernel function that reported them, so a
+  is. Outside the resources it also records what a process that touched one does to other files:
+  its writes, deletes, renames, links, new directories and nodes, and attribute changes (not its
+  reads or stats), and the same for the children it forks afterwards. That is the trail of a
+  secret copied, packed or dropped elsewhere, such as `grep key ~/.ssh/id_ed25519 > /tmp/x`. A
+  process counts from its first event on a resource the monitor or the guard reports; a child's
+  writes in the moment before the daemon reads its fork can be missed. File events carry the kernel's inode key and the kernel function that reported them, so a
   file deleted right after the event keeps its identity;
 - network activity of the executables that touched a resource or were denied anywhere, and of what
   their children exec. The network probes attach once per segment and watch these executables by

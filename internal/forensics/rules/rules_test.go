@@ -133,11 +133,36 @@ func TestRule_StagingWriteSizedLikeSecret(t *testing.T) {
 		secretRead(1, sec),
 		write(2, 500, 300), write(3, 500, 248), // 548 B: base64 of 411 B
 		write(4, 600, 100000),
-		write(5, 700, 400), write(6, 700, 0), // one size unknown: never claimed
+		write(5, 700, 0), // no size at all: never claimed
 	}
 	h := hitsOf(recs, Options{}, DetectorStagingWrite)
 	if len(h) != 1 || !slices.Equal(h[0].Evidence, []int64{1, 2, 3}) {
 		t.Fatalf("hits %+v: want one citing the read and the two writes to inode 500", h)
+	}
+}
+
+// `grep secret > /tmp/x`: the monitor's sized read, its end-of-file read (0 bytes) and the guard's
+// unsized copy are one read of 411 B. A process whose reads of a file carry no size at all leaves
+// the total unknown.
+func TestRule_StagingWriteUnsizedTailOfASizedRead(t *testing.T) {
+	read := func(id int64, kind forensics.Kind, bytes int64) forensics.Record {
+		r := secretRead(id, sec)
+		r.Kind, r.Bytes = kind, bytes
+		return r
+	}
+	write := base(4, forensics.KindFile, "WRITE", 2*sec)
+	write.File, write.Path, write.Bytes = forensics.InodeKey{Dev: 259, Ino: 500}, "/tmp/x", 411
+	recs := []forensics.Record{read(1, forensics.KindFile, 411), read(2, forensics.KindFile, 0),
+		read(3, forensics.KindGuard, 0), write}
+	h := hitsOf(recs, Options{}, DetectorStagingWrite)
+	if len(h) != 1 || !slices.Equal(h[0].Evidence, []int64{1, 2, 3, 4}) {
+		t.Fatalf("hits %+v: want one citing the three reads and the write", h)
+	}
+	other := read(5, forensics.KindGuard, 0)
+	other.File = forensics.InodeKey{Dev: 259, Ino: 9}
+	if h := hitsOf([]forensics.Record{read(1, forensics.KindFile, 411), other, write}, Options{},
+		DetectorStagingWrite); len(h) != 0 {
+		t.Fatalf("hits %+v: a read of another secret file of unknown size must leave no claim", h)
 	}
 }
 

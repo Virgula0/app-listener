@@ -310,6 +310,9 @@ lists:
   rule) are not made, and a copy the guard denied is not told apart from a plain read.
 - **Dropped events.** The count shown per segment includes the kernel probes' ring-buffer losses.
   A segment with drops may miss the very events a finding would rest on.
+- **Sizes in the staging rule.** A read or write without a size (an end-of-file read, the guard's
+  copy of the monitor's read) leaves the secret's size known when the same process has a sized
+  record of that file; only a file whose records carry no size at all makes the size unknown.
 - **DNS names.** A query's name is recorded when the watched program sends it to port 53 through
   `sendto`, `sendmsg`, `sendmmsg` or `send` (glibc's resolver), up to the first 256 bytes of the
   message. Queries written with `write(2)` (Go's own resolver), resolved over a local socket

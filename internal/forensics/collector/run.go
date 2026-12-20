@@ -61,6 +61,7 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		r.kernel.add(dropFileRing, func() uint64 { n, _ := fs.Drops(); return n })
 		r.kernel.add(dropLineageRing, func() uint64 { _, n := fs.Drops(); return n })
 		r.files = fs
+		r.net.setFiles(fs)
 		r.pumps.Go(func() { r.pumpFiles(fs) })
 	}
 	go r.tick()

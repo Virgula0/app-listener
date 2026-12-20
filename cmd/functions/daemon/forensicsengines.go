@@ -31,7 +31,8 @@ func (daemonEngines) Monitor(targets []string) (collector.FileSource, error) {
 			ts = append(ts, ebpf.Target{Path: p, Dir: filepath.Dir(p), File: p})
 		}
 	}
-	m, err := monitor.NewMonitor(ts, true, 0, monitor.WithLineage(), monitor.WithExeUnlinks())
+	m, err := monitor.NewMonitor(ts, true, 0, monitor.WithLineage(), monitor.WithExeUnlinks(),
+		monitor.WithTaintedWrites())
 	if err != nil {
 		return nil, err
 	}

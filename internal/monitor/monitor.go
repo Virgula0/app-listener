@@ -64,6 +64,8 @@ type Monitor struct {
 	// lineage is nil unless WithLineage.
 	lineage    chan ebpf.LineageEvent
 	exeUnlinks bool
+	// taint is nil unless WithTaintedWrites.
+	taint *taintSet
 
 	// degraded names the probes NewMonitor could not attach, or attached without byte counts.
 	degraded []string
@@ -75,7 +77,7 @@ type Monitor struct {
 // Option configures NewMonitor.
 type Option func(*options)
 
-type options struct{ lineage, exeUnlinks bool }
+type options struct{ lineage, exeUnlinks, taintedWrites bool }
 
 // WithLineage also records every process's EXEC/FORK/EXIT (Lineage). NewMonitor fails when the
 // lineage programs can't attach.
@@ -84,6 +86,11 @@ func WithLineage() Option { return func(o *options) { o.lineage = true } }
 // WithExeUnlinks also passes a process's unlink of, or rename over, its own executable, wherever
 // that file is.
 func WithExeUnlinks() Option { return func(o *options) { o.exeUnlinks = true } }
+
+// WithTaintedWrites also passes the writes, deletes, renames, links, mkdirs, mknods and attribute
+// changes outside the targets of a process that touched a target (or that Taint names), and of
+// the children it forks afterwards (with WithLineage). See taintSet.
+func WithTaintedWrites() Option { return func(o *options) { o.taintedWrites = true } }
 
 type exeKey struct{ dev, ino uint64 }
 
@@ -157,6 +164,9 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 		exes:       make(map[exeKey]string, 1024),
 		execs:      make(map[uint32]string, 1024),
 		exeUnlinks: o.exeUnlinks,
+	}
+	if o.taintedWrites {
+		m.taint = newTaintSet()
 	}
 	m.eventTypes.Store(ebpf.EventTypes())
 
@@ -473,14 +483,23 @@ func (m *Monitor) Start() error {
 			m.cleanup()
 			return fmt.Errorf("lineage ringbuf reader: %w", err)
 		}
-		go ebpf.PumpRingbuf(lrd, readLineage, m.lineage, m.done)
+		go ebpf.PumpRingbuf(lrd, m.readLineage, m.lineage, m.done)
 	}
 	log.Infof("monitor started \u2014 watching: %s", strings.Join(paths, ", "))
 	go ebpf.PumpRingbuf(rd, m.readEvent, m.events, m.done)
 	return nil
 }
 
-func readLineage(rd *ringbuf.Reader) (*ebpf.LineageEvent, bool) {
+// readLineage decodes a lineage record and keeps the taint set's forks and exits in step.
+func (m *Monitor) readLineage(rd *ringbuf.Reader) (*ebpf.LineageEvent, bool) {
+	ev, ok := decodeLineage(rd)
+	if ev != nil && m.taint != nil {
+		m.taint.lineage(ev)
+	}
+	return ev, ok
+}
+
+func decodeLineage(rd *ringbuf.Reader) (*ebpf.LineageEvent, bool) {
 	record, err := rd.Read()
 	if err != nil {
 		if errors.Is(err, ringbuf.ErrClosed) {
@@ -694,7 +713,7 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 	}
 
 	if m.inWatchPath(ev.Path, ev.Dest) {
-		return m.matchesFilter(ev)
+		return m.targetEvent(ev, m.matchesFilter(ev))
 	}
 	if m.exeUnlinks && ev.Type == ebpf.EventDelete && isOwnExe(ev) {
 		return true
@@ -702,10 +721,10 @@ func (m *Monitor) filterEvent(ev *ebpf.FileEvent, be *ebpf.BpfEvent) bool {
 
 	hardlinkPath := m.hardlinkByInode(be.Dev, be.Ino, ev.Path)
 	if hardlinkPath == "" {
-		return false
+		return m.taintedWrite(ev)
 	}
 	ev.Path = hardlinkPath
-	return m.matchesFilter(ev)
+	return m.targetEvent(ev, m.matchesFilter(ev))
 }
 
 // isOwnExe: the kernel's key of the event's file is the acting process's exe key.

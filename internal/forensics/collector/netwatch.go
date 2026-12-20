@@ -30,6 +30,8 @@ type netWatch struct {
 	exes     map[uint32]forensics.InodeKey
 	degraded map[string]bool
 	stopped  bool
+	// files, once the monitor attached, records a touching process's writes outside resources.
+	files FileSource
 }
 
 func newNetWatch(r *run, src NetSource) *netWatch {
@@ -45,6 +47,9 @@ func (w *netWatch) touch(pid uint32, exe forensics.InodeKey) {
 		return
 	}
 	w.tainted[pid] = true
+	if w.files != nil {
+		w.files.Taint(pid)
+	}
 	if exe.IsZero() {
 		exe = w.exes[pid]
 	}
@@ -73,6 +78,12 @@ func (w *netWatch) lineage(ev *ebpf.LineageEvent) {
 		delete(w.tainted, ev.PID)
 		delete(w.exes, ev.PID)
 	}
+}
+
+func (w *netWatch) setFiles(fs FileSource) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.files = fs
 }
 
 // realKey drops a multicall applet tag: the probes write no applet table for these rows, so the

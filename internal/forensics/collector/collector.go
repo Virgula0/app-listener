@@ -49,6 +49,8 @@ type FileSource interface {
 	// Drops is how many file events and lineage records the kernel lost to a full ring buffer so
 	// far (kept after Stop).
 	Drops() (events, lineage uint64)
+	// Taint: pid touched a resource (a guard event), so its writes outside them are recorded.
+	Taint(pid uint32)
 	Stop()
 }
 
