@@ -19,6 +19,11 @@ type monitorSource struct{ *monitor.Monitor }
 
 func (m monitorSource) Files() <-chan ebpf.FileEvent { return m.Events() }
 
+func (m monitorSource) Reader() collector.ReaderStats {
+	s := m.Stats()
+	return collector.ReaderStats{Read: s.Read, Own: s.Own, Passed: s.Passed, Busy: s.Busy, Blocked: s.Blocked}
+}
+
 func (daemonEngines) Monitor(targets []string) (collector.FileSource, error) {
 	if err := injectedForensicsFault(collector.ProbeMonitor); err != nil {
 		return nil, err

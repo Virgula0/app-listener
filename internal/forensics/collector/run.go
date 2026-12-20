@@ -61,6 +61,7 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		r.kernel.add(dropFileRing, func() uint64 { n, _ := fs.Drops(); return n })
 		r.kernel.add(dropLineageRing, func() uint64 { _, n := fs.Drops(); return n })
 		r.files = fs
+		r.reader = fs.Reader()
 		r.net.setFiles(fs)
 		r.pumps.Go(func() { r.pumpFiles(fs) })
 	}
@@ -185,6 +186,8 @@ func (r *run) pumpFiles(fs FileSource) {
 
 func (r *run) write() {
 	defer close(r.writer)
+	r.storer = newStorer(r.c.cfg.Store.Append)
+	defer r.storer.close()
 	t := time.NewTicker(flushEvery)
 	defer t.Stop()
 	batch := make([]forensics.Record, 0, batchSize)
@@ -204,6 +207,7 @@ func (r *run) write() {
 			co.flushAll(put)
 			r.flush(batch)
 			batch = make([]forensics.Record, 0, batchSize)
+			r.storer.wait()
 			r.flushDrops()
 			r.logLeftOut(co, lf)
 			rot.done <- r.rotate(rot.ctx, rot.phase)
@@ -212,6 +216,7 @@ func (r *run) write() {
 				lf.end()
 				co.flushAll(put)
 				r.flush(batch)
+				r.storer.wait()
 				r.flushDrops()
 				r.logLeftOut(co, lf)
 				return
@@ -237,6 +242,14 @@ func (r *run) logLeftOut(co *coalescer, lf *lineageFilter) {
 		log.Infof("forensics: segment %d: dropped before storage: %s", r.seg.Load(), line)
 	}
 	r.lost = [numDropSources]int64{}
+	if r.files != nil {
+		now := r.files.Reader()
+		d := now.sub(r.reader)
+		r.reader = now
+		log.Infof("forensics: segment %d: file monitor read %d events (%d the daemon's own, %d passed); "+
+			"its reader was busy %s and blocked on the collector %s", r.seg.Load(), d.Read, d.Own, d.Passed,
+			d.Busy.Round(time.Millisecond), d.Blocked.Round(time.Millisecond))
+	}
 	if co.mirror.dropped > 0 || lf.dropped > 0 {
 		log.Infof("forensics: segment %d: not stored: %d guard copies of file monitor events, %d lineage "+
 			"records of processes that did nothing recorded", r.seg.Load(), co.mirror.dropped, lf.dropped)
@@ -244,21 +257,9 @@ func (r *run) logLeftOut(co *coalescer, lf *lineageFilter) {
 	co.mirror.dropped, lf.dropped = 0, 0
 }
 
-// flush appends batch; rows the store refused count as drops (a Verify holding the connection
-// shows up here), never as silently missing.
-func (r *run) flush(batch []forensics.Record) {
-	if len(batch) == 0 {
-		return
-	}
-	seg := r.seg.Load()
-	if err := r.c.cfg.Store.Append(context.Background(), seg, batch); err != nil {
-		r.storeDrops += int64(len(batch))
-		r.appendErrs++
-		if r.appendErrs == 1 || r.appendErrs%100 == 0 {
-			log.Warnf("forensics: segment %d: %d record(s) not stored: %v", seg, len(batch), err)
-		}
-	}
-}
+// flush hands batch to the storer (see storer: refused rows count as drops, never as silently
+// missing).
+func (r *run) flush(batch []forensics.Record) { r.storer.send(r.seg.Load(), batch) }
 
 // dropSource is where an event was lost before storage.
 type dropSource int
@@ -269,6 +270,7 @@ const (
 	dropNetRing
 	dropTap
 	dropQueue
+	dropBacklog
 	dropStore
 	numDropSources
 )
@@ -276,7 +278,7 @@ const (
 var dropNames = [numDropSources]string{
 	dropFileRing: "file monitor ring buffer", dropLineageRing: "lineage ring buffer",
 	dropNetRing: "network ring buffer", dropTap: "guard event tap", dropQueue: "collector queue",
-	dropStore: "refused by the store",
+	dropBacklog: "store backlog full", dropStore: "refused by the store",
 }
 
 // lostLine is lost's non-zero sources, "" when none.
@@ -327,7 +329,8 @@ func (r *run) flushDrops() {
 	r.kernel.take(&now)
 	now[dropTap] = r.tap.TakeDrops()
 	now[dropQueue] = r.queueDrops.Swap(0)
-	now[dropStore], r.storeDrops = r.storeDrops, 0
+	now[dropBacklog] = r.storer.full.Swap(0)
+	now[dropStore] = r.storer.refused.Swap(0)
 	n := r.unnoted
 	for src, k := range now {
 		r.lost[src] += k

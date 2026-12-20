@@ -267,12 +267,18 @@ sealed (`not stored: ...`):
   a process that touched a resource or was denied are always kept.
 
 Events lost are counted per segment, never lost silently: those the collector can't keep up with,
-and those the kernel probes drop when their ring buffer is full. When the segment is sealed the
-daemon logs where they were lost: the file monitor's, lineage or network ring buffer, the guard
-event tap, the collector queue, or rows the store refused:
+and those the kernel probes drop when their ring buffer is full. Rows are stored apart from the
+collector's queue, several batches per transaction, so a slow disk or the minute's analysis does
+not stop the queue from draining; up to 256 batches wait meanwhile. When the segment is sealed the
+daemon logs where events were lost (the file monitor's, lineage or network ring buffer, the guard
+event tap, the collector queue, a full store backlog, or rows the store refused) and what the file
+monitor's reader did: the events it read, the daemon's own among them, those that concern the
+collection, and its time processing and waiting on the collector. A reader that is busy or waiting
+is not draining its ring, which is what fills it:
 
 ```
 forensics: segment 3: dropped before storage: 2600000 file monitor ring buffer, 41 guard event tap
+forensics: segment 3: file monitor read 1200000 events (3100 the daemon's own, 41000 passed); its reader was busy 4m10s and blocked on the collector 1.2s
 ```
 Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
 `resume` opens a new segment and never rewrites a sealed one. Each segment is a baseline or a

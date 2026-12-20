@@ -51,7 +51,21 @@ type FileSource interface {
 	Drops() (events, lineage uint64)
 	// Taint: pid touched a resource (a guard event), so its writes outside them are recorded.
 	Taint(pid uint32)
+	// Reader is the event ring reader's work so far (see monitor.ReaderStats).
+	Reader() ReaderStats
 	Stop()
+}
+
+// ReaderStats mirrors monitor.ReaderStats: records read off the file monitor's ring, the daemon's
+// own, those passed, and the reader's time processing and blocked on the collector.
+type ReaderStats struct {
+	Read, Own, Passed uint64
+	Busy, Blocked     time.Duration
+}
+
+func (s ReaderStats) sub(o ReaderStats) ReaderStats {
+	return ReaderStats{Read: s.Read - o.Read, Own: s.Own - o.Own, Passed: s.Passed - o.Passed,
+		Busy: s.Busy - o.Busy, Blocked: s.Blocked - o.Blocked}
 }
 
 // NetSource is a running network monitor.
@@ -524,12 +538,13 @@ type run struct {
 	queueDrops atomic.Int64
 	// kernel: the probes' ring-buffer losses, noted at each flush.
 	kernel kernelDrops
-	// Writer goroutine only: appendErrs, storeDrops (rows the store refused), unnoted (drops
-	// NoteDrops failed to record, retried) and lost (this segment's drops by source, for the log).
-	appendErrs int
-	storeDrops int64
-	unnoted    int64
-	lost       [numDropSources]int64
+	// Writer goroutine only: storer, unnoted (drops NoteDrops failed to record, retried) and lost
+	// (this segment's drops by source, for the log).
+	storer  *storer
+	unnoted int64
+	lost    [numDropSources]int64
+	// reader is the file monitor's ReaderStats at the open segment's start.
+	reader ReaderStats
 
 	ctx    context.Context
 	cancel context.CancelFunc

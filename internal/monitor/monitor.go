@@ -66,6 +66,7 @@ type Monitor struct {
 	exeUnlinks bool
 	// taint is nil unless WithTaintedWrites.
 	taint *taintSet
+	stats readerStats
 
 	// degraded names the probes NewMonitor could not attach, or attached without byte counts.
 	degraded []string
@@ -486,7 +487,7 @@ func (m *Monitor) Start() error {
 		go ebpf.PumpRingbuf(lrd, m.readLineage, m.lineage, m.done)
 	}
 	log.Infof("monitor started \u2014 watching: %s", strings.Join(paths, ", "))
-	go ebpf.PumpRingbuf(rd, m.readEvent, m.events, m.done)
+	go m.pumpEvents(rd)
 	return nil
 }
 
@@ -552,6 +553,8 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 		return nil, true
 	}
 
+	m.stats.read.Add(1)
+	defer m.stats.timeBusy(time.Now())
 	ev, be, ok := decodeRecord(record.RawSample)
 	if !ok {
 		log.Errorf("decode event: short record (%d bytes, want %d)", len(record.RawSample), bpfEventLen)
@@ -563,7 +566,11 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 		m.noteExec(&ev, &be)
 		return nil, true
 	}
-	if int(ev.PID) == m.ownPID || !m.eventTypeAllowed(ev.Type) {
+	if int(ev.PID) == m.ownPID {
+		m.stats.own.Add(1)
+		return nil, true
+	}
+	if !m.eventTypeAllowed(ev.Type) {
 		return nil, true
 	}
 	if !m.filterEvent(&ev, &be) && !m.isExecMapping(&ev, &be) {
@@ -571,6 +578,7 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 	}
 	ev.Exe = m.exeOf(ev.PID, ev.ExeDev, ev.ExeIno)
 	ev.ExecName = m.execs[ev.PID]
+	m.stats.passed.Add(1)
 	return &ev, true
 }
 

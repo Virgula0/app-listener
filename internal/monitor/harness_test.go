@@ -122,6 +122,10 @@ func (s *monitorHarness) TestReadEventCarriesBytes() {
 	s.awaitFile(m, "failed READ (-EISDIR)", func(ev ebpf.FileEvent) bool {
 		return ev.Type == ebpf.EventRead && ev.Path == sub && ev.Bytes == -int64(syscall.EISDIR)
 	})
+	st := m.Stats()
+	s.Require().GreaterOrEqualf(st.Passed, uint64(3), "reader stats %+v: the three events passed", st)
+	s.Require().GreaterOrEqualf(st.Read, st.Passed, "reader stats %+v: read counts every record", st)
+	s.Require().Positivef(st.Busy, "reader stats %+v: processing time is counted", st)
 }
 
 // io_uring's READV completes inline here: its size comes from req->cqe.res, not io_read's return.

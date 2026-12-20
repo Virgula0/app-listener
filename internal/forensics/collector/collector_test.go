@@ -54,6 +54,7 @@ type fakeFiles struct {
 func (f *fakeFiles) Files() <-chan ebpf.FileEvent      { return f.files }
 func (f *fakeFiles) Lineage() <-chan ebpf.LineageEvent { return f.lineage }
 func (f *fakeFiles) Stop()                             { close(f.stopped) }
+func (f *fakeFiles) Reader() ReaderStats               { return ReaderStats{} }
 func (f *fakeFiles) Taint(pid uint32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
