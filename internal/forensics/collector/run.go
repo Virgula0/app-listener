@@ -29,7 +29,7 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	r.phase.Store(uint32(seg.Phase))
 	r.analyzed.Store(r.start)
 	r.ctx, r.cancel = context.WithCancel(context.Background())
-	r.env = &Env{BootID: c.cfg.BootID, FileKey: c.cfg.FileKey, ResourceOf: resourceOf(resources)}
+	r.env = &Env{BootID: c.cfg.BootID, FileKey: c.cfg.FileKey, ResourceOf: resourceOf(resources), Clock: wallBootNow}
 	if r.env.FileKey == nil {
 		r.env.FileKey = newStatCache().key
 	}
@@ -506,4 +506,14 @@ func (c *statCache) key(path string) (forensics.InodeKey, bool) {
 	}
 	c.m[path] = e
 	return e.key, e.dir
+}
+
+// wallBootNow is Env.Clock: CLOCK_BOOTTIME is the clock the probes stamp KTime with. A failed
+// read returns boot 0, which keeps receive times.
+func wallBootNow() (wall int64, boot uint64) {
+	var ts unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts) != nil {
+		return time.Now().UnixNano(), 0
+	}
+	return time.Now().UnixNano(), uint64(ts.Nano()) //nolint:gosec // boottime is non-negative
 }

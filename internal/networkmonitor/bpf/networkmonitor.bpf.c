@@ -70,6 +70,17 @@ struct {
 	__type(value, __u8);
 } watch_exe_inodes SEC(".maps");
 
+// tainted_tgids is the guard's guard_tainted_pids when the loader passes it (forensics), else an
+// unused empty map. The guard taints a process in the kernel before its read of guarded content
+// returns, so that process is reported from its first call, before userspace watches its exe.
+// Lookup only: it is the guard's enforcement state.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u32);   // TGID
+	__type(value, __u32); // the guard's res_id or taint set: unused here
+} tainted_tgids SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 24);
@@ -131,8 +142,9 @@ static __always_inline __u64 get_netns(void)
 	return inum;
 }
 
-// watched_exe fills ik with the caller's exe key and reports whether it is watched. Keyed on the
-// inode only: comm is attacker-chosen (a rename or a hardlink sets it), so it never filters.
+// watched_exe fills ik with the caller's exe key and reports whether it is watched, or the caller
+// is tainted. Keyed on the inode only: comm is attacker-chosen (a rename or a hardlink sets it),
+// so it never filters.
 static __always_inline int watched_exe(struct inode_key *ik)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
@@ -149,7 +161,10 @@ static __always_inline int watched_exe(struct inode_key *ik)
 	bpf_probe_read_kernel(&ik->ino, sizeof(ik->ino), &inode->i_ino);
 	ik->dev = inode_dev((__u64)inode);
 	ik->dev |= mc_tag_bits(task, ik);
-	return bpf_map_lookup_elem(&watch_exe_inodes, ik) != NULL;
+	if (bpf_map_lookup_elem(&watch_exe_inodes, ik))
+		return 1;
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	return bpf_map_lookup_elem(&tainted_tgids, &tgid) != NULL;
 }
 
 // fill_task sets the fields every event carries. start_time is the thread-group leader's: events

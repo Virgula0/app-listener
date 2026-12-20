@@ -1,6 +1,14 @@
 package graph
 
-import "github.com/Virgula0/app-listener/internal/forensics"
+import (
+	"time"
+
+	"github.com/Virgula0/app-listener/internal/forensics"
+)
+
+// ReceiveLag bounds how late a record without KTime (a guard event, stamped when the daemon
+// receives it) may trail the kernel-stamped records of the same process.
+const ReceiveLag = time.Second
 
 type bootPID struct {
 	boot string
@@ -74,6 +82,9 @@ func (rv resolver) resolve(k forensics.ProcKey, wall int64, ktime uint64) forens
 func (in *instance) exitedBefore(wall int64, ktime uint64) bool {
 	if ktime != 0 && in.exitKTime != 0 {
 		return in.exitKTime < ktime
+	}
+	if ktime == 0 {
+		wall -= int64(ReceiveLag)
 	}
 	return in.exitWall != 0 && in.exitWall < wall
 }

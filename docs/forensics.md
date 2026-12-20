@@ -344,3 +344,11 @@ lists:
 - **Copy syscalls.** The guard reports a denied `splice`, `sendfile` or `copy_file_range` (and an
   io_uring read) as a denied read. It counts as that bypass class only when the file monitor saw
   the same process's copy fail with `EPERM` on the same file.
+- **Open by handle.** A denied `open_by_handle_at` is recorded as a plain denied open: no probe
+  names that syscall, so it does not count as a bypass class. Inside a pid namespace, a denied
+  open of `/proc/<pid>/mem` counts as `ptrace`, not as process memory.
+- **Event times.** Records the kernel stamps (file monitor, network, lineage) take their time from
+  that stamp, so their order holds across buffers the daemon drains at different speeds. Guard
+  events carry the time the daemon received them, so one can arrive after its process exited: up
+  to a second later it still counts toward that process. An interval between two stamped records
+  is exact; one involving a guard event is shown as "about".

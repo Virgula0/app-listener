@@ -25,10 +25,26 @@ type Env struct {
 	FileKey func(path string) (key forensics.InodeKey, dir bool)
 	// ResourceOf is the resource a path belongs to, "" outside every one.
 	ResourceOf func(path string) string
+	// Clock reads now as (wall ns, CLOCK_BOOTTIME ns); nil keeps every receive time.
+	Clock func() (wall int64, boot uint64)
 }
 
 func (e *Env) proc(pid uint32, start uint64) forensics.ProcKey {
 	return forensics.ProcKey{BootID: e.BootID, PID: pid, StartTime: start}
+}
+
+// wall is a kernel-stamped event's wall time: its KTime's age back from now. Each ring is drained
+// with its own lag, so receive times misorder records across rings (a read after the connect it
+// preceded). Without a KTime or a clock it is the receive time.
+func (e *Env) wall(ktime uint64, received int64) int64 {
+	if ktime == 0 || e.Clock == nil {
+		return received
+	}
+	wall, boot := e.Clock()
+	if boot < ktime {
+		return received
+	}
+	return wall - int64(boot-ktime) //nolint:gosec // an event's age fits int64
 }
 
 func (e *Env) file(path string) (forensics.InodeKey, bool) {
@@ -50,7 +66,7 @@ func (e *Env) resource(path string) string {
 // file read.
 func FromFileEvent(ev *ebpf.FileEvent, env *Env) forensics.Record {
 	r := forensics.Record{
-		Kind: forensics.KindFile, Op: ev.Type.String(), Wall: ev.Timestamp, KTime: ev.KTime,
+		Kind: forensics.KindFile, Op: ev.Type.String(), Wall: env.wall(ev.KTime, ev.Timestamp), KTime: ev.KTime,
 		Proc: env.proc(ev.PID, ev.StartTime), UID: ev.UID, Exe: forensics.InodeKey{Dev: ev.ExeDev, Ino: ev.ExeIno},
 		ExePath: ev.Exe, Comm: ev.Comm, Path: ev.Path, Dest: ev.Dest, Resource: env.resource(ev.Path),
 		Outcome: forensics.OutcomeAllowed, Hook: ev.Hook,
@@ -80,7 +96,7 @@ func FromFileEvent(ev *ebpf.FileEvent, env *Env) forensics.Record {
 // query's name: the sender's bytes (escaped by the monitor), display only.
 func FromNetEvent(ev *ebpf.NetEvent, env *Env) forensics.Record {
 	r := forensics.Record{
-		Kind: forensics.KindNet, Op: ev.Type.String(), Wall: ev.Timestamp, KTime: ev.KTime,
+		Kind: forensics.KindNet, Op: ev.Type.String(), Wall: env.wall(ev.KTime, ev.Timestamp), KTime: ev.KTime,
 		Proc: env.proc(ev.PID, ev.StartTime), UID: ev.UID, Exe: forensics.InodeKey{Dev: ev.ExeDev, Ino: ev.ExeIno},
 		Comm: ev.Comm, Endpoint: ev.DstAddr, Proto: ev.Protocol, Domain: ev.DNSQuery, Outcome: forensics.OutcomeAllowed,
 	}
@@ -156,7 +172,7 @@ func FromGuardEvent(resource string, ev *guard.GuardEvent, env *Env) forensics.R
 // kernel reported one.
 func FromLineage(ev *ebpf.LineageEvent, env *Env) forensics.Record {
 	r := forensics.Record{
-		Kind: forensics.KindLineage, Op: ev.Type.String(), Wall: ev.Timestamp, KTime: ev.KTime,
+		Kind: forensics.KindLineage, Op: ev.Type.String(), Wall: env.wall(ev.KTime, ev.Timestamp), KTime: ev.KTime,
 		Proc: env.proc(ev.PID, ev.StartTime), UID: ev.UID, Exe: forensics.InodeKey{Dev: ev.ExeDev, Ino: ev.ExeIno},
 		Comm: ev.Comm, Outcome: forensics.OutcomeAllowed,
 	}

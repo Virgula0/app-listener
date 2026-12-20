@@ -244,7 +244,11 @@ plain pid when the daemon runs in the init pid namespace). A probe engine that w
 segment degraded (`monitor`, `network`), and so does each probe missing from an engine that did
 (`network: sys_enter_connect`, `monitor: vfs_open`, or `monitor: vfs_read: no byte counts` when a
 read probe attached without its byte-count twin), and an executable the network probes can't watch
-(`network: watch set full` past 4096, `network: exe unnamed` for a process without one). A process
+(`network: watch set full` past 4096, `network: exe unnamed` for a process without one). The network
+probes also report every process the guard has tainted (it read a protected file), looked up in the
+guard's own table as the kernel writes it, so a reader's first connect is recorded even when it
+comes before the daemon has watched that reader's executable; without a running guard the segment
+is marked `network: guard taint`. A process
 that touches a resource and was started before the segment has no lineage record naming its
 executable; the daemon then reads `/proc/<pid>/exe`, but only when its `/proc` shows the kernel's
 pids (not in a container with its own `/proc`). The rest

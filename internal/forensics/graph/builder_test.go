@@ -169,3 +169,21 @@ func TestGraph_CopyProbesMakeCopyEdges(t *testing.T) {
 		t.Fatal("a vfs_read is a COPY edge")
 	}
 }
+
+// A guard record is stamped when the daemon receives it, so it can trail its process's
+// kernel-stamped EXIT: within ReceiveLag it still resolves to that process, past it it stays
+// unresolved.
+func TestResolve_GuardRecordTrailingExit(t *testing.T) {
+	const ms = int64(1_000_000)
+	exit := lineage(2, "EXIT", 10*ms, 11, 200)
+	exit.KTime = 1
+	recs := []forensics.Record{lineage(1, "EXEC", 0, 11, 200), exit,
+		guardRead(3, 13*ms, 11, forensics.OutcomeDenied), guardRead(4, 10*ms+int64(2*ReceiveLag), 11, forensics.OutcomeDenied)}
+	rs := ResolveProcs(recs)
+	if rs[2].Proc.StartTime != 200 {
+		t.Fatalf("a guard record 3ms after the exit resolved to %+v, want start 200", rs[2].Proc)
+	}
+	if rs[3].Proc.StartTime != 0 {
+		t.Fatalf("a guard record past ReceiveLag resolved to %+v, want it unresolved", rs[3].Proc)
+	}
+}

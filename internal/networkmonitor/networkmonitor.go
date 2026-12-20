@@ -49,10 +49,18 @@ type NetworkMonitor struct {
 // Option configures NewNetworkMonitor.
 type Option func(*options)
 
-type options struct{ watchCapacity uint32 }
+type options struct {
+	watchCapacity uint32
+	tainted       *cilium.Map
+}
 
 // WithWatchCapacity sizes the watched-exe table (WatchExe) to n entries instead of the object's 64.
 func WithWatchCapacity(n uint32) Option { return func(o *options) { o.watchCapacity = n } }
+
+// WithTaintedPIDs also reports every process in m, the guard's guard_tainted_pids
+// (guard.TaintedPIDsMap): a reader of guarded content is reported from its first call, before
+// WatchExe can add its exe. The probes only look m up; the caller keeps and closes it.
+func WithTaintedPIDs(m *cilium.Map) Option { return func(o *options) { o.tainted = m } }
 
 func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
@@ -76,7 +84,7 @@ func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor,
 		return nil, err
 	}
 	var objs NetMonObjects
-	if err := spec.LoadAndAssign(&objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&objs, loadOptions(o)); err != nil {
 		return nil, fmt.Errorf("loading BPF objects: %w", err)
 	}
 	m.objs = objs
@@ -145,7 +153,19 @@ func loadSpec(o options) (*cilium.CollectionSpec, error) {
 	if o.watchCapacity > 0 {
 		spec.Maps[NetMonMapWatchExeInodes].MaxEntries = o.watchCapacity
 	}
+	if o.tainted != nil {
+		// A replacement must match the spec exactly: take the live map's size and flags.
+		ts := spec.Maps[NetMonMapTaintedTgids]
+		ts.MaxEntries, ts.Flags = o.tainted.MaxEntries(), o.tainted.Flags()
+	}
 	return spec, nil
+}
+
+func loadOptions(o options) *cilium.CollectionOptions {
+	if o.tainted == nil {
+		return nil
+	}
+	return &cilium.CollectionOptions{MapReplacements: map[string]*cilium.Map{NetMonMapTaintedTgids: o.tainted}}
 }
 
 func (m *NetworkMonitor) populateMaps() error {

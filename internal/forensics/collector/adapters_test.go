@@ -235,3 +235,31 @@ func TestFromFileEvent_UnlinkedExeKeepsKernelKey(t *testing.T) {
 		t.Fatal("a secret read then the exe's own unlink did not fire exe-self-delete")
 	}
 }
+
+// Each ring is drained with its own lag, so a receive time can put a read after the connect it
+// preceded: a kernel-stamped record's Wall is its KTime's age back from now. The guard reports no
+// KTime and keeps its receive time.
+func TestAdapters_WallFromKernelTime(t *testing.T) {
+	env := testEnv()
+	const nowWall, nowBoot = int64(1_800_000_000_000_000_000), uint64(5_000_000_000)
+	env.Clock = func() (int64, uint64) { return nowWall, nowBoot }
+	const kt, want = uint64(4_990_000_000), nowWall - 10_000_000
+	fe := ebpf.FileEvent{PID: 41, Type: ebpf.EventRead, Path: "/home/a/.ssh/id_ed25519", Timestamp: nowWall, KTime: kt}
+	ne := ebpf.NetEvent{PID: 41, Type: ebpf.NetConnect, Timestamp: nowWall, KTime: kt}
+	le := ebpf.LineageEvent{PID: 41, Type: ebpf.LineageExec, Timestamp: nowWall, KTime: kt}
+	for name, got := range map[string]int64{"file": FromFileEvent(&fe, env).Wall, "net": FromNetEvent(&ne, env).Wall,
+		"lineage": FromLineage(&le, env).Wall} {
+		if got != want {
+			t.Errorf("%s: Wall %d, want %d (10ms before now)", name, got, want)
+		}
+	}
+	fe.KTime = 0
+	if got := FromFileEvent(&fe, env).Wall; got != nowWall {
+		t.Errorf("no KTime: Wall %d, want the receive time %d", got, nowWall)
+	}
+	ge := guard.GuardEvent{FileEvent: ebpf.FileEvent{PID: 41, Type: ebpf.EventRead, Path: "/home/a/.ssh/id_ed25519",
+		Timestamp: nowWall}}
+	if got := FromGuardEvent("/home/a/.ssh", &ge, env).Wall; got != nowWall {
+		t.Errorf("guard: Wall %d, want the receive time %d", got, nowWall)
+	}
+}

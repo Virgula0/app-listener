@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
 )
 
 const boot = "b1"
@@ -89,5 +90,28 @@ func TestEpisode_WindowAndExit(t *testing.T) {
 	if len(eps) != 2 || eps[0].Closed != "window" || !slices.Equal(eps[0].Records, []int64{1, 2}) ||
 		eps[1].Closed != "exit" || !slices.Equal(eps[1].Records, []int64{3, 4}) {
 		t.Fatalf("episodes %+v: want [1 2] closed by window, [3 4] closed on exit", eps)
+	}
+}
+
+// The guard's denials of a short-lived process can be received after its EXIT: within
+// graph.ReceiveLag they join the episode that exit closed, rather than opening one of their own.
+func TestEpisode_GuardRecordsTrailingExitJoinItsEpisode(t *testing.T) {
+	helper := proc(30, 300)
+	fail := rec(2, forensics.KindFile, "READ", 100, helper)
+	fail.Outcome, fail.Reason, fail.KTime = forensics.OutcomeFailed, "EPERM", 1
+	exit := rec(3, forensics.KindLineage, "EXIT", 200, helper)
+	exit.KTime = 2
+	denied := rec(4, forensics.KindGuard, "READ", 200+int64(5*time.Millisecond), proc(30, 0))
+	denied.Outcome = forensics.OutcomeDenied
+	later := rec(5, forensics.KindGuard, "READ", 200+int64(2*graph.ReceiveLag), proc(30, 0))
+	recs := []forensics.Record{rec(1, forensics.KindLineage, "EXEC", 0, helper), fail, exit, denied, later}
+	eps := Build(recs, Options{})
+	if len(eps) == 0 || !slices.Equal(eps[0].Records, []int64{1, 2, 3, 4}) || eps[0].Closed != ClosedExit {
+		t.Fatalf("episodes %+v: want the trailing denial (4) in the episode its process's exit closed", eps)
+	}
+	for _, ep := range eps[1:] {
+		if slices.Contains(ep.Records, 4) {
+			t.Fatalf("the trailing denial also opened episode %+v", ep)
+		}
 	}
 }

@@ -22,7 +22,7 @@ func observed(r *forensics.Record) string {
 	case forensics.OutcomeDenied:
 		return "attempted " + attempt(r) + ": denied" + via(r) + count(r)
 	case forensics.OutcomeFailed:
-		return "attempted " + attempt(r) + ": failed" + count(r)
+		return "attempted " + attempt(r) + ": failed" + via(r) + count(r)
 	}
 	return action(r) + count(r)
 }

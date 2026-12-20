@@ -155,6 +155,18 @@ func (e *engine) repinLocked(prefix string) {
 	log.Infof("guard engine: shared pins moved from %s* to %s*", old, prefix)
 }
 
+// TaintedPIDsMap is a clone of the running engine's guard_tainted_pids, for an observer that must
+// see a taint as the kernel sets it (the forensics network probes look it up). Enforcement state:
+// the caller only reads it, then closes it. Errors when no guard runs.
+func TaintedPIDsMap() (*cilium.Map, error) {
+	sharedEngine.mu.Lock()
+	defer sharedEngine.mu.Unlock()
+	if !sharedEngine.started || sharedEngine.objs.GuardTaintedPids == nil {
+		return nil, errors.New("no guard is running")
+	}
+	return sharedEngine.objs.GuardTaintedPids.Clone()
+}
+
 // SharedPinDegraded reports that pinning was requested but refused: enforcing while alive, but the
 // links will not survive a SIGKILL.
 func SharedPinDegraded() bool {

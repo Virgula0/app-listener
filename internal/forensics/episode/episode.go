@@ -41,6 +41,10 @@ type tree struct {
 	exec bool
 	live map[forensics.ProcKey]bool
 	open *graph.Episode
+	// exited is the episode the tree's exit closed, at wall exitWall: a guard record received up
+	// to graph.ReceiveLag later still belongs to it.
+	exited   *graph.Episode
+	exitWall int64
 	// reads are the tree's last maxCarried secret reads, oldest first, kept across trigger and
 	// window closes (dropped past MaxWindow, cleared on exit).
 	reads []*forensics.Record
@@ -115,6 +119,9 @@ func (b *builder) place(r *forensics.Record) *tree {
 
 func (b *builder) add(r *forensics.Record) {
 	t := b.place(r)
+	if t.joinExited(r) {
+		return
+	}
 	if ep := t.open; ep != nil && time.Duration(r.Wall-ep.Start) > b.opts.MaxWindow {
 		t.close(ClosedWindow)
 	}
@@ -136,10 +143,14 @@ func (b *builder) add(r *forensics.Record) {
 		t.addRead(r)
 	}
 	if r.Kind == forensics.KindLineage && r.Op == "EXIT" {
-		delete(t.live, r.Proc)
-		if len(t.live) == 0 {
-			t.close(ClosedExit)
-		}
+		t.exit(r.Proc)
+	}
+}
+
+func (t *tree) exit(p forensics.ProcKey) {
+	delete(t.live, p)
+	if len(t.live) == 0 {
+		t.close(ClosedExit)
 	}
 }
 
@@ -165,9 +176,24 @@ func (t *tree) addRead(r *forensics.Record) {
 	}
 }
 
+// joinExited adds r to the episode t's exit closed when r is a guard record of one of its
+// processes, received within graph.ReceiveLag of the exit.
+func (t *tree) joinExited(r *forensics.Record) bool {
+	if t.open != nil || t.exited == nil || r.Kind != forensics.KindGuard || r.KTime != 0 ||
+		time.Duration(r.Wall-t.exitWall) > graph.ReceiveLag || !slices.Contains(t.exited.Procs, r.Proc) {
+		return false
+	}
+	t.exited.Records = append(t.exited.Records, r.ID)
+	t.exited.End = max(t.exited.End, r.Wall)
+	return true
+}
+
 func (t *tree) close(why string) {
 	if t.open != nil {
 		t.open.Closed = why
+		if why == ClosedExit {
+			t.exited, t.exitWall = t.open, t.open.End
+		}
 		t.open = nil
 	}
 	if why == ClosedExit {

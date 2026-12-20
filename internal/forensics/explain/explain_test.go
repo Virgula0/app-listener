@@ -303,3 +303,23 @@ func TestExplain_OpenWorldStatesWindow(t *testing.T) {
 		t.Fatalf("reason %+v: want %q and the ssh resource named, with the window", reason, want)
 	}
 }
+
+// A monitor record failing with the guard's EPERM is evidence of a bypass class only through its
+// probe: its fact names that probe and the errno, as a denial's names its hook.
+func TestExplain_FailedAttemptNamesItsPath(t *testing.T) {
+	recs := stealer(true)
+	denied := recs[3]
+	denied.ID, denied.Outcome, denied.Hook, denied.Bytes, denied.Wall = 20, forensics.OutcomeDenied, "file_permission", 0,
+		denied.Wall+int64(40*time.Millisecond)
+	failed := denied
+	failed.ID, failed.Kind, failed.Outcome, failed.Hook, failed.Reason = 21, forensics.KindFile, forensics.OutcomeFailed,
+		"do_sendfile", "EPERM"
+	f := explainOf(t, append(recs, denied, failed), history())
+	fact := factCiting(f, 21)
+	if fact == nil {
+		t.Fatalf("the failed sendfile is not cited: %v", factTexts(f))
+	}
+	if !strings.Contains(fact.Text, ": failed (hook do_sendfile, reason EPERM)") {
+		t.Fatalf("fact %q: a failed attempt must name its probe and errno", fact.Text)
+	}
+}

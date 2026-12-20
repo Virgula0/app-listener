@@ -1,12 +1,21 @@
 package integrationtests
 
 import (
+	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
+
+	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/rules"
 )
 
 // Forensics collection fixtures: grep is whitelisted on /protected, sed is not (see forwardSetup).
@@ -31,17 +40,17 @@ func (s *IntegrationSuite) startForensicsDaemon(env string) testcontainers.Conta
 			"head -c 32 /dev/urandom > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key && " +
 			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + forensicsConf + "\nEOF"})
 	s.confirmConfigBinaries(c)
-	s.launchForensicsDaemon(c, env)
+	s.launchForensicsDaemon(c, forensicsConf, env)
 	return c
 }
 
-// launchForensicsDaemon starts the daemon on the written config with env and waits for its
+// launchForensicsDaemon starts the daemon on the written config conf with env and waits for its
 // dataset to collect.
-func (s *IntegrationSuite) launchForensicsDaemon(c testcontainers.Container, env string) {
+func (s *IntegrationSuite) launchForensicsDaemon(c testcontainers.Container, conf, env string) {
 	code, out := s.exec(c, []string{"sh", "-c", env + " APPLISTENER_TEST_FORENSICS_START=it nohup /app-listener daemon " +
 		"--config /etc/app-listener/daemon.conf --headless > /tmp/daemon.log 2>&1 &"})
 	s.Require().Equalf(0, code, "starting daemon: %s", out)
-	s.awaitDaemonUp(c, forensicsConf)
+	s.awaitDaemonUp(c, conf)
 	s.Require().Truef(s.awaitLog(c, "test: forensics dataset", 30*time.Second),
 		"the dataset never started collecting, log:\n%s", s.readDaemonLog(c))
 }
@@ -112,7 +121,7 @@ func (s *IntegrationSuite) TestCollector_ProbeAttachFailKeepsGuard() {
 	s.Require().NotContainsf(sealed, "(0 rows", "the guard tap's events were not collected: %s", sealed)
 
 	s.exec(c, []string{"sh", "-c", "rm -f /run/app-listener-daemon.pid; : > /tmp/daemon.log"})
-	s.launchForensicsDaemon(c, "APPLISTENER_TEST_FORENSICS_FAIL=network")
+	s.launchForensicsDaemon(c, forensicsConf, "APPLISTENER_TEST_FORENSICS_FAIL=network")
 	s.requireRead(c, unlistedRead, false, "sed while the network monitor is down")
 	s.requireRead(c, listedRead, true, "grep while the network monitor is down")
 	s.Require().Truef(s.awaitLog(c, "forensics: network probes unavailable", 10*time.Second),
@@ -207,4 +216,201 @@ func (s *IntegrationSuite) TestCollector_TaintedWriteOutsideResources() {
 	s.Require().Containsf(s.readDaemonLog(c), "detectors=staging-write", "no staging-write finding; grep's rows:\n%s",
 		s.forensicsCount(c, "select id||' '||kind||' '||op||' '||path||' bytes='||bytes||' n='||count||' out='||outcome||"+
 			"' hook='||hook||' file='||file_ino from record_text where comm='grep' order by id"))
+}
+
+// Stealer replay fixtures: the whitelisted copy of the exploit is the compromised tool, the
+// unwhitelisted original its helper. Ports are fixed: novelty is judged per endpoint string.
+const (
+	replayKey     = "/root/.ssh/id_ed25519"
+	replayStealer = "/tmp/stealer"
+	replayHelper  = "/exploits/stealer_replay"
+	replayConf    = "[watch /root/.ssh]\nneed_encryption: false\n" + replayStealer
+	replayKnown   = "127.0.0.1:47001"
+	replayNew     = "127.0.0.1:47002"
+)
+
+// replayClasses maps stealer_replay's bypass ops to the bypass class their denial is reported as.
+// In a pid namespace /proc/<pid>/mem names the namespaced pid, which the file_open gate's taint
+// lookup misses: ptrace_access_check denies that open, so it reports as ptrace.
+var replayClasses = map[string]string{
+	"sendfile": rules.ClassCopy, "io_uring": rules.ClassIOUring, "process_vm_readv": rules.ClassPtrace,
+	"proc_mem": rules.ClassPtrace,
+}
+
+var (
+	replayDataset = regexp.MustCompile(`test: forensics dataset (\S+) collecting`)
+	replayOp      = regexp.MustCompile(`(?m)^(\w+)=(denied|ok|unavailable)`)
+	replayRead    = regexp.MustCompile(`(?m)^READ:(\d+)$`)
+)
+
+// startReplayDaemon starts a collecting daemon (env prepended) guarding /root/.ssh (whitelist: the
+// stealer copy) with an edit-protected password, so the forensics CLI can drive the dataset.
+func (s *IntegrationSuite) startReplayDaemon(env string) (testcontainers.Container, string) {
+	hash, err := editprotected.Hash(forwardPassword, editprotected.OriginInstall)
+	s.Require().NoError(err)
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/stealer_replay"), replayHelper, 0o755))
+	s.exec(c, []string{"sh", "-c", "mkdir -p /sys/kernel/tracing && mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null; true"})
+	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
+		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
+	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
+	s.exec(c, []string{"sh", "-c",
+		"cp " + replayHelper + " " + replayStealer + " && mkdir -p /root/.ssh /etc/app-listener && chmod 700 /root/.ssh && " +
+			"head -c 300 /dev/urandom | base64 > " + replayKey + " && chmod 600 " + replayKey + " && " +
+			"head -c 32 /dev/urandom > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key && " +
+			"printf '%s\\n' " + shQuote(hash) + " > /etc/app-listener/edit-auth.hash && chmod 600 /etc/app-listener/edit-auth.hash && " +
+			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + replayConf + "\nEOF"})
+	s.requireDistinctExes(c, replayStealer, replayHelper)
+	s.confirmConfigBinaries(c)
+	s.launchForensicsDaemon(c, replayConf, env)
+	s.Require().Truef(s.awaitLog(c, "edit-protected control socket ready", 20*time.Second),
+		"control socket never came up, log:\n%s", s.readDaemonLog(c))
+	s.Require().Truef(s.awaitLog(c, "12/12 probes/tracepoints attached", 10*time.Second),
+		"the network probes did not all attach, log:\n%s", s.readDaemonLog(c))
+	m := replayDataset.FindStringSubmatch(s.readDaemonLog(c))
+	s.Require().NotNilf(m, "no dataset id, log:\n%s", s.readDaemonLog(c))
+	return c, m[1]
+}
+
+// forensicsCLI runs `app-listener forensics <args>` with the password from the ci-only env.
+func (s *IntegrationSuite) forensicsCLI(c testcontainers.Container, args string) string {
+	code, out := s.exec(c, []string{"sh", "-c", "APPLISTENER_TEST_FORENSICS_PASSWORD=" + forwardPassword +
+		" /app-listener forensics " + args + " 2>/tmp/cli.err; rc=$?; cat /tmp/cli.err >&2; exit $rc"})
+	s.Require().Equalf(0, code, "forensics %s: %s\ndaemon:\n%s", args, out, s.readDaemonLog(c))
+	return out
+}
+
+func replayFinding(r *doc.DatasetReport, detector string) *doc.FindingSummary {
+	for i := range r.Findings {
+		for _, reason := range r.Findings[i].Reasons {
+			if reason.Detector == detector {
+				return &r.Findings[i]
+			}
+		}
+	}
+	return nil
+}
+
+func replayReason(f *doc.FindingSummary, detector string) doc.Reason {
+	for _, r := range f.Reasons {
+		if r.Detector == detector {
+			return r
+		}
+	}
+	return doc.Reason{}
+}
+
+// 1.17: a whitelisted tool reads the ~/.ssh key, stages and archives it and sends the archive to
+// an endpoint the baseline never saw it contact, then its unwhitelisted helper tries to read the key
+// around the guard. The findings cite the exact records: the read's size, the KTime interval to the
+// connect, and each denied bypass attempt; the endpoint the baseline taught is not flagged.
+func (s *IntegrationSuite) TestForensics_DetectsStealerReplay() {
+	c, dataset := s.startReplayDaemon("")
+	defer c.Terminate(s.ctx)
+
+	code, out := s.exec(c, []string{"sh", "-c", replayStealer + " contact " + replayKey + " 47001 2>&1"})
+	s.Require().Equalf(0, code, "baseline contact: %s", out)
+	time.Sleep(2 * time.Second)
+	s.forensicsCLI(c, "dataset baseline stop")
+
+	code, out = s.exec(c, []string{"sh", "-c", replayStealer + " steal " + replayKey + " /tmp/stage " + replayHelper +
+		" 47001 47002 2>&1"})
+	s.Require().Equalf(0, code, "replay: %s", out)
+	m := replayRead.FindStringSubmatch(out)
+	s.Require().NotNilf(m, "no READ line: %s", out)
+	keySize := m[1]
+	var classes []string
+	for _, op := range replayOp.FindAllStringSubmatch(out, -1) {
+		s.Require().NotEqualf("ok", op[2], "%s read the key around the guard: %s", op[1], out)
+		if c := replayClasses[op[1]]; op[2] == "denied" && !slices.Contains(classes, c) {
+			classes = append(classes, c)
+		}
+	}
+	slices.Sort(classes)
+	s.Require().GreaterOrEqualf(len(classes), rules.DefaultMinBypassClasses, "too few attempts were denied: %s", out)
+	time.Sleep(2 * time.Second)
+	s.forensicsCLI(c, "dataset stop")
+	s.Require().Containsf(s.readDaemonLog(c), "DAEMON DENIED", "no denial was logged:\n%s", s.readDaemonLog(c))
+
+	var report doc.DatasetReport
+	s.forensicsCLI(c, "report dataset "+dataset+" --format json -o /tmp/report.json")
+	_, raw := s.exec(c, []string{"cat", "/tmp/report.json"})
+	s.Require().NoErrorf(json.Unmarshal([]byte(raw), &report), "report dataset: %s", raw)
+	s.Require().Truef(report.Integrity.Verified, "the dataset does not verify: %+v", report.Integrity)
+	findings, _ := json.Marshal(report.Findings)
+	// Down from here: the cited rows are read straight from forensics.db.
+	s.stopForensicsDaemon(c)
+	rows := s.forensicsCount(c, "select id||' '||kind||' '||op||' '||pid||' '||start_time||' w='||wall||' k='||ktime||"+
+		"' '||comm||' '||path||' '||endpoint||' out='||outcome||' hook='||hook||' reason='||reason||' n='||count "+
+		"from record_text where comm like 'stealer%' order by wall, id")
+
+	exfil := replayFinding(&report, rules.DetectorSecretThenNewEndpoint)
+	s.Require().NotNilf(exfil, "no %s finding: %s\ndaemon:\n%s", rules.DetectorSecretThenNewEndpoint, findings, s.readDaemonLog(c))
+	reason := replayReason(exfil, rules.DetectorSecretThenNewEndpoint)
+	s.Require().Lenf(reason.Evidence, 2, "the finding must cite the read and the contact: %+v", reason)
+	s.Require().Containsf(reason.Text, replayNew, "%+v", reason)
+	for _, f := range report.Findings {
+		for _, r := range f.Reasons {
+			s.Require().Falsef(r.Detector == rules.DetectorSecretThenNewEndpoint && strings.Contains(r.Text, replayKnown),
+				"the endpoint the baseline taught was flagged: %+v", r)
+		}
+	}
+	readID, contactID := reason.Evidence[0], reason.Evidence[1]
+
+	bypass := replayFinding(&report, rules.DetectorBypassClasses)
+	s.Require().NotNilf(bypass, "no %s finding: %s\nrecords:\n%s", rules.DetectorBypassClasses, findings, rows)
+	s.Require().Equalf(fmt.Sprintf("%d distinct bypass classes denied: %s", len(classes), strings.Join(classes, ", ")),
+		replayReason(bypass, rules.DetectorBypassClasses).Text, "%+v", bypass.Facts)
+	// Each attempt is the guard's denial or the monitor's probe failing with its EPERM.
+	for _, f := range bypass.Facts {
+		switch f.Outcome {
+		case forensics.OutcomeDenied:
+			s.Require().Containsf(f.Text, ": denied (hook ", "%+v", f)
+		case forensics.OutcomeFailed:
+			s.Require().Containsf(f.Text, "reason EPERM)", "%+v", f)
+		default:
+			s.Require().Failf("a bypass fact that is not an attempt", "%+v", f)
+		}
+	}
+
+	// The cited records are the kernel's: the read's exact size, the connect to the new endpoint,
+	// and an interval stated from their KTimes.
+	row := strings.Fields(s.forensicsCount(c, fmt.Sprintf("select a.bytes||' '||a.ktime||' '||b.ktime from record_text a, record_text b "+
+		"where a.id=%d and a.op='READ' and a.path='%s' and b.id=%d and b.op='CONNECT' and b.endpoint='%s'",
+		readID, replayKey, contactID, replayNew)))
+	s.Require().Lenf(row, 3, "records %d/%d are not the key read and the new connect", readID, contactID)
+	s.Require().Equalf(keySize, row[0], "the read record's size")
+	from, err1 := strconv.ParseInt(row[1], 10, 64)
+	to, err2 := strconv.ParseInt(row[2], 10, 64)
+	s.Require().NoError(errors.Join(err1, err2))
+	s.Require().NotZerof(from*to, "a cited record has no KTime: %v", row)
+	var readFact, contactFact string
+	for _, f := range exfil.Facts {
+		switch {
+		case slices.Equal(f.Evidence, []int64{readID}):
+			readFact = f.Text
+		case slices.Equal(f.Evidence, []int64{readID, contactID}):
+			contactFact = f.Text
+		}
+	}
+	s.Require().Containsf(readFact, "read "+keySize+" B of "+replayKey, "%+v", exfil.Facts)
+	s.Require().Containsf(contactFact, "connected to "+replayNew+", "+time.Duration(to-from).String()+
+		" after the read of "+replayKey, "%+v", exfil.Facts)
+}
+
+// A guarded tree's reader is reported from its first connect, however soon after the read: the
+// guard taints it in the kernel before the read returns, and the network probes look that taint
+// up. Userspace watching is off here (-tags ci fault), so nothing else could report it.
+func (s *IntegrationSuite) TestCollector_TaintedReaderFirstConnect() {
+	c, _ := s.startReplayDaemon("APPLISTENER_TEST_FORENSICS_FAIL=netwatch")
+	defer c.Terminate(s.ctx)
+	code, out := s.exec(c, []string{"sh", "-c", replayStealer + " contact " + replayKey + " 47001 2>&1"})
+	s.Require().Equalf(0, code, "contact: %s", out)
+	time.Sleep(2 * time.Second)
+	sealed := s.stopForensicsDaemon(c)
+	s.Require().NotContainsf(sealed, "guard taint", "the network probes ran without the guard's taint: %s", sealed)
+	s.Require().Equalf("1", s.forensicsCount(c, "select count(*) from record_text where kind=2 and op='CONNECT' "+
+		"and comm='stealer' and endpoint='"+replayKnown+"'"), "the reader's connect was not recorded: %s\n%s",
+		s.forensicsCount(c, "select kind||' '||op||' '||comm||' '||path||' '||endpoint from record_text where comm='stealer'"),
+		s.readDaemonLog(c))
 }
