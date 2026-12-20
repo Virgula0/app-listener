@@ -168,7 +168,11 @@ func (m *forensicsModel) helpText() string {
 	p := m.page()
 	switch {
 	case p == nil:
-		return "up/down move  enter open  s sort  / filter  r reload" + quit
+		export := "  e export dataset"
+		if m.s.ReadOnly() {
+			export = ""
+		}
+		return "up/down move  enter open  s sort  / filter  r reload" + export + quit
 	case p.panes[p.pane] == paneTree:
 		return "enter toggle/drill  space toggle  +/- expand/collapse all  p pivot  tab pane  esc back" + actions + quit
 	case p.panes[p.pane] == paneExplain:

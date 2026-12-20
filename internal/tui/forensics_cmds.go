@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -132,5 +133,27 @@ func (m *forensicsModel) exportFinding(id int64, format, path string) tea.Cmd {
 			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
 		}
 		return fStatusMsg{text: fmt.Sprintf("wrote %s report of finding %d to %s (%d bytes)", format, id, path, len(data))}
+	}
+}
+
+func (m *forensicsModel) exportDatasetCmd(dataset, format, path string) tea.Cmd {
+	s, write := m.s, m.opts.Export
+	m.busy = true
+	return func() tea.Msg {
+		data, notes, err := s.ExportDataset(dataset, format)
+		if err != nil {
+			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
+		}
+		if len(data) == 0 {
+			return fStatusMsg{err: errors.New("export: the daemon returned no report")}
+		}
+		if err := write(path, data); err != nil {
+			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
+		}
+		text := fmt.Sprintf("wrote %s report of dataset %s to %s (%d bytes)", format, dataset, path, len(data))
+		if len(notes) > 0 {
+			text += "; note: " + strings.Join(notes, "; ")
+		}
+		return fStatusMsg{text: text}
 	}
 }

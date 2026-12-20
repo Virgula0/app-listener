@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/Virgula0/app-listener/internal/forensics/doc"
 )
 
 // yamlNode is the JSON document as an ordered tree, so the yaml keeps the json's key order.
@@ -24,8 +22,8 @@ type yamlNode struct {
 // renderYAML emits the json encoding as block yaml, so both carry identical data. Every string
 // is double-quoted with json escapes (valid yaml escapes): attacker-named paths can't open a
 // new key, a comment or an anchor.
-func renderYAML(f *doc.Finding) ([]byte, error) {
-	j, err := json.Marshal(f)
+func renderYAML(v any, header string) ([]byte, error) {
+	j, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +34,7 @@ func renderYAML(f *doc.Finding) ([]byte, error) {
 		return nil, err
 	}
 	var b bytes.Buffer
-	b.WriteString("# app-listener forensics finding\n")
+	b.WriteString(header)
 	emitYAMLMap(&b, root, 0, false)
 	return b.Bytes(), nil
 }

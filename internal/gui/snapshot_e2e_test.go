@@ -509,7 +509,7 @@ func snapProtected(t *testing.T, s *shell, link *fakeLink, prefix string) {
 }
 
 // snapForensics renders the Forensics page's session: the list, a finding's tabs, an edge's
-// drill-down, a pivot and the export dialog.
+// drill-down, a pivot and the export dialogs.
 func snapForensics(t *testing.T, s *shell, prefix string) {
 	t.Helper()
 	link := newForensicsLink()
@@ -546,6 +546,9 @@ func snapForensics(t *testing.T, s *shell, prefix string) {
 	p.closePivot()
 	p.exportDialog()
 	save(t, prefix+"Export.png", s.win)
+	s.win.Canvas().Overlays().Top().Hide()
+	p.exportDatasetDialog()
+	save(t, prefix+"ExportDataset.png", s.win)
 	s.win.Canvas().Overlays().Top().Hide()
 	p.end()
 }

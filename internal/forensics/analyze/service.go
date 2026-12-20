@@ -123,8 +123,7 @@ func (s *Service) fit(resp *wire.Response, n int, what string, cut func(k int)) 
 		}
 		if size <= s.budget {
 			if k < n {
-				resp.Notes = append(resp.Notes, "truncated to "+strconv.Itoa(k)+" "+what+
-					" to fit one response frame")
+				resp.Notes = append(resp.Notes, fitNote(k, what))
 			}
 			return nil
 		}
@@ -134,6 +133,10 @@ func (s *Service) fit(resp *wire.Response, n int, what string, cut func(k int)) 
 		k = max(1, min(k-1, int(float64(k)*float64(s.budget)/float64(size)*0.9)))
 		cut(k)
 	}
+}
+
+func fitNote(k int, what string) string {
+	return "truncated to " + strconv.Itoa(k) + " " + what + " to fit one response frame"
 }
 
 func checkSeverity(sev doc.Severity) error {
@@ -373,7 +376,7 @@ func parseProc(s string) (forensics.ProcKey, error) {
 	return forensics.ProcKey{BootID: boot, PID: uint32(p), StartTime: st}, nil
 }
 
-// report renders one finding, named by id or by its episode. Phase 1 has no dataset report.
+// report renders one finding, named by id or by its episode, or a whole dataset.
 func (s *Service) report(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	format, err := report.ParseFormat(req.Format)
 	if err != nil {
@@ -385,8 +388,10 @@ func (s *Service) report(ctx context.Context, req *wire.Request) (*wire.Response
 		f, err = s.st.Finding(ctx, req.Finding)
 	case req.Episode != "":
 		f, err = s.episodeFinding(ctx, req.Dataset, req.Episode)
+	case req.Dataset != "":
+		return s.datasetReport(ctx, req, format)
 	default:
-		return nil, refuse("dataset reports are not supported yet: report a finding or an episode")
+		return nil, refuse("report needs a finding, an episode or a dataset")
 	}
 	if err != nil {
 		return nil, err

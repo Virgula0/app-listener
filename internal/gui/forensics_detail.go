@@ -246,33 +246,39 @@ func (p *forensicsPage) sendVerdict(v doc.Verdict) {
 	})
 }
 
-// exportDialog asks for a report format, folder and file name, then exportTo writes it.
+// exportDialog asks where to write the shown finding's report.
 func (p *forensicsPage) exportDialog() {
 	if p.cur == nil {
 		return
 	}
+	p.reportDialog("Export finding", "finding-"+strconv.FormatInt(p.cur.ID, 10), nil, p.exportTo)
+}
+
+// reportDialog asks for a report format, folder and file name (stem, a timestamp and the
+// format's extension), extra items first, then calls run.
+func (p *forensicsPage) reportDialog(title, stem string, extra []*widget.FormItem, run func(format, path string)) {
 	format := newRadioGroup(reportFormats, nil)
 	format.Horizontal, format.Required = true, true
 	format.Selected = reportFormats[0]
 	folder := widget.NewEntry()
 	folder.SetText(invokingHome())
 	name := widget.NewEntry()
-	stem := "finding-" + strconv.FormatInt(p.cur.ID, 10) + "-" + time.Now().Format("20060102-150405")
+	stem += "-" + time.Now().Format("20060102-150405")
 	name.SetText(stem + formatExt(reportFormats[0]))
 	format.OnChanged = func(f string) { name.SetText(stem + formatExt(f)) }
 	browse := newButton("Folder…", icon(kindFolder), func() {
 		p.s.pickPath(pickFolder, "Export folder", folder.Text, folder.SetText)
 	})
-	form := widget.NewForm(
+	form := widget.NewForm(append(extra,
 		widget.NewFormItem("Format", format),
 		widget.NewFormItem("Folder", container.NewBorder(nil, nil, nil, browse, folder)),
 		widget.NewFormItem("File name", name),
-	)
-	note := mutedText("The daemon renders the report (facts, timeline, graph); the file is owned by you, not root.")
-	d := dialog.NewCustomConfirm("Export finding", "Export", "Cancel", scrollable(container.NewVBox(form, note)),
+	)...)
+	note := mutedText("The daemon renders the report; the file is owned by you, not root.")
+	d := dialog.NewCustomConfirm(title, "Export", "Cancel", scrollable(container.NewVBox(form, note)),
 		func(ok bool) {
 			if ok {
-				p.exportTo(format.Selected, filepath.Join(strings.TrimSpace(folder.Text), strings.TrimSpace(name.Text)))
+				run(format.Selected, filepath.Join(strings.TrimSpace(folder.Text), strings.TrimSpace(name.Text)))
 			}
 		}, p.s.win)
 	p.s.showSized(d, fyne.NewSize(640, 300))
@@ -291,12 +297,57 @@ func (p *forensicsPage) exportTo(format, path string) {
 			p.s.showError("Export", err)
 			return
 		}
-		p.s.confirmOverwrite(path, func() {
-			if werr := writeUserFile(path, data); werr != nil {
-				showErrorDialog(fmt.Errorf("export to %s: %w", path, werr), p.s.win)
-				return
-			}
-			showInformation("Exported", fmt.Sprintf("Wrote finding #%d to %s.", id, path), p.s.win)
-		})
+		p.writeExport(path, data, "finding #"+strconv.FormatInt(id, 10), nil)
+	})
+}
+
+// datasetToExport is the shown finding's dataset, else the first listed finding's.
+func (p *forensicsPage) datasetToExport() string {
+	if p.cur != nil {
+		return p.cur.Dataset
+	}
+	if items := p.list.Items(); len(items) > 0 {
+		return items[0].Dataset
+	}
+	return ""
+}
+
+// exportDatasetDialog asks which dataset to report (verified, with its segments and findings).
+func (p *forensicsPage) exportDatasetDialog() {
+	ds := widget.NewEntry()
+	ds.SetText(p.datasetToExport())
+	p.reportDialog("Export dataset", "dataset", []*widget.FormItem{widget.NewFormItem("Dataset", ds)},
+		func(format, path string) { p.exportDatasetTo(strings.TrimSpace(ds.Text), format, path) })
+}
+
+func (p *forensicsPage) exportDatasetTo(dataset, format, path string) {
+	if p.sess == nil {
+		return
+	}
+	sess := p.sess
+	var data []byte
+	var notes []string
+	var err error
+	p.s.background(func() { data, notes, err = sess.ExportDataset(dataset, format) }, func() {
+		if err != nil {
+			p.s.showError("Export", err)
+			return
+		}
+		p.writeExport(path, data, "dataset "+logging.SanitizeText(dataset), notes)
+	})
+}
+
+// writeExport writes a fetched report as the invoking user (safeio), after an overwrite check.
+func (p *forensicsPage) writeExport(path string, data []byte, what string, notes []string) {
+	p.s.confirmOverwrite(path, func() {
+		if werr := writeUserFile(path, data); werr != nil {
+			showErrorDialog(fmt.Errorf("export to %s: %w", path, werr), p.s.win)
+			return
+		}
+		msg := "Wrote " + what + " to " + path + "."
+		if len(notes) > 0 {
+			msg += " " + logging.SanitizeText(strings.Join(notes, " "))
+		}
+		showInformation("Exported", msg, p.s.win)
 	})
 }

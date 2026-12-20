@@ -64,12 +64,12 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 	v := htmlView{
 		ID:            strconv.FormatInt(f.ID, 10),
 		Severity:      shown(string(f.Severity)),
-		Score:         scoreText(f),
+		Score:         scoreText(f.Sources, f.Score),
 		Sources:       shownJoin(f.Sources, ", "),
 		Dataset:       shown(f.Dataset),
 		Tags:          shownJoin(f.Tags, ", "),
 		Verdict:       verdictText(f.Verdict),
-		Repeats:       repeatsText(f),
+		Repeats:       repeatsText(f.Repeats, f.LastRepeat),
 		Title:         f.Title,
 		EpisodeID:     shown(f.Episode.ID),
 		Root:          procText(f.Episode.Root),
@@ -199,19 +199,18 @@ func bytesText(n int64, known bool) string {
 	return ""
 }
 
-func scoreText(f *doc.Finding) string {
-	if !slices.Contains(f.Sources, doc.SourceModel) {
+func scoreText(sources []doc.Source, score float64) string {
+	if !slices.Contains(sources, doc.SourceModel) {
 		return "rule-only (no model score)"
 	}
-	return strconv.FormatFloat(f.Score, 'f', -1, 64) + " (percentile, not a verdict)"
+	return strconv.FormatFloat(score, 'f', -1, 64) + " (percentile, not a verdict)"
 }
 
-func repeatsText(f *doc.Finding) string {
-	if f.Repeats == 0 {
+func repeatsText(n int, last int64) string {
+	if n == 0 {
 		return ""
 	}
-	return strconv.Itoa(f.Repeats) + " similar hit(s) of the same rule and exe grouped here, the last at " +
-		wallUTC(f.LastRepeat)
+	return strconv.Itoa(n) + " similar hit(s) of the same rule and exe grouped here, the last at " + wallUTC(last)
 }
 
 func verdictText(v doc.Verdict) string {

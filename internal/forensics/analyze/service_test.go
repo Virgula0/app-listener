@@ -163,7 +163,7 @@ func TestService_ReportMatchesStoredFinding(t *testing.T) {
 	for _, bad := range []*wire.Request{
 		{Op: wire.OpReport, Finding: stored.ID, Format: "pdf"},
 		{Op: wire.OpReport, Finding: 999, Format: "json"},
-		{Op: wire.OpReport, Dataset: f.ds, Format: "json"},
+		{Op: wire.OpReport, Format: "json"},
 	} {
 		if _, err := s.Handle(context.Background(), bad); err == nil {
 			t.Errorf("report %+v: no error", bad)

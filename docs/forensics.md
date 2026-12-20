@@ -238,6 +238,7 @@ The view:
 | Findings list | `up`/`down` (`k`/`j`), `enter` | Move, open a finding. |
 | | `s` | Sort by time (newest first) or by model score. |
 | | `/` | Filter (severity is a minimum): `severity=S source=rule\|model exe=DEV:INO resource=NAME verdict=benign\|malicious\|ignore-exe\|unmarked`, any of them; empty clears. `r` reloads. |
+| | `e` | Export the dataset report (see [Reports](#reports)): `FORMAT FILE`, for the `--dataset` dataset, else the selected finding's. Written like `report -o`. |
 | Finding | `tab`, `shift+tab` | Switch between the lineage tree, the timeline and the explanation. |
 | Lineage tree | `enter`/`space` on a process | Expand or collapse it; `+`/`-` expand or collapse everything. |
 | | `enter` on an activity row | Drill down: the raw events behind that edge (time, pid, outcome, hook, reason). |
@@ -288,12 +289,30 @@ sudo app-listener forensics report dataset 3f2a... --format csv -o dataset.csv
 
 | Flag | Meaning |
 |---|---|
-| `--format F` | `html` (self-contained: graph, timeline and explanation), `json` and `yaml` (the full finding document), `csv` (events and edges tables). Required. |
+| `--format F` | `html` (self-contained: a finding's graph, timeline and explanation), `json` and `yaml` (the full document), `csv` (a finding's events and edges tables; a dataset's dataset, segment, finding, lineage, fact, reason and note tables). Required. |
 | `-o, --output FILE` | Where to write the report. Required. |
 | `--dataset D` | `episode` only: the dataset the episode belongs to. Required. |
 
 An episode id is in a finding's json, yaml or html report. Every format is built from the same
 document, so no two of them can state different things.
+
+A dataset report holds:
+
+- the dataset's settings and sizes, and which segment is still collecting;
+- every segment: phase, start and end, rows, record ids, dropped events, degraded probes, hash,
+  and whether it is sealed or pruned;
+- the integrity check, run when the report is made: every sealed segment's rows, MAC and chain
+  link, and that the chain ends at the dataset's hash. A failure is stated (`NOT VERIFIED` and the
+  first segment that fails) and the rest of the report is still written. The segment being
+  collected is not sealed yet, so the check does not cover it;
+- the findings, newest first, up to 1000: each one's severity, title, lineage, facts with their
+  evidence ids, reasons, verdict and grouped repeats. A finding's own report carries its graph,
+  timeline and events.
+
+A report that leaves findings out says so in its notes, also when they were cut to fit one
+response from the daemon. The check reads every stored row while it holds the database, so on a
+large dataset that is collecting, events wait meanwhile: a long check can show up as `store
+backlog full` drops on the open segment. The command shows the check's progress.
 
 The file is written with mode `0600` and owned by root, since a report discloses protected paths;
 an existing regular file is replaced atomically. A symlink at `FILE` or at any folder on its path

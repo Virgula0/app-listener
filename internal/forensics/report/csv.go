@@ -14,13 +14,21 @@ import (
 
 // Both tables share one file: a row whose first cell is "table" is the header of the rows after
 // it, and each data row's first cell names its table.
+const (
+	colTable   = "table"
+	colOutcome = "outcome"
+	colFinding = "finding"
+)
+
+func csvHeader(cols ...string) []string { return append([]string{colTable}, cols...) }
+
 var (
-	csvEventHeader = []string{"table", "id", "kind", "op", "wall", "wall_utc", "ktime",
+	csvEventHeader = csvHeader("id", "kind", "op", "wall", "wall_utc", "ktime",
 		"boot_id", "pid", "start_time", "parent_boot_id", "parent_pid", "parent_start_time",
 		"uid", "exe_dev", "exe_ino", "exe_path", "comm", "file_dev", "file_ino", "path", "dest",
-		"resource", "endpoint", "proto", "domain", "bytes", "outcome", "hook", "reason", "count"}
-	csvEdgeHeader = []string{"table", "src", "dst", "type", "outcome", "hook", "reason",
-		"first_ts", "last_ts", "count", "bytes", "bytes_known", "events"}
+		"resource", "endpoint", "proto", "domain", "bytes", colOutcome, "hook", "reason", "count")
+	csvEdgeHeader = csvHeader("src", "dst", "type", colOutcome, "hook", "reason",
+		"first_ts", "last_ts", "count", "bytes", "bytes_known", "events")
 )
 
 func renderCSV(f *doc.Finding) ([]byte, error) {

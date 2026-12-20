@@ -329,3 +329,30 @@ func TestForensicsModel_SanitizesDaemonText(t *testing.T) {
 		t.Fatalf("a line break in a title split the row: %q", v)
 	}
 }
+
+func TestForensicsModel_ExportDataset(t *testing.T) {
+	c := stealerDaemon()
+	var gotPath string
+	opts := ForensicsOptions{Export: func(path string, _ []byte) error {
+		gotPath = path
+		return nil
+	}}
+	m := newTestForensics(t, c, opts)
+	m = selectLine(t, m, "node: read 411 B")
+	m = drive(t, m, append(append([]tea.Msg{key("e")}, typed("json /root/ds.json")...), key("enter"))...)
+	last := c.reqs[len(c.reqs)-1]
+	if last.Op != wire.OpReport || last.Dataset != "ds1" || last.Finding != 0 || last.Format != "json" {
+		t.Fatalf("dataset export sent %+v", last)
+	}
+	if gotPath != "/root/ds.json" || !strings.Contains(viewOf(m), "dataset ds1") {
+		t.Fatalf("export wrote %q:\n%s", gotPath, viewOf(m))
+	}
+
+	mirror := stealerDaemon()
+	m = newTestForensics(t, mirror, ForensicsOptions{Mirror: true})
+	sent := len(mirror.reqs)
+	m = drive(t, m, append(append([]tea.Msg{key("e")}, typed("json /root/ds.json")...), key("enter"))...)
+	if len(mirror.reqs) != sent || !strings.Contains(viewOf(m), "read-only") {
+		t.Fatalf("the mirror exported: %+v\n%s", mirror.reqs[sent:], viewOf(m))
+	}
+}

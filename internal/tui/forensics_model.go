@@ -36,6 +36,7 @@ const (
 	promptFilter
 	promptVerdict
 	promptExport
+	promptExportDataset
 )
 
 type forensicsModel struct {
@@ -52,10 +53,12 @@ type forensicsModel struct {
 	pages []*fpage
 
 	prompt promptKind
-	input  textinput.Model
-	status string
-	isErr  bool
-	busy   bool
+	// exportDataset is the dataset promptExportDataset writes.
+	exportDataset string
+	input         textinput.Model
+	status        string
+	isErr         bool
+	busy          bool
 }
 
 // NewForensicsModel is the analyze view over s; a read-only s (the served mirror) refuses
@@ -231,8 +234,24 @@ func (m *forensicsModel) listKey(k string) tea.Cmd {
 		m.openPrompt(promptFilter, "filter: ", m.filterText)
 	case "r":
 		return m.loadList()
+	case "e":
+		m.startDatasetExport()
 	}
 	return nil
+}
+
+// startDatasetExport prompts for the dataset of --dataset, else of the selected finding.
+func (m *forensicsModel) startDatasetExport() {
+	ds := m.filter.Dataset
+	if items := m.list.Items(); ds == "" && m.listCursor < len(items) {
+		ds = items[m.listCursor].Dataset
+	}
+	if ds == "" {
+		m.setStatus("", errors.New("no dataset to export: select a finding or pass --dataset"))
+		return
+	}
+	m.exportDataset = ds
+	m.openPrompt(promptExportDataset, "export dataset "+ds+": FORMAT FILE (html, csv, json, yaml): ", "")
 }
 
 func (m *forensicsModel) pageKey(p *fpage, k string) tea.Cmd {
@@ -358,7 +377,7 @@ func (m *forensicsModel) promptKey(msg tea.KeyMsg) tea.Cmd {
 	if kind == promptFilter {
 		return m.applyFilter(value)
 	}
-	return m.export(value)
+	return m.export(kind, value)
 }
 
 func (m *forensicsModel) verdictKey(k string) tea.Cmd {
@@ -386,7 +405,7 @@ func (m *forensicsModel) applyFilter(text string) tea.Cmd {
 	return m.loadList()
 }
 
-func (m *forensicsModel) export(value string) tea.Cmd {
+func (m *forensicsModel) export(kind promptKind, value string) tea.Cmd {
 	if m.opts.Export == nil {
 		m.setStatus("", view.ErrReadOnly)
 		return nil
@@ -401,6 +420,9 @@ func (m *forensicsModel) export(value string) tea.Cmd {
 	if err != nil {
 		m.setStatus("", err)
 		return nil
+	}
+	if kind == promptExportDataset {
+		return m.exportDatasetCmd(m.exportDataset, string(fm), path)
 	}
 	f := m.findingOf(m.page())
 	if f == nil {

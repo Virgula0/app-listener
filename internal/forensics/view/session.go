@@ -143,6 +143,21 @@ func (s *Session) Export(id int64, format string) ([]byte, error) {
 	return resp.Report, nil
 }
 
+// ExportDataset renders a whole dataset's report and returns the daemon's notes (what it cut).
+func (s *Session) ExportDataset(dataset, format string) (report []byte, notes []string, err error) {
+	if s.readOnly {
+		return nil, nil, ErrReadOnly
+	}
+	if dataset == "" {
+		return nil, nil, errors.New("no dataset to export")
+	}
+	resp, err := s.c.Do(&wire.Request{Op: wire.OpReport, Dataset: dataset, Format: format})
+	if err != nil {
+		return nil, nil, err
+	}
+	return resp.Report, resp.Notes, nil
+}
+
 // Ping keeps an idle session inside the daemon's per-frame deadline.
 func (s *Session) Ping() error {
 	_, err := s.c.Do(&wire.Request{Op: wire.OpPing})

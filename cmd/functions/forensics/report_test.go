@@ -31,11 +31,11 @@ func TestForensicsCmd_ReportWritten(t *testing.T) {
 		},
 		{
 			[]string{"report", "dataset", "d1", "--format", "csv"},
-			wire.Request{Op: wire.OpReport, Dataset: "d1", Format: "csv"},
+			wire.Request{Op: wire.OpReport, Dataset: "d1", Format: "csv", Progress: true},
 		},
 		{
 			[]string{"report", "dataset", "d1", "--format", "yaml"},
-			wire.Request{Op: wire.OpReport, Dataset: "d1", Format: "yaml"},
+			wire.Request{Op: wire.OpReport, Dataset: "d1", Format: "yaml", Progress: true},
 		},
 	}
 	for i, tc := range cases {

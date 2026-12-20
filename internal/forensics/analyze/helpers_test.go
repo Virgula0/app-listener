@@ -31,16 +31,17 @@ var (
 )
 
 type fixture struct {
-	st  *store.DB
-	ds  string
-	seg int64
+	st   *store.DB
+	path string
+	ds   string
+	seg  int64
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(filepath.Join(t.TempDir(), "forensics", "forensics.db"),
-		bytes.NewReader(bytes.Repeat([]byte{0x11}, 32)))
+	path := filepath.Join(t.TempDir(), "forensics", "forensics.db")
+	st, err := store.Open(path, bytes.NewReader(bytes.Repeat([]byte{0x11}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{st: st, ds: ds.ID, seg: seg.ID}
+	f := &fixture{st: st, path: path, ds: ds.ID, seg: seg.ID}
 	// A day-old baseline row: detection then has a baseline to judge "new" against.
 	f.add(t, rec(procIdle, exeIdle, forensics.KindLineage, "EXEC", t0-day))
 	f.phase(t, store.PhaseDetection)

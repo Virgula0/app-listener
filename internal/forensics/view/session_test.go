@@ -114,3 +114,25 @@ func TestSession_Ping(t *testing.T) {
 		t.Fatalf("sent %+v", c.reqs)
 	}
 }
+
+func TestSession_ExportDataset(t *testing.T) {
+	c := &fakeClient{reply: func(*wire.Request) (*wire.Response, error) {
+		return &wire.Response{Report: []byte("{}"), Notes: []string{"truncated"}}, nil
+	}}
+	body, notes, err := NewSession(c, false).ExportDataset("ds1", "json")
+	if err != nil || string(body) != "{}" || !reflect.DeepEqual(notes, []string{"truncated"}) {
+		t.Fatalf("export: %q %q %v", body, notes, err)
+	}
+	if want := []*wire.Request{{Op: wire.OpReport, Dataset: "ds1", Format: "json"}}; !reflect.DeepEqual(c.reqs, want) {
+		t.Fatalf("sent %+v", c.reqs)
+	}
+	if _, _, err := NewSession(c, false).ExportDataset("", "json"); err == nil {
+		t.Fatal("no dataset: no error")
+	}
+	if _, _, err := NewSession(c, true).ExportDataset("ds1", "json"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("read-only: %v, want ErrReadOnly", err)
+	}
+	if len(c.reqs) != 1 {
+		t.Fatalf("refused exports sent %+v", c.reqs[1:])
+	}
+}

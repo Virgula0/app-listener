@@ -328,12 +328,13 @@ func (p *forensicsPage) investigation() fyne.CanvasObject {
 	p.resEntry.OnSubmitted = func(string) { p.applyFilter() }
 	p.filterNote = warnText()
 	apply := newButton("Apply", icon("funnel"), p.applyFilter)
+	exportDS := newButton("Export dataset…", icon("export"), p.exportDatasetDialog)
 	endBtn := newButton("End session", icon("x"), p.end)
 	filters := container.NewVBox(
 		container.NewGridWithColumns(2, labeled("Sort", p.sortSel), labeled("Min. severity", p.sevSel)),
 		container.NewGridWithColumns(2, labeled("Source", p.srcSel), labeled(labelVerdict, p.verdictSel)),
 		container.NewGridWithColumns(2, p.exeEntry, p.resEntry),
-		container.NewHBox(apply, layout.NewSpacer(), endBtn),
+		container.NewHBox(apply, exportDS, layout.NewSpacer(), endBtn),
 		p.filterNote)
 	left := container.NewBorder(container.NewVBox(sectionTitle("FINDINGS"), filters), p.listNote, nil, nil,
 		p.findings)

@@ -382,3 +382,20 @@ func TestForensicsGraph_EdgesRunThroughTheirChips(t *testing.T) {
 		t.Fatal("fixture has no chip moved off its straight line: the test proves nothing")
 	}
 }
+
+func TestForensicsPage_ExportDataset(t *testing.T) {
+	link := newForensicsLink()
+	s, p := forensicsShell(t, link)
+	openSession(t, s, p)
+	if got := p.datasetToExport(); got != "ds-7f3a" {
+		t.Fatalf("default dataset %q, want the selected finding's", got)
+	}
+	out := filepath.Join(t.TempDir(), "dataset.json")
+	p.exportDatasetTo("ds-7f3a", "json", out)
+	if fr := link.lastFrame(wire.OpReport); fr == nil || fr.Dataset != "ds-7f3a" || fr.Finding != 0 || fr.Format != "json" {
+		t.Fatalf("report frame = %+v", fr)
+	}
+	if b, err := os.ReadFile(out); err != nil || string(b) != "<html>finding json</html>" {
+		t.Fatalf("export = %q %v", b, err)
+	}
+}

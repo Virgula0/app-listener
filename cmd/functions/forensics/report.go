@@ -45,7 +45,7 @@ func newReportCmd() *cobra.Command {
 	_ = episode.MarkFlagRequired(flagDataset)
 	dataset := &cobra.Command{
 		Use:   "dataset ID",
-		Short: "Report every finding of a dataset",
+		Short: "Report a dataset: its integrity check, segments and findings",
 		Args:  cobra.ExactArgs(1),
 		RunE:  runReportDataset,
 	}
@@ -64,20 +64,23 @@ func runReportFinding(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runReport(cmd, &wire.Request{Op: wire.OpReport, Finding: id})
+	return runReport(cmd, &wire.Request{Op: wire.OpReport, Finding: id}, exchange)
 }
 
 func runReportEpisode(cmd *cobra.Command, args []string) error {
 	dataset, _ := cmd.Flags().GetString(flagDataset)
-	return runReport(cmd, &wire.Request{Op: wire.OpReport, Episode: args[0], Dataset: dataset})
+	return runReport(cmd, &wire.Request{Op: wire.OpReport, Episode: args[0], Dataset: dataset}, exchange)
 }
 
+// runReportDataset shows progress: the daemon verifies every sealed segment first.
 func runReportDataset(cmd *cobra.Command, args []string) error {
-	return runReport(cmd, &wire.Request{Op: wire.OpReport, Dataset: args[0]})
+	return runReport(cmd, &wire.Request{Op: wire.OpReport, Dataset: args[0]}, exchangeProgress)
 }
 
 // runReport has the daemon render req and writes the bytes to -o unchanged.
-func runReport(cmd *cobra.Command, req *wire.Request) error {
+func runReport(cmd *cobra.Command, req *wire.Request,
+	send func(*cobra.Command, *wire.Request) (*wire.Response, error),
+) error {
 	format, _ := cmd.Flags().GetString(flagFormat)
 	f, err := report.ParseFormat(format)
 	if err != nil {
@@ -89,7 +92,7 @@ func runReport(cmd *cobra.Command, req *wire.Request) error {
 	if err != nil {
 		return err
 	}
-	resp, err := exchange(cmd, req)
+	resp, err := send(cmd, req)
 	if err != nil {
 		return err
 	}

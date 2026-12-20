@@ -41,8 +41,8 @@ func Render(f *doc.Finding, format Format) ([]byte, error) {
 	if f == nil {
 		return nil, errors.New("report: no finding")
 	}
-	if f.Schema != 0 && f.Schema != doc.SchemaVersion {
-		return nil, fmt.Errorf("report: finding schema %d, renderer knows %d", f.Schema, doc.SchemaVersion)
+	if err := checkSchema("finding", f.Schema); err != nil {
+		return nil, err
 	}
 	c := *f
 	c.Schema = doc.SchemaVersion
@@ -50,7 +50,7 @@ func Render(f *doc.Finding, format Format) ([]byte, error) {
 	case FormatJSON:
 		return renderJSON(&c)
 	case FormatYAML:
-		return renderYAML(&c)
+		return renderYAML(&c, "# app-listener forensics finding\n")
 	case FormatCSV:
 		return renderCSV(&c)
 	case FormatHTML:
@@ -59,8 +59,16 @@ func Render(f *doc.Finding, format Format) ([]byte, error) {
 	return nil, fmt.Errorf("unknown report format %q", format)
 }
 
-func renderJSON(f *doc.Finding) ([]byte, error) {
-	out, err := json.MarshalIndent(f, "", "  ")
+// checkSchema refuses a document of another version, which this renderer would mislabel.
+func checkSchema(what string, schema int) error {
+	if schema != 0 && schema != doc.SchemaVersion {
+		return fmt.Errorf("report: %s schema %d, renderer knows %d", what, schema, doc.SchemaVersion)
+	}
+	return nil
+}
+
+func renderJSON(v any) ([]byte, error) {
+	out, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return nil, err
 	}

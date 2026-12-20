@@ -66,7 +66,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Network | `network monitor` and `network guard`. |
 | Protected | `edit-protected`: edit, temporary access, daemon config, password. |
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
-| Forensics | `forensics analyze`, `findings ls`, `verdict` and `report finding`: investigate the daemon's findings. |
+| Forensics | `forensics analyze`, `findings ls`, `verdict` and `report finding` / `report dataset`: investigate the daemon's findings. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
 | Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
@@ -280,6 +280,7 @@ dataset stays on the command line (`forensics dataset start`).
 | Selecting a finding: its **Graph**, **Lineage**, **Timeline** and **Explain** tabs | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
 | **Export...** (HTML, CSV, JSON, YAML) | `forensics report finding N --format F -o FILE` |
+| **Export dataset...** under the filters: the shown finding's dataset, else the first listed one's (editable) | `forensics report dataset ID --format F -o FILE` |
 
 The exe filter takes the executable's `dev:ino` (as the findings show it), never a path: a path
 names whatever file is there now, the inode names the binary that ran. The severity filter is a
