@@ -10,8 +10,10 @@ import (
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
-// maxNetExes is networkmonitor.bpf.c's watch_exe_inodes max_entries.
-const maxNetExes = 64
+// NetWatchCapacity is how many exes a segment watches: the size the engine gives the network
+// probes' watch table (networkmonitor.WithWatchCapacity). Exes are never evicted, since re-adding
+// one after it was evicted would miss its next first connect.
+const NetWatchCapacity = 4096
 
 // netWatch picks the exes the network probes watch: those of processes that touched a resource
 // (any guard event on it, or a denial anywhere), and the exes their descendants exec afterwards (a
@@ -107,8 +109,8 @@ func (w *netWatch) addLocked(exe forensics.InodeKey) {
 	if w.watched[exe] {
 		return
 	}
-	if len(w.watched) >= maxNetExes {
-		w.degradeLocked(ProbeNetworkFull, fmt.Errorf("%d exes already watched", maxNetExes))
+	if len(w.watched) >= NetWatchCapacity {
+		w.degradeLocked(ProbeNetworkFull, fmt.Errorf("%d exes already watched", NetWatchCapacity))
 		return
 	}
 	if err := w.src.Watch(exe); err != nil {

@@ -71,8 +71,11 @@ func (s *monitorHarness) awaitFile(m *Monitor, what string, match func(ebpf.File
 	}
 }
 
-// The harness does the I/O itself (ownPID cleared): one read(2), one write(2), one failed read(2),
-// each with a size the test chose.
+// keepOwn reports the harness's own I/O, which the kernel otherwise skips.
+var keepOwn Option = func(o *options) { o.keepOwn = true }
+
+// The harness does the I/O itself (keepOwn): one read(2), one write(2), one failed read(2), each
+// with a size the test chose.
 func (s *monitorHarness) TestReadEventCarriesBytes() {
 	dir := s.T().TempDir()
 	secret := filepath.Join(dir, "secret")
@@ -80,10 +83,9 @@ func (s *monitorHarness) TestReadEventCarriesBytes() {
 	sub := filepath.Join(dir, "sub")
 	s.Require().NoError(os.Mkdir(sub, 0o700))
 
-	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0)
+	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0, keepOwn)
 	s.Require().NoError(err)
 	defer m.Stop()
-	m.ownPID = -1
 	s.Require().NoError(m.Start())
 
 	before := bootNow()
@@ -278,7 +280,7 @@ func (s *monitorHarness) TestRingbufDropsCounted() {
 	f := filepath.Join(dir, "f")
 	s.Require().NoError(os.WriteFile(f, []byte("x"), 0o600))
 
-	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0)
+	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0, keepOwn)
 	s.Require().NoError(err)
 	defer m.Stop()
 	before, _ := m.Drops()
@@ -299,6 +301,40 @@ func (s *monitorHarness) TestRingbufDropsCounted() {
 	m.Stop()
 	final, _ := m.Drops()
 	s.Require().GreaterOrEqual(final, dropped, "Stop keeps the final count")
+}
+
+// The harness's own reads never reach the ring, though it runs in a pid namespace whose getpid()
+// is not the tgid BPF sees; a child's read of the same file still does.
+func (s *monitorHarness) TestOwnEventsSkippedInKernel() {
+	dir := s.T().TempDir()
+	secret := filepath.Join(dir, "secret")
+	s.Require().NoError(os.WriteFile(secret, []byte("own"), 0o600))
+
+	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0)
+	s.Require().NoError(err)
+	defer m.Stop()
+	s.Require().NoError(m.Start())
+
+	const reads = 50
+	for range reads {
+		_, err := os.ReadFile(secret)
+		s.Require().NoError(err)
+	}
+	out, err := exec.Command("cat", secret).CombinedOutput()
+	s.Require().NoErrorf(err, "%s", out)
+
+	var own []string
+	s.awaitFile(m, "the child's READ", func(ev ebpf.FileEvent) bool {
+		if ev.Path == secret && ev.Comm != "cat" {
+			own = append(own, ev.Type.String()+" by "+ev.Comm)
+		}
+		return ev.Type == ebpf.EventRead && ev.Path == secret && ev.Comm == "cat"
+	})
+	s.Require().Emptyf(own, "this process's own events reached the reader: %v", own)
+	st := m.Stats()
+	s.Require().GreaterOrEqualf(st.Own, uint64(reads), "reader stats %+v: the kernel counts what it skipped", st)
+	m.Stop()
+	s.Require().GreaterOrEqual(m.Stats().Own, st.Own, "Stop keeps the final count")
 }
 
 // APPLISTENER_MONITOR_RENAMEOVER is integrationtests/exploits/forensics_renameover: it renames a

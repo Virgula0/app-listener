@@ -231,15 +231,18 @@ While a dataset collects, one segment is open and the daemon records:
   their children exec. The network probes attach once per segment and watch these executables by
   the kernel's inode key, added as each is seen: an executable no path names (a `memfd` exec, or
   one deleted after it started) is watched too. Its socket calls are recorded from the moment the
-  daemon reads the guard event, so a connect issued within that delay can be missed. At most 64
-  executables (the network monitor's map size). A DNS query sent to port 53 is recorded with its
+  daemon reads the guard event, so a connect issued within that delay can be missed. At most 4096
+  executables per segment (the size the daemon gives the network monitor's table; none is dropped
+  to make room, since one re-added later could miss its first connect). A DNS query sent to port 53 is recorded with its
   name (see [forensics](forensics.md#limitations)).
 
-The daemon's own reads and writes are not recorded. A probe engine that won't attach marks the
+The daemon's own reads and writes are not recorded: the kernel probes skip them before they reach
+the ring buffer, matched by the daemon's pid in its own pid namespace, so a daemon run in a
+container skips its own events and no host process's. A probe engine that won't attach marks the
 segment degraded (`monitor`, `network`), and so does each probe missing from an engine that did
 (`network: sys_enter_connect`, `monitor: vfs_open`, or `monitor: vfs_read: no byte counts` when a
 read probe attached without its byte-count twin), and an executable the network probes can't watch
-(`network: watch set full` past 64, `network: exe unnamed` for a process without one). The rest
+(`network: watch set full` past 4096, `network: exe unnamed` for a process without one). The rest
 keeps collecting:
 
 ```
@@ -272,14 +275,17 @@ collector's queue, several batches per transaction, so a slow disk or the minute
 not stop the queue from draining; up to 256 batches wait meanwhile. When the segment is sealed the
 daemon logs where events were lost (the file monitor's, lineage or network ring buffer, the guard
 event tap, the collector queue, a full store backlog, or rows the store refused) and what the file
-monitor's reader did: the events it read, the daemon's own among them, those that concern the
-collection, and its time processing and waiting on the collector. A reader that is busy or waiting
-is not draining its ring, which is what fills it:
+monitor's reader did: the events it read, those that concern the collection, how many of the
+daemon's own the kernel skipped, and its time processing and waiting on the collector. A reader that
+is busy or waiting is not draining its ring, which is what fills it. The collector's writer logs its
+own time and how full its queue got (8192 records): a queue near full is a writer falling behind:
 
 ```
 forensics: segment 3: dropped before storage: 2600000 file monitor ring buffer, 41 guard event tap
-forensics: segment 3: file monitor read 1200000 events (3100 the daemon's own, 41000 passed); its reader was busy 4m10s and blocked on the collector 1.2s
+forensics: segment 3: file monitor read 1200000 events (41000 passed; the kernel skipped 3100 of the daemon's own); its reader was busy 4m10s and blocked on the collector 1.2s
+forensics: segment 3: collector writer busy 2.4s, its queue peaked at 310 of 8192
 ```
+
 Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
 `resume` opens a new segment and never rewrites a sealed one. Each segment is a baseline or a
 detection one, and the phase is part of what its HMAC covers, so detection events can't be

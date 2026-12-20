@@ -836,6 +836,11 @@ func (s *IntegrationSuite) TestMonitor_RingbufDropsCounted() {
 	s.runMonitorHarness("TestRingbufDropsCounted", false)
 }
 
+// The monitor's own I/O is skipped in the kernel, inside a pid namespace too; a child's is not.
+func (s *IntegrationSuite) TestMonitor_OwnEventsSkippedInKernel() {
+	s.runMonitorHarness("TestOwnEventsSkippedInKernel", false)
+}
+
 // A rename over the renaming process's own exe is reported as that inode's removal.
 func (s *IntegrationSuite) TestMonitor_RenameOverOwnExeReported() {
 	s.runMonitorHarness("TestRenameOverOwnExeReported", false)

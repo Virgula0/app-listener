@@ -221,8 +221,10 @@ func (r *run) write() {
 				r.logLeftOut(co, lf)
 				return
 			}
+			r.queuePeak = max(r.queuePeak, len(r.in)+1)
 			now = time.Now()
 			lf.add(&rec, coalesce)
+			r.writerBusy += time.Since(now)
 		case now = <-t.C:
 			co.expire(now, put)
 			lf.prune(now.UnixNano())
@@ -246,10 +248,13 @@ func (r *run) logLeftOut(co *coalescer, lf *lineageFilter) {
 		now := r.files.Reader()
 		d := now.sub(r.reader)
 		r.reader = now
-		log.Infof("forensics: segment %d: file monitor read %d events (%d the daemon's own, %d passed); "+
-			"its reader was busy %s and blocked on the collector %s", r.seg.Load(), d.Read, d.Own, d.Passed,
-			d.Busy.Round(time.Millisecond), d.Blocked.Round(time.Millisecond))
+		log.Infof("forensics: segment %d: file monitor read %d events (%d passed; the kernel skipped %d of "+
+			"the daemon's own); its reader was busy %s and blocked on the collector %s", r.seg.Load(), d.Read,
+			d.Passed, d.Own, d.Busy.Round(time.Millisecond), d.Blocked.Round(time.Millisecond))
 	}
+	log.Infof("forensics: segment %d: collector writer busy %s, its queue peaked at %d of %d", r.seg.Load(),
+		r.writerBusy.Round(time.Millisecond), r.queuePeak, queueSize)
+	r.writerBusy, r.queuePeak = 0, 0
 	if co.mirror.dropped > 0 || lf.dropped > 0 {
 		log.Infof("forensics: segment %d: not stored: %d guard copies of file monitor events, %d lineage "+
 			"records of processes that did nothing recorded", r.seg.Load(), co.mirror.dropped, lf.dropped)

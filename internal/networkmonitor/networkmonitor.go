@@ -46,9 +46,21 @@ type NetworkMonitor struct {
 	finalDrops   uint64 // the loss count read at cleanup, after the probes detached
 }
 
-func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
+// Option configures NewNetworkMonitor.
+type Option func(*options)
+
+type options struct{ watchCapacity uint32 }
+
+// WithWatchCapacity sizes the watched-exe table (WatchExe) to n entries instead of the object's 64.
+func WithWatchCapacity(n uint32) Option { return func(o *options) { o.watchCapacity = n } }
+
+func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		log.Warnf("failed to remove memlock rlimit: %v", err)
+	}
+	var o options
+	for _, opt := range opts {
+		opt(&o)
 	}
 
 	m := &NetworkMonitor{
@@ -59,8 +71,12 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 	}
 	m.eventTypes.Store(ebpf.NetEventTypes())
 
+	spec, err := loadSpec(o)
+	if err != nil {
+		return nil, err
+	}
 	var objs NetMonObjects
-	if err := LoadNetMonObjects(&objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&objs, nil); err != nil {
 		return nil, fmt.Errorf("loading BPF objects: %w", err)
 	}
 	m.objs = objs
@@ -119,6 +135,17 @@ func NewNetworkMonitor(binaries []BinaryEntry) (*NetworkMonitor, error) {
 	log.Infof("network monitor created \u2014 %d/%d probes/tracepoints attached, watching: %s",
 		probes, len(attachments), ebpf.BinariesSummary(binaries))
 	return m, nil
+}
+
+func loadSpec(o options) (*cilium.CollectionSpec, error) {
+	spec, err := LoadNetMon()
+	if err != nil {
+		return nil, fmt.Errorf("reading embedded BPF objects: %w", err)
+	}
+	if o.watchCapacity > 0 {
+		spec.Maps[NetMonMapWatchExeInodes].MaxEntries = o.watchCapacity
+	}
+	return spec, nil
 }
 
 func (m *NetworkMonitor) populateMaps() error {

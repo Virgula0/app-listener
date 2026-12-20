@@ -128,6 +128,25 @@ static __always_inline void count_drop(void)
 	__sync_fetch_and_add(&ringbuf_drops, 1);
 }
 
+// own_ns_dev/own_ns_ino/own_tgid name the loading process in its own pid namespace (0 = unset):
+// its events are skipped before reserving, counted in own_skipped. A namespaced getpid() is not
+// the tgid BPF sees, so a raw tgid compare would skip some other host process instead.
+const volatile __u64 own_ns_dev;
+const volatile __u64 own_ns_ino;
+const volatile __u32 own_tgid;
+volatile __u64 own_skipped;
+
+static __always_inline bool is_own(void)
+{
+	struct bpf_pidns_info ns = {};
+	if (!own_tgid || bpf_get_ns_current_pid_tgid(own_ns_dev, own_ns_ino, &ns, sizeof(ns)))
+		return false;
+	if (ns.tgid != own_tgid)
+		return false;
+	__sync_fetch_and_add(&own_skipped, 1);
+	return true;
+}
+
 // dentry_dev is dentry's inode_dev, 0 without an inode. Called before the ringbuf reservation, as
 // task_exe is.
 static __always_inline __u64 dentry_dev(struct dentry *dentry)
@@ -192,6 +211,8 @@ static __always_inline __u64 proc_start_time(struct task_struct *task)
 static __always_inline struct event *reserve_with(__u32 type, __u32 fd, __u32 prot, __u32 probe,
 						  const struct exe_id *id, __u64 start)
 {
+	if (type != EVENT_EXEC && is_own())
+		return NULL;
 	struct event *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
 	if (!e) {
 		count_drop();
@@ -386,7 +407,7 @@ SEC("kprobe/vfs_open")
 int trace_vfs_open(struct pt_regs *ctx)
 {
 	struct path *path = (struct path *)PT_REGS_PARM1(ctx);
-	if (!path)
+	if (is_own() || !path)
 		return 0;
 
 	struct dentry *dentry;
@@ -408,7 +429,8 @@ int trace_vfs_open(struct pt_regs *ctx)
 static __always_inline int emit_file(__u32 type, struct file *file, __s64 bytes, __u32 probe)
 {
 	struct dentry *dentry = NULL;
-	if (!file || bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry) || !dentry)
+	if (is_own() || !file || bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry) ||
+	    !dentry)
 		return 0;
 
 	char buf[MAX_PATH] = {};

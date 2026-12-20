@@ -42,7 +42,6 @@ type Monitor struct {
 	targets    []ebpf.Target
 	recursive  bool
 	depth      int
-	ownPID     int
 	eventTypes atomic.Value // stores []ebpf.EventType
 
 	watchInodes map[uint64][]watchedInode // by inode number, for hardlink detection
@@ -70,15 +69,16 @@ type Monitor struct {
 
 	// degraded names the probes NewMonitor could not attach, or attached without byte counts.
 	degraded []string
-	// finalDrops and finalLineageDrops are the loss counts read at cleanup, after the probes
-	// detached.
-	finalDrops, finalLineageDrops uint64
+	// finalDrops, finalLineageDrops and finalOwn are the kernel counts read at cleanup, after the
+	// probes detached.
+	finalDrops, finalLineageDrops, finalOwn uint64
 }
 
 // Option configures NewMonitor.
 type Option func(*options)
 
-type options struct{ lineage, exeUnlinks, taintedWrites bool }
+// keepOwn (tests only) reports this process's own events instead of skipping them in the kernel.
+type options struct{ lineage, exeUnlinks, taintedWrites, keepOwn bool }
 
 // WithLineage also records every process's EXEC/FORK/EXIT (Lineage). NewMonitor fails when the
 // lineage programs can't attach.
@@ -159,7 +159,6 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 		targets:    targets,
 		recursive:  recursive,
 		depth:      depth,
-		ownPID:     os.Getpid(),
 		paths:      newPathCache(),
 		mounts:     newMountTable(),
 		exes:       make(map[exeKey]string, 1024),
@@ -171,7 +170,7 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 	}
 	m.eventTypes.Store(ebpf.EventTypes())
 
-	if err := loadObjects(&m.objs, o.lineage); err != nil {
+	if err := loadObjects(&m.objs, o.lineage, !o.keepOwn); err != nil {
 		return nil, err
 	}
 	putBtrfsLayout(&m.objs)
@@ -210,8 +209,9 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 
 // loadObjects loads the monitor object. An fexit's target is resolved at load, so one this kernel's
 // BTF doesn't name exactly once is swapped for an inert program: attach then falls back to its kprobe
-// twin. Without lineage its ring buffer shrinks to one page.
-func loadObjects(objs *MonitorObjects, lineage bool) error {
+// twin. Without lineage its ring buffer shrinks to one page. skipOwn has the kernel drop this
+// process's events (see setOwn).
+func loadObjects(objs *MonitorObjects, lineage, skipOwn bool) error {
 	spec, err := LoadMonitor()
 	if err != nil {
 		return fmt.Errorf("reading embedded BPF objects: %w", err)
@@ -224,6 +224,9 @@ func loadObjects(objs *MonitorObjects, lineage bool) error {
 	}
 	if !lineage {
 		spec.Maps[MonitorMapLineageRb].MaxEntries = uint32(os.Getpagesize()) //nolint:gosec // page size is positive
+	}
+	if skipOwn {
+		setOwn(spec)
 	}
 	if err := spec.LoadAndAssign(objs, nil); err != nil {
 		return fmt.Errorf("loading BPF objects: %w", err)
@@ -564,10 +567,6 @@ func (m *Monitor) readEvent(rd *ringbuf.Reader) (*ebpf.FileEvent, bool) {
 
 	if be.Type == bpfEventExec {
 		m.noteExec(&ev, &be)
-		return nil, true
-	}
-	if int(ev.PID) == m.ownPID {
-		m.stats.own.Add(1)
 		return nil, true
 	}
 	if !m.eventTypeAllowed(ev.Type) {
@@ -999,5 +998,6 @@ func (m *Monitor) cleanup() {
 	}
 	m.links = nil
 	m.finalDrops, m.finalLineageDrops = m.readDrops()
+	m.finalOwn = m.readOwn()
 	m.objs.Close()
 }

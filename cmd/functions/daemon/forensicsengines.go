@@ -55,7 +55,7 @@ func (daemonEngines) Network() (collector.NetSource, error) {
 	if err := injectedForensicsFault(collector.ProbeNetwork); err != nil {
 		return nil, err
 	}
-	m, err := networkmonitor.NewNetworkMonitor(nil)
+	m, err := networkmonitor.NewNetworkMonitor(nil, networkmonitor.WithWatchCapacity(collector.NetWatchCapacity))
 	if err != nil {
 		return nil, err
 	}

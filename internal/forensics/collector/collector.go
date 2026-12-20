@@ -56,8 +56,9 @@ type FileSource interface {
 	Stop()
 }
 
-// ReaderStats mirrors monitor.ReaderStats: records read off the file monitor's ring, the daemon's
-// own, those passed, and the reader's time processing and blocked on the collector.
+// ReaderStats mirrors monitor.ReaderStats: records read off the file monitor's ring, those passed,
+// the daemon's own (skipped in the kernel), and the reader's time processing and blocked on the
+// collector.
 type ReaderStats struct {
 	Read, Own, Passed uint64
 	Busy, Blocked     time.Duration
@@ -545,6 +546,10 @@ type run struct {
 	lost    [numDropSources]int64
 	// reader is the file monitor's ReaderStats at the open segment's start.
 	reader ReaderStats
+	// writerBusy and queuePeak (writer only): this segment's time handling records and the most
+	// records r.in held, for the log: a writer that falls behind is what fills the queue.
+	writerBusy time.Duration
+	queuePeak  int
 
 	ctx    context.Context
 	cancel context.CancelFunc

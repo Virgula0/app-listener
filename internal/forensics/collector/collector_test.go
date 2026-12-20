@@ -318,7 +318,7 @@ func TestNetWatch_UnwatchableDegrades(t *testing.T) {
 	}
 	r := c.active
 	r.net.touch(10, forensics.InodeKey{})
-	for i := range maxNetExes + 2 {
+	for i := range NetWatchCapacity + 2 {
 		r.net.touch(11, forensics.InodeKey{Dev: 2049, Ino: uint64(100 + i)}) //nolint:gosec // small
 	}
 	seg, err := c.Stop(ctx)
@@ -330,8 +330,29 @@ func TestNetWatch_UnwatchableDegrades(t *testing.T) {
 			t.Fatalf("degraded %v, want %q", seg.Degraded, p)
 		}
 	}
-	if n := len(eng.net.watched()); n != maxNetExes {
-		t.Fatalf("watched %d exes, want the table's %d", n, maxNetExes)
+	if n := len(eng.net.watched()); n != NetWatchCapacity {
+		t.Fatalf("watched %d exes, want the table's %d", n, NetWatchCapacity)
+	}
+}
+
+// The netmon object's own table holds 64: a busy desktop passed that within 20 minutes, leaving
+// every later exe's connects unrecorded.
+func TestNetWatch_CapacityFollowsMap(t *testing.T) {
+	eng := &fakeEngines{monErr: errors.New("x")}
+	c, _, _ := newTestCollector(t, eng, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 65 {
+		c.active.net.touch(11, forensics.InodeKey{Dev: 2049, Ino: uint64(100 + i)}) //nolint:gosec // small
+	}
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(seg.Degraded, ProbeNetworkFull) || len(eng.net.watched()) != 65 {
+		t.Fatalf("65 exes: degraded %v, watched %d; want all watched", seg.Degraded, len(eng.net.watched()))
 	}
 }
 
