@@ -42,6 +42,9 @@ type pending struct {
 	n      uint32
 	opened time.Time
 	seq    uint64
+	// spans and unmirrorable are a guard run's, for mirror.mirrored.
+	spans        spanSet
+	unmirrorable bool
 }
 
 func newCoalescer(maxAge time.Duration) *coalescer {
@@ -80,6 +83,7 @@ func (c *coalescer) add(r *forensics.Record, now time.Time, out func(*forensics.
 		if p.n <= math.MaxUint32-n && p.rec.Bytes <= math.MaxInt64-max(r.Bytes, 0) {
 			p.n += n
 			p.rec.Bytes += r.Bytes
+			c.mirror.track(p, r.Wall)
 			return
 		}
 		c.emit(p, out)
@@ -94,14 +98,16 @@ func (c *coalescer) add(r *forensics.Record, now time.Time, out func(*forensics.
 		c.runs[pid] = runs
 	}
 	c.seq++
-	runs[id] = &pending{rec: *r, n: n, opened: now, seq: c.seq}
+	p := &pending{rec: *r, n: n, opened: now, seq: c.seq}
+	c.mirror.track(p, r.Wall)
+	runs[id] = p
 	c.open++
 }
 
 // emit writes p's row, unless it is the guard's copy of what the monitor recorded: a guard run is
 // emitted only once it closes, by when the monitor's records of the same calls have arrived.
 func (c *coalescer) emit(p *pending, out func(*forensics.Record)) {
-	if c.mirror.mirrored(&p.rec) {
+	if c.mirror.mirrored(p) {
 		c.mirror.dropped += int64(p.n)
 		return
 	}

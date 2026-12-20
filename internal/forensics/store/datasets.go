@@ -160,6 +160,19 @@ const datasetSummary = `SELECT ` + datasetCols + `,
 	(SELECT COALESCE(SUM(size), 0) FROM segments g WHERE g.dataset = d.id AND g.phase = 0)
 	FROM datasets d`
 
+// diskScale is the file's bytes per canonical (hashed) byte: its live pages, strings and indexes
+// included, over every unpruned segment's size. Sizes and the cap are judged on disk, where an
+// encoding's fixed-width fields cost far less than they hash to.
+func diskScale(ctx context.Context, q querier) (float64, error) {
+	var scale float64
+	err := q.QueryRowContext(ctx, `SELECT CAST(p.page_count - f.freelist_count AS REAL) * z.page_size / MAX(c.n, 1)
+		FROM pragma_page_count() p, pragma_freelist_count() f, pragma_page_size() z,
+		(SELECT COALESCE(SUM(size), 0) AS n FROM segments WHERE pruned_mac IS NULL) c`).Scan(&scale)
+	return scale, err
+}
+
+func onDisk(size int64, scale float64) int64 { return int64(float64(size) * scale) }
+
 func scanSummary(sc interface{ Scan(...any) error }) (Dataset, error) {
 	var (
 		d          datasetRow
@@ -180,6 +193,10 @@ func scanSummary(sc interface{ Scan(...any) error }) (Dataset, error) {
 
 // Datasets lists every dataset, oldest first. Metadata only; Verify checks integrity.
 func (s *DB) Datasets(ctx context.Context) ([]Dataset, error) {
+	scale, err := diskScale(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, datasetSummary+` ORDER BY d.created_ns, d.rowid`, s.now().UnixNano())
 	if err != nil {
 		return nil, err
@@ -191,6 +208,7 @@ func (s *DB) Datasets(ctx context.Context) ([]Dataset, error) {
 		if err != nil {
 			return nil, err
 		}
+		d.Size, d.BaselineSize = onDisk(d.Size, scale), onDisk(d.BaselineSize, scale)
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -198,10 +216,15 @@ func (s *DB) Datasets(ctx context.Context) ([]Dataset, error) {
 
 // Dataset returns one dataset's metadata.
 func (s *DB) Dataset(ctx context.Context, id string) (Dataset, error) {
+	scale, err := diskScale(ctx, s.db)
+	if err != nil {
+		return Dataset{}, err
+	}
 	d, err := scanSummary(s.db.QueryRowContext(ctx, datasetSummary+` WHERE d.id = ?2`, s.now().UnixNano(), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, fmt.Errorf("dataset %s: %w", id, ErrNotFound)
 	}
+	d.Size, d.BaselineSize = onDisk(d.Size, scale), onDisk(d.BaselineSize, scale)
 	return d, err
 }
 
@@ -226,7 +249,7 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 		if open > 0 && !dropOpen {
 			return fmt.Errorf("dataset %s: %w", id, ErrActive)
 		}
-		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE dataset = ?`, id).Scan(&total)
+		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE `+inDataset, id).Scan(&total)
 	})
 	if err != nil {
 		return err
@@ -249,7 +272,8 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 			`DELETE FROM finding_exes WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_resources WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM findings WHERE dataset = ?`,
-			`DELETE FROM records WHERE dataset = ?`,
+			`DELETE FROM records WHERE ` + inDataset,
+			`DELETE FROM strings WHERE ` + inDataset,
 			`DELETE FROM segments WHERE dataset = ?`,
 			`DELETE FROM datasets WHERE id = ?`,
 		} {
@@ -265,7 +289,7 @@ func (s *DB) removeRecordBatch(ctx context.Context, id string) (int64, error) {
 	var n int64
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM records WHERE id IN
-			(SELECT id FROM records WHERE dataset = ? LIMIT ?)`, id, removeBatch)
+			(SELECT id FROM records WHERE `+inDataset+` LIMIT ?)`, id, removeBatch)
 		if err != nil {
 			return err
 		}

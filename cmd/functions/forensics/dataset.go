@@ -32,7 +32,7 @@ func newDatasetCmd() *cobra.Command {
 	start.Flags().String(flagRetention, "",
 		"Keep sealed detection segments this long: a Go duration or days, e.g. 90d, 36h (default 90d)")
 	start.Flags().String(flagBaselineMax, "",
-		"End the baseline after this much collection time: a Go duration or days (default 14d)")
+		"End the baseline after this much collection time: a Go duration or days (default 7d)")
 	baseline := &cobra.Command{
 		Use:   "baseline",
 		Short: "End the collecting dataset's baseline, or go back to it",

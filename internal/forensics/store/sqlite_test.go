@@ -326,6 +326,10 @@ func TestSegment_TamperClassesFailVerify(t *testing.T) {
 		"oldest dropped":    `DELETE FROM segments WHERE id = (SELECT MIN(id) FROM segments)`,
 		"prune count faked": `UPDATE datasets SET pruned = pruned + 1`,
 		"retention changed": `UPDATE datasets SET retention_sec = 1`,
+		"string edited":     `UPDATE strings SET s = 'x' WHERE s = '/home/u/.ssh/id_ed25519'`,
+		"string deleted":    `DELETE FROM strings WHERE s = 'node'`,
+		"row re-pointed": `UPDATE records SET path = (SELECT id FROM strings WHERE s = '/tmp/x' LIMIT 1)
+			WHERE id = (SELECT MIN(id) FROM records)`,
 	}
 	for name, q := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -530,30 +534,41 @@ func TestPrune_SizeCapSealedOnly(t *testing.T) {
 		t.Fatalf("dataset = %+v (a=%s)", back, a.Hash)
 	}
 
-	// A cap that fits exactly one segment keeps the newest and drops only the oldest.
+	// A cap of one and a half segments on disk keeps the newest and drops only the oldest. The
+	// segments are big enough that rows, not the schema's fixed pages, decide the file's size.
 	s2, _ := openTest(t)
 	probe := newDataset(t, s2)
-	collectPhase(t, s2, probe.ID, PhaseDetection, records(2))
+	collectPhase(t, s2, probe.ID, PhaseDetection, distinctRecords(2000, 0))
 	one, err := s2.Dataset(ctx, probe.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fit, err := s2.CreateDataset(ctx, DatasetConfig{Name: "c2", MaxSize: one.Size})
+	s3, _ := openTest(t)
+	fit, err := s3.CreateDataset(ctx, DatasetConfig{Name: "c2", MaxSize: one.Size * 3 / 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := collectPhase(t, s2, fit.ID, PhaseDetection, records(2))
-	second := collectPhase(t, s2, fit.ID, PhaseDetection, records(2))
-	if n, err := s2.Prune(ctx, fit.ID, second.End); err != nil || n != 1 {
+	first := collectPhase(t, s3, fit.ID, PhaseDetection, distinctRecords(2000, 0))
+	second := collectPhase(t, s3, fit.ID, PhaseDetection, distinctRecords(2000, 1))
+	if n, err := s3.Prune(ctx, fit.ID, second.End); err != nil || n != 1 {
 		t.Fatalf("prune to fit: %d, %v", n, err)
 	}
-	if segs, _ := s2.Segments(ctx, fit.ID); len(segs) != 2 || !segs[0].Pruned || segs[1].ID != second.ID ||
+	if segs, _ := s3.Segments(ctx, fit.ID); len(segs) != 2 || !segs[0].Pruned || segs[1].ID != second.ID ||
 		segs[1].Pruned {
 		t.Fatalf("kept %+v, want only %d (dropped %d)", segs, second.ID, first.ID)
 	}
-	if err := s2.Verify(ctx, fit.ID); err != nil {
+	if err := s3.Verify(ctx, fit.ID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// distinctRecords is n records whose paths differ (batch keeps two calls' paths apart).
+func distinctRecords(n, batch int) []forensics.Record {
+	out := records(n)
+	for i := range out {
+		out[i].Path = fmt.Sprintf("/home/u/.ssh/%d/known_hosts.%d", batch, i)
+	}
+	return out
 }
 
 func TestDataset_ListAndRemove(t *testing.T) {

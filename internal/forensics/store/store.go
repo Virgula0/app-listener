@@ -14,7 +14,7 @@ import (
 )
 
 // SchemaVersion is the migration level Open brings the database to.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 var (
 	ErrNotFound = errors.New("forensics: not found")
@@ -77,7 +77,8 @@ type Dataset struct {
 	Created  time.Time     `json:"created"`
 	Segments int           `json:"segments"`
 	Rows     int64         `json:"rows"`
-	Size     int64         `json:"size"`
+	// Size and BaselineSize are bytes on disk: the dataset's share of the file (see diskScale).
+	Size int64 `json:"size"`
 	// Hash is the chain over sealed segments (git-style): the snapshot hash `model train` takes.
 	Hash string `json:"hash"`
 	// Open is the id of the segment being collected, 0 when none.

@@ -117,7 +117,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 				"NAME|ID|STATUS|CREATED|PHASE|BASELINE|SEGMENTS|ROWS|SIZE|HASH|OPEN|PRUNED",
 				"base|d1|stopping: sealing segment 7 50%|" + createdText + "|baseline|2h5m/14d|3|1200|1.5 KiB|h1|7|0",
 				"ev?[31mil?x|d2|stopped|" + createdText + "|detection|3d/1d12h|1|0|5.0 GiB|-|-|2",
-				"-|d3|interrupted|" + createdText + "|baseline|1m/14d|2|0|0 B|-|9|0",
+				"-|d3|interrupted|" + createdText + "|baseline|1m/7d|2|0|0 B|-|9|0",
 			},
 		},
 		{
@@ -128,7 +128,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 				Active: &wire.Activity{Dataset: "d1", State: wire.StateCollecting}},
 			table: []string{
 				"NAME|ID|STATUS|CREATED|PHASE|BASELINE|SEGMENTS|ROWS|SIZE|HASH|OPEN|PRUNED",
-				"-|d1|collecting|" + createdText + "|baseline|0m/14d|0|0|0 B|-|4|0",
+				"-|d1|collecting|" + createdText + "|baseline|0m/7d|0|0|0 B|-|4|0",
 			},
 		},
 		{

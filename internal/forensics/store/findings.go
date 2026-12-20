@@ -105,8 +105,8 @@ func episodeRecords(ctx context.Context, tx *sql.Tx, f *doc.Finding) ([]forensic
 	for i, id := range f.Episode.Records {
 		ids[i] = strconv.FormatInt(id, 10)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT exe_dev, exe_ino, resource FROM records
-		WHERE dataset = ? AND id IN (SELECT value FROM json_each(?))`, f.Dataset, "["+strings.Join(ids, ",")+"]")
+	rows, err := tx.QueryContext(ctx, `SELECT exe_dev, exe_ino, resource FROM record_text
+		WHERE `+inDataset+` AND id IN (SELECT value FROM json_each(?))`, f.Dataset, "["+strings.Join(ids, ",")+"]")
 	if err != nil {
 		return nil, err
 	}

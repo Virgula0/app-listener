@@ -254,7 +254,8 @@ sealed (`not stored: ...`):
 
 - the guard's copy of an allowed access the file monitor also recorded (same process, op and path,
   while the monitor was recording it). Denials, gates and suspect marks are always kept, and so is
-  any access the monitor did not see;
+  any access the monitor did not see. A guard row standing for several repeats is left out only
+  when the monitor recorded each of them: one repeat in a pause of the monitor's keeps the row;
 - the lineage (fork, exec, exit) of processes that did nothing recorded, and none of whose
   descendants did, such as a shell loop spawning `awk` and `sleep`. A process's lineage is kept,
   with its ancestors', as soon as it or a descendant produces any other event, and the children of
@@ -285,7 +286,9 @@ The store is `/var/lib/app-listener/forensics/forensics.db` (0600, in a 0700 dir
 ledger it discloses protected paths, so the daemon guards the directory with an empty whitelist
 before it opens or creates the database: no other process, root included, can read, write or create
 anything there while the daemon runs. If that guard can't attach, forensics stays disabled and the
-daemon keeps running.
+daemon keeps running. The size cap counts a dataset's share of this file on disk. A database from
+an older build is upgraded once when the daemon opens it, in one transaction: on a big database
+that adds some time to that start.
 
 ## Core dumps
 

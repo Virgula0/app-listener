@@ -194,9 +194,18 @@ func (s *DB) Append(ctx context.Context, segment int64, recs []forensics.Record)
 			return err
 		}
 		defer stmt.Close()
+		in, err := newInterner(ctx, tx, g.id)
+		if err != nil {
+			return err
+		}
+		defer in.close()
 		var size int64
 		for i := range recs {
-			res, xerr := stmt.ExecContext(ctx, append([]any{segment, g.dataset}, recordArgs(&recs[i])...)...)
+			args, xerr := in.recordArgs(ctx, &recs[i])
+			if xerr != nil {
+				return xerr
+			}
+			res, xerr := stmt.ExecContext(ctx, args...)
 			if xerr != nil {
 				return xerr
 			}
@@ -302,7 +311,7 @@ func digestRows(ctx context.Context, q querier, g *segmentRow, stage string) (ro
 
 // digestChunk encodes the next chunk of segment's rows after d.last into e.
 func digestChunk(ctx context.Context, q querier, segment int64, e *integrity.Encoder, d *rowDigest) (int, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+recordCols+` FROM records WHERE segment = ? AND id > ? ORDER BY id
+	rows, err := q.QueryContext(ctx, `SELECT `+recordCols+` FROM record_text WHERE segment = ? AND id > ? ORDER BY id
 		LIMIT ?`, segment, d.last, digestBatch)
 	if err != nil {
 		return 0, err
@@ -501,7 +510,7 @@ func (s *DB) Verify(ctx context.Context, dataset string) error {
 }
 
 // Prune removes the rows of the oldest sealed detection segments that ended before now minus the
-// retention, then more while the dataset exceeds its size cap. Baseline segments are never pruned:
+// retention, then more while the dataset exceeds its size cap (on disk: see diskScale). Baseline segments are never pruned:
 // detection is judged against them. A pruned segment stays in the chain as a tombstone (metadata
 // kept, its MAC and link checked first so a back-dated end_ns can't get it pruned, a MAC on the
 // mark), and the prune count is re-MACed. The open segment is never pruned.
@@ -532,6 +541,10 @@ func (s *DB) Prune(ctx context.Context, dataset string, now time.Time) (int, err
 func (s *DB) pruneDetection(ctx context.Context, tx *sql.Tx, d *datasetRow, segs []segmentRow, now time.Time) (
 	int, error,
 ) {
+	scale, err := diskScale(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
 	var total int64
 	for i := range segs {
 		if segs[i].prunedMAC == nil {
@@ -552,7 +565,7 @@ func (s *DB) pruneDetection(ctx context.Context, tx *sql.Tx, d *datasetRow, segs
 		if g.phase == PhaseBaseline || g.prunedMAC != nil {
 			continue
 		}
-		if g.end >= cutoff && total <= d.cfg.MaxSize {
+		if g.end >= cutoff && onDisk(total, scale) <= d.cfg.MaxSize {
 			break
 		}
 		if err := s.tombstone(ctx, tx, g); err != nil {
@@ -565,8 +578,10 @@ func (s *DB) pruneDetection(ctx context.Context, tx *sql.Tx, d *datasetRow, segs
 }
 
 func (s *DB) tombstone(ctx context.Context, tx *sql.Tx, g *segmentRow) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM records WHERE segment = ?`, g.id); err != nil {
-		return err
+	for _, q := range []string{`DELETE FROM records WHERE segment = ?`, `DELETE FROM strings WHERE segment = ?`} {
+		if _, err := tx.ExecContext(ctx, q, g.id); err != nil {
+			return err
+		}
 	}
 	g.prunedMAC = s.key.MAC(g.tombstoneMessage())
 	_, err := tx.ExecContext(ctx, `UPDATE segments SET pruned_mac = ? WHERE id = ?`, g.prunedMAC, g.id)

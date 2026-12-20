@@ -34,25 +34,25 @@ func (s *DB) Volume(ctx context.Context, dataset string, top int) (Volume, error
 		return Volume{}, err
 	}
 	var v Volume
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE dataset = ?`, dataset).Scan(&v.Rows); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE `+inDataset, dataset).Scan(&v.Rows); err != nil {
 		return Volume{}, err
 	}
 	var err error
-	if v.ByOp, err = s.volumeGroups(ctx, `SELECT kind, op, COUNT(*) FROM records WHERE dataset = ?
+	if v.ByOp, err = s.volumeGroups(ctx, `SELECT kind, op, COUNT(*) FROM record_text WHERE `+inDataset+`
 		GROUP BY kind, op ORDER BY 3 DESC LIMIT ?`, dataset, top, func(g *VolumeGroup) []any {
 		return []any{&g.Kind, &g.Op, &g.Rows}
 	}); err != nil {
 		return Volume{}, err
 	}
 	if v.ByExe, err = s.volumeGroups(ctx, `SELECT kind, op, exe_dev, exe_ino, MAX(exe_path), MAX(comm), COUNT(*)
-		FROM records WHERE dataset = ? GROUP BY kind, op, exe_dev, exe_ino ORDER BY 7 DESC LIMIT ?`, dataset, top,
+		FROM record_text WHERE `+inDataset+` GROUP BY kind, op, exe_dev, exe_ino ORDER BY 7 DESC LIMIT ?`, dataset, top,
 		func(g *VolumeGroup) []any {
 			return []any{&g.Kind, &g.Op, (*u64col)(&g.Exe.Dev), (*u64col)(&g.Exe.Ino), &g.ExePath, &g.Comm, &g.Rows}
 		}); err != nil {
 		return Volume{}, err
 	}
-	if v.ByResource, err = s.volumeGroups(ctx, `SELECT kind, op, resource, COUNT(*) FROM records
-		WHERE dataset = ? AND resource != '' GROUP BY kind, op, resource ORDER BY 4 DESC LIMIT ?`, dataset, top,
+	if v.ByResource, err = s.volumeGroups(ctx, `SELECT kind, op, resource, COUNT(*) FROM record_text
+		WHERE `+inDataset+` AND resource != '' GROUP BY kind, op, resource ORDER BY 4 DESC LIMIT ?`, dataset, top,
 		func(g *VolumeGroup) []any { return []any{&g.Kind, &g.Op, &g.Resource, &g.Rows} }); err != nil {
 		return Volume{}, err
 	}

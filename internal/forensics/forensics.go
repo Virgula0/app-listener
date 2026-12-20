@@ -18,11 +18,11 @@ const (
 // Defaults for a new dataset; every one is configurable per dataset.
 const (
 	DefaultRetention      = 90 * 24 * time.Hour
-	DefaultMaxDatasetSize = 4 << 30
+	DefaultMaxDatasetSize = 16 << 30
 	// DefaultAlertBudget is calibration's target findings per day (phase 3).
 	DefaultAlertBudget = 3
 	// DefaultBaselineMax caps a dataset's baseline time; past it collection switches to detection.
-	DefaultBaselineMax = 14 * 24 * time.Hour
+	DefaultBaselineMax = 7 * 24 * time.Hour
 	// BaselineWarnBelow: ending a shorter baseline warns that most programs are still unseen.
 	BaselineWarnBelow = 24 * time.Hour
 )

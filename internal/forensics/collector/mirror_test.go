@@ -72,3 +72,38 @@ func TestMirror_GapEndsSpan(t *testing.T) {
 		t.Fatalf("dropped %d: the guard access in the monitor's 3s pause must be kept", c.mirror.dropped)
 	}
 }
+
+// A key the monitor and the guard both see every 2s (a poller's stat) is one coalesced guard run
+// over several of the monitor's spans: each of its events is a copy, so the whole run is dropped.
+func TestMirror_PeriodicCopiesAcrossSpansDropped(t *testing.T) {
+	var out sink
+	c := newCoalescer(5 * time.Second)
+	for i := range 3 {
+		w := int64(i) * 2 * int64(time.Second)
+		c.add(ptr(rec(forensics.KindFile, "STAT", 10, 0, w)), t0, out.put)
+		g := guardRec("STAT", w+2*ms)
+		c.add(&g, t0, out.put)
+	}
+	c.flushAll(out.put)
+	if len(out) != 1 || out[0].Kind != forensics.KindFile || c.mirror.dropped != 3 {
+		t.Fatalf("rows %+v, dropped %d: want the monitor's row only, 3 guard copies dropped", out, c.mirror.dropped)
+	}
+}
+
+// One guard run spanning a monitor pause is kept whole: the access in the pause may be one the
+// monitor missed, and a row can't be split after coalescing.
+func TestMirror_RunOverAPauseKept(t *testing.T) {
+	var out sink
+	c := newCoalescer(5 * time.Second)
+	for _, w := range []int64{0, 2 * int64(time.Second)} {
+		c.add(ptr(rec(forensics.KindFile, "STAT", 10, 0, w)), t0, out.put)
+	}
+	for _, w := range []int64{2 * ms, int64(time.Second), 2*int64(time.Second) + 2*ms} {
+		g := guardRec("STAT", w)
+		c.add(&g, t0, out.put)
+	}
+	c.flushAll(out.put)
+	if c.mirror.dropped != 0 {
+		t.Fatalf("dropped %d: the guard access at 1s, in the monitor's pause, must keep its run", c.mirror.dropped)
+	}
+}

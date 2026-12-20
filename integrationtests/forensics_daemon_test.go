@@ -145,7 +145,7 @@ func (s *IntegrationSuite) forensicsCount(c testcontainers.Container, query stri
 // forensicsRows lists the records of exe dev:ino, for a failure message.
 func (s *IntegrationSuite) forensicsRows(c testcontainers.Container, dev, ino string) string {
 	return s.forensicsCount(c, "select kind||' '||op||' '||path||' res='||resource||' file='||file_dev||':'||file_ino||"+
-		"' ep='||endpoint||' hook='||hook from records where exe_dev="+dev+" and exe_ino="+ino)
+		"' ep='||endpoint||' hook='||hook from record_text where exe_dev="+dev+" and exe_ino="+ino)
 }
 
 // Collection attributes by the kernel's exe key, never a path. A memfd exe (no path names it) that
@@ -172,13 +172,13 @@ func (s *IntegrationSuite) TestCollector_PathlessExeAttribution() {
 	sealed := s.stopForensicsDaemon(c)
 	s.Require().Containsf(sealed, "degraded: none", "every probe should attach here: %s", sealed)
 
-	s.Require().NotEqualf("0", s.forensicsCount(c, fmt.Sprintf("select count(*) from records where kind=3 "+
+	s.Require().NotEqualf("0", s.forensicsCount(c, fmt.Sprintf("select count(*) from record_text where kind=3 "+
 		"and exe_dev=%s and exe_ino=%s and resource='/protected'", mDev, mIno)),
 		"the memfd exe's touch of /protected was not collected: %s", s.forensicsRows(c, mDev, mIno))
-	s.Require().Equalf("1", s.forensicsCount(c, fmt.Sprintf("select count(*) from records where kind=2 "+
+	s.Require().Equalf("1", s.forensicsCount(c, fmt.Sprintf("select count(*) from record_text where kind=2 "+
 		"and op='CONNECT' and exe_dev=%s and exe_ino=%s and endpoint='127.0.0.1:9'", mDev, mIno)),
 		"the memfd exe's connect after its touch was not recorded: %s\n%s", s.forensicsRows(c, mDev, mIno), s.readDaemonLog(c))
-	s.Require().Equalf("1", s.forensicsCount(c, fmt.Sprintf("select count(*) from records where kind=1 "+
+	s.Require().Equalf("1", s.forensicsCount(c, fmt.Sprintf("select count(*) from record_text where kind=1 "+
 		"and op='DELETE' and exe_dev=%s and exe_ino=%s and file_dev=%s and file_ino=%s "+
 		"and hook='vfs_unlink'", dDev, dIno, dDev, dIno)),
 		"the exe's unlink of itself carries no kernel file key: %s", s.forensicsRows(c, dDev, dIno))

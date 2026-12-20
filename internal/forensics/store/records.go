@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -9,23 +11,81 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/integrity"
 )
 
-// recordCols is the records column order; encodeRecord hashes the same fields in the same order.
+// recordCols is record_text's column order; encodeRecord hashes the same fields in the same order.
 const (
-	recordDataCols = `kind, op, wall, ktime, boot_id, pid, start_time, parent_boot_id, parent_pid,
+	recordCols = `id, kind, op, wall, ktime, boot_id, pid, start_time, parent_boot_id, parent_pid,
 	parent_start_time, uid, exe_dev, exe_ino, exe_path, comm, file_dev, file_ino, path, dest, resource,
 	endpoint, proto, domain, bytes, outcome, hook, reason, count`
-	recordCols   = `id, ` + recordDataCols
-	recordInsert = `INSERT INTO records (segment, dataset, ` + recordDataCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
-	?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	recordInsert = `INSERT INTO records (segment, kind, op, wall, ktime, boot_id, pid, start_time,
+	parent_boot_id, parent_pid, parent_start_time, uid, exe_dev, exe_ino, exe_path, comm, file_dev, file_ino,
+	path, dest, resource, endpoint, proto, domain, bytes, outcome, hook, reason, count)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	// inDataset limits a records/record_text query to one dataset's segments.
+	inDataset = `segment IN (SELECT id FROM segments WHERE dataset = ?)`
 )
 
-func recordArgs(r *forensics.Record) []any {
-	return []any{
-		r.Kind, r.Op, r.Wall, u64col(r.KTime), r.Proc.BootID, r.Proc.PID, u64col(r.Proc.StartTime),
-		r.Parent.BootID, r.Parent.PID, u64col(r.Parent.StartTime), r.UID, u64col(r.Exe.Dev), u64col(r.Exe.Ino),
-		r.ExePath, r.Comm, u64col(r.File.Dev), u64col(r.File.Ino), r.Path, r.Dest, r.Resource, r.Endpoint,
-		r.Proto, r.Domain, r.Bytes, r.Outcome, r.Hook, r.Reason, r.Count,
+// interner maps one segment's strings to their strings ids within an Append transaction ("" is 0).
+type interner struct {
+	segment   int64
+	ids       map[string]int64
+	find, add *sql.Stmt
+}
+
+func newInterner(ctx context.Context, tx *sql.Tx, segment int64) (*interner, error) {
+	find, err := tx.PrepareContext(ctx, `SELECT id FROM strings WHERE s = ? AND segment = ?`)
+	if err != nil {
+		return nil, err
 	}
+	add, err := tx.PrepareContext(ctx, `INSERT INTO strings (s, segment) VALUES (?, ?)`)
+	if err != nil {
+		find.Close()
+		return nil, err
+	}
+	return &interner{segment: segment, ids: map[string]int64{}, find: find, add: add}, nil
+}
+
+func (in *interner) close() {
+	in.find.Close()
+	in.add.Close()
+}
+
+func (in *interner) id(ctx context.Context, s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	if id, ok := in.ids[s]; ok {
+		return id, nil
+	}
+	var id int64
+	err := in.find.QueryRowContext(ctx, s, in.segment).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		var res sql.Result
+		if res, err = in.add.ExecContext(ctx, s, in.segment); err == nil {
+			id, err = res.LastInsertId()
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	in.ids[s] = id
+	return id, nil
+}
+
+func (in *interner) recordArgs(ctx context.Context, r *forensics.Record) ([]any, error) {
+	var sid [12]int64
+	for i, s := range []string{r.Op, r.Proc.BootID, r.Parent.BootID, r.ExePath, r.Comm, r.Path, r.Dest, r.Resource,
+		r.Endpoint, r.Domain, r.Hook, r.Reason} {
+		var err error
+		if sid[i], err = in.id(ctx, s); err != nil {
+			return nil, err
+		}
+	}
+	return []any{
+		in.segment, r.Kind, sid[0], r.Wall, u64col(r.KTime), sid[1], r.Proc.PID, u64col(r.Proc.StartTime),
+		sid[2], r.Parent.PID, u64col(r.Parent.StartTime), r.UID, u64col(r.Exe.Dev), u64col(r.Exe.Ino),
+		sid[3], sid[4], u64col(r.File.Dev), u64col(r.File.Ino), sid[5], sid[6], sid[7], sid[8],
+		r.Proto, sid[9], r.Bytes, r.Outcome, sid[10], sid[11], r.Count,
+	}, nil
 }
 
 func scanRecord(sc interface{ Scan(...any) error }) (forensics.Record, error) {
@@ -90,17 +150,18 @@ func (q *Query) where() (where string, args []any) {
 		p = *q.Proc
 	}
 	conds := []cond{
-		{q.Dataset != "", `dataset = ?`, []any{q.Dataset}},
+		{q.Dataset != "", inDataset, []any{q.Dataset}},
 		{q.Kind != 0, `kind = ?`, []any{q.Kind}},
 		{q.PID != 0, `pid = ?`, []any{q.PID}},
-		{q.Resource != "", `resource = ?`, []any{q.Resource}},
+		{q.Resource != "", `resource_sid IN (SELECT id FROM strings WHERE s = ?)`, []any{q.Resource}},
 		{q.From != 0, `wall >= ?`, []any{q.From}},
 		{q.To != 0, `wall <= ?`, []any{q.To}},
 		{!q.Exe.IsZero(), `exe_dev = ? AND exe_ino = ?`, []any{u64col(q.Exe.Dev), u64col(q.Exe.Ino)}},
 		{!q.File.IsZero(), `file_dev = ? AND file_ino = ?`, []any{u64col(q.File.Dev), u64col(q.File.Ino)}},
-		{proc, `boot_id = ? AND pid = ? AND start_time = ?`, []any{p.BootID, p.PID, u64col(p.StartTime)}},
-		{q.Endpoint != "", `endpoint = ?`, []any{q.Endpoint}},
-		{q.Domain != "", `domain = ?`, []any{q.Domain}},
+		{proc, `boot_sid IN (SELECT id FROM strings WHERE s = ?) AND pid = ? AND start_time = ?`,
+			[]any{p.BootID, p.PID, u64col(p.StartTime)}},
+		{q.Endpoint != "", `endpoint_sid IN (SELECT id FROM strings WHERE s = ?)`, []any{q.Endpoint}},
+		{q.Domain != "", `domain_sid IN (SELECT id FROM strings WHERE s = ?)`, []any{q.Domain}},
 		{q.Outcome != forensics.OutcomeUnknown, `outcome = ?`, []any{q.Outcome}},
 		// json_each keeps a large drill-down to one bound parameter.
 		{len(ids) > 0, `id IN (SELECT value FROM json_each(?))`, []any{"[" + strings.Join(ids, ",") + "]"}},
@@ -128,7 +189,7 @@ func joinConds(conds []cond) (where string, args []any) {
 // Records returns the records q selects, oldest (lowest id) first.
 func (s *DB) Records(ctx context.Context, q Query) ([]forensics.Record, error) { //nolint:gocritic // Store signature
 	where, args := q.where()
-	stmt := `SELECT ` + recordCols + ` FROM records` + where + ` ORDER BY id` //nolint:gosec // see joinConds
+	stmt := `SELECT ` + recordCols + ` FROM record_text` + where + ` ORDER BY id` //nolint:gosec // see joinConds
 	if q.Limit > 0 {
 		stmt += ` LIMIT ` + strconv.Itoa(q.Limit)
 	}

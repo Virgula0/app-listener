@@ -96,7 +96,7 @@ The rules that need no history still run during the baseline (denied bypass clas
 deleting itself, staging a secret into another file). One of them firing means the baseline itself
 may not be clean.
 
-The baseline is **capped**, so a dataset can't stay in learning mode forever: by default 14 days of
+The baseline is **capped**, so a dataset can't stay in learning mode forever: by default 7 days of
 baseline collection in total, set with `--baseline-max` at `start`. It also ends once its segments
 fill half the dataset's size cap, because baseline segments are never pruned and detection needs
 the other half. At the cap the daemon switches the dataset to detection by itself and logs it;
@@ -110,7 +110,7 @@ it connects.
 |---|---|
 | `--name N` | A display name for the dataset. |
 | `--retention D` | How long sealed detection segments are kept: a Go duration (`36h`) or whole days (`90d`). At least one second. Default `90d`. Baseline segments are kept for the dataset's lifetime. |
-| `--baseline-max D` | The baseline's total collection time: a Go duration or whole days. Default `14d`. |
+| `--baseline-max D` | The baseline's total collection time: a Go duration or whole days. Default `7d`. |
 
 `stop` prints the sealed segment's rows, the events dropped before storage (ring-buffer or tap
 overflow, never hidden) and its hash, plus any probe that would not attach (collection went on
@@ -123,11 +123,12 @@ hashes every row. The command waits as long as the daemon keeps reporting; it gi
 5 minutes without a report. Progress goes to stderr, and only when stderr is a terminal.
 
 `dataset ls` lists each dataset's name, id, status, creation time, phase (`baseline` or
-`detection`), the baseline time so far against its cap (`2h5m/14d`), segments, rows, size, hash,
+`detection`), the baseline time so far against its cap (`2h5m/7d`), segments, rows, size, hash,
 the segment being collected (`OPEN`, `-` when none) and how many segments retention or the size cap
 removed (`PRUNED`). A pruned segment's events are deleted; its sealed hash stays in the chain, so
-the rest still verifies. `SIZE` is the rows' canonical encoding (what the size cap counts), not the
-database file.
+the rest still verifies. `SIZE` is the dataset's share of the database file on disk (what the size
+cap counts): the file's used pages, split between datasets by how much each one stores. Repeated
+strings (paths, program names, boot ids) are stored once per segment.
 
 `STATUS` is one of:
 
@@ -160,8 +161,8 @@ shrink: SQLite reuses the freed pages for new records.
 | Setting | Default |
 |---|---|
 | Retention | 90 days (detection segments) |
-| Maximum dataset size | 4 GiB (the oldest sealed detection segments are pruned past it) |
-| Baseline cap | 14 days, or half the size cap |
+| Maximum dataset size | 16 GiB on disk (the oldest sealed detection segments are pruned past it) |
+| Baseline cap | 7 days, or half the size cap |
 | Alert budget | 3 findings per day (the target model calibration aims at, phase 3) |
 
 ## Findings
