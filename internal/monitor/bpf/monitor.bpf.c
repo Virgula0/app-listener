@@ -135,6 +135,8 @@ const volatile __u64 own_ns_dev;
 const volatile __u64 own_ns_ino;
 const volatile __u32 own_tgid;
 volatile __u64 own_skipped;
+// own_kernel_tgid: the loader's tgid as every event's pid field reports it (Monitor.OwnPID).
+volatile __u32 own_kernel_tgid;
 
 static __always_inline bool is_own(void)
 {
@@ -144,6 +146,7 @@ static __always_inline bool is_own(void)
 	if (ns.tgid != own_tgid)
 		return false;
 	__sync_fetch_and_add(&own_skipped, 1);
+	own_kernel_tgid = bpf_get_current_pid_tgid() >> 32;
 	return true;
 }
 

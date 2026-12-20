@@ -841,6 +841,11 @@ func (s *IntegrationSuite) TestMonitor_OwnEventsSkippedInKernel() {
 	s.runMonitorHarness("TestOwnEventsSkippedInKernel", false)
 }
 
+// The monitor learns its own pid as the kernel reports it, inside a pid namespace too.
+func (s *IntegrationSuite) TestMonitor_OwnPIDIsTheKernels() {
+	s.runMonitorHarness("TestOwnPIDIsTheKernels", false)
+}
+
 // A rename over the renaming process's own exe is reported as that inode's removal.
 func (s *IntegrationSuite) TestMonitor_RenameOverOwnExeReported() {
 	s.runMonitorHarness("TestRenameOverOwnExeReported", false)

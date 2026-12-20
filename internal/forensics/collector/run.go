@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -34,10 +33,11 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	if r.env.FileKey == nil {
 		r.env.FileKey = newStatCache().key
 	}
-	r.selfPID = uint32(c.cfg.SelfPID) //nolint:gosec // a pid
-	if r.selfPID == 0 {
-		r.selfPID = uint32(os.Getpid()) //nolint:gosec // a pid
+	self := uint32(c.cfg.SelfPID) //nolint:gosec // a pid
+	if self == 0 {
+		self = hostPID()
 	}
+	r.selfPID.Store(self)
 	r.tap = c.cfg.Taps.Subscribe(tapBuffer, nil, nil)
 	// The writer reads r.tap (flushDrops): start it only once that is set.
 	go r.write()
@@ -62,8 +62,14 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		r.kernel.add(dropLineageRing, func() uint64 { _, n := fs.Drops(); return n })
 		r.files = fs
 		r.reader = fs.Reader()
+		if pid := learnSelf(fs); c.cfg.SelfPID == 0 && pid != 0 {
+			r.selfPID.Store(pid)
+		}
 		r.net.setFiles(fs)
 		r.pumps.Go(func() { r.pumpFiles(fs) })
+	}
+	if procIsKernel(r.selfPID.Load()) {
+		r.net.setProcExe(procExe)
 	}
 	go r.tick()
 	return r
@@ -137,7 +143,7 @@ func drain[E any](ch <-chan E, fn func(*E)) {
 
 func (r *run) pumpTap() {
 	handle := func(ev *usecase.TapEvent) {
-		if ev.PID == r.selfPID {
+		if ev.PID == r.selfPID.Load() {
 			return
 		}
 		rec := FromGuardEvent(ev.Resource, &ev.GuardEvent, r.env)
@@ -159,7 +165,7 @@ func (r *run) pumpTap() {
 
 func (r *run) pumpFiles(fs FileSource) {
 	onFile := func(ev *ebpf.FileEvent) {
-		if ev.PID != r.selfPID {
+		if ev.PID != r.selfPID.Load() {
 			rec := FromFileEvent(ev, r.env)
 			r.emit(&rec)
 		}

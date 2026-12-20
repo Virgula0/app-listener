@@ -72,6 +72,7 @@ type Monitor struct {
 	// finalDrops, finalLineageDrops and finalOwn are the kernel counts read at cleanup, after the
 	// probes detached.
 	finalDrops, finalLineageDrops, finalOwn uint64
+	finalOwnPID                             uint32
 }
 
 // Option configures NewMonitor.
@@ -999,5 +1000,6 @@ func (m *Monitor) cleanup() {
 	m.links = nil
 	m.finalDrops, m.finalLineageDrops = m.readDrops()
 	m.finalOwn = m.readOwn()
+	m.finalOwnPID = m.readOwnPID()
 	m.objs.Close()
 }

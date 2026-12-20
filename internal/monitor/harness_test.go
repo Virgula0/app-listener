@@ -337,6 +337,26 @@ func (s *monitorHarness) TestOwnEventsSkippedInKernel() {
 	s.Require().GreaterOrEqual(m.Stats().Own, st.Own, "Stop keeps the final count")
 }
 
+// OwnPID is the pid the kernel puts in events: the one a child's FORK names as its parent, which
+// getpid() in this pid namespace is not.
+func (s *monitorHarness) TestOwnPIDIsTheKernels() {
+	dir := s.T().TempDir()
+	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0, WithLineage())
+	s.Require().NoError(err)
+	defer m.Stop()
+	s.Require().NoError(m.Start())
+
+	f, err := os.Open("/proc/self/ns/pid")
+	s.Require().NoError(err)
+	s.Require().NoError(f.Close())
+	s.Require().NoError(exec.Command("true").Run())
+	fork := s.awaitLineage(m, "the child's FORK", func(ev ebpf.LineageEvent) bool {
+		return ev.Type == ebpf.LineageFork && ev.PPID != 0 && ev.PPID == m.OwnPID()
+	})
+	m.Stop()
+	s.Require().Equal(fork.PPID, m.OwnPID(), "Stop keeps the pid")
+}
+
 // APPLISTENER_MONITOR_RENAMEOVER is integrationtests/exploits/forensics_renameover: it renames a
 // file over its own executable. Besides the RENAME, the monitor reports the replaced inode, keyed
 // by the kernel, as the exe's: the rename removed it (forensics' exe-self-delete).

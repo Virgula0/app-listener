@@ -34,6 +34,9 @@ type netWatch struct {
 	stopped  bool
 	// files, once the monitor attached, records a touching process's writes outside resources.
 	files FileSource
+	// procExe (nil when /proc's pids aren't the kernel's) names an exe neither the event nor a
+	// lineage record did.
+	procExe func(pid uint32) forensics.InodeKey
 }
 
 func newNetWatch(r *run, src NetSource) *netWatch {
@@ -54,6 +57,12 @@ func (w *netWatch) touch(pid uint32, exe forensics.InodeKey) {
 	}
 	if exe.IsZero() {
 		exe = w.exes[pid]
+	}
+	if exe.IsZero() && w.procExe != nil {
+		// A pid reused since the event only watches one more exe: the touching process is gone.
+		if exe = w.procExe(pid); !exe.IsZero() {
+			w.exes[pid] = exe
+		}
 	}
 	w.addLocked(exe)
 }
@@ -80,6 +89,12 @@ func (w *netWatch) lineage(ev *ebpf.LineageEvent) {
 		delete(w.tainted, ev.PID)
 		delete(w.exes, ev.PID)
 	}
+}
+
+func (w *netWatch) setProcExe(fn func(uint32) forensics.InodeKey) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.procExe = fn
 }
 
 func (w *netWatch) setFiles(fs FileSource) {
@@ -140,7 +155,7 @@ func (w *netWatch) stop() {
 
 func (r *run) pumpNet(src NetSource) {
 	handle := func(ev *ebpf.NetEvent) {
-		if ev.PID != r.selfPID {
+		if ev.PID != r.selfPID.Load() {
 			rec := FromNetEvent(ev, r.env)
 			r.emit(&rec)
 		}

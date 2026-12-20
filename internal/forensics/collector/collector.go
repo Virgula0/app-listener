@@ -53,6 +53,8 @@ type FileSource interface {
 	Taint(pid uint32)
 	// Reader is the event ring reader's work so far (see monitor.ReaderStats).
 	Reader() ReaderStats
+	// OwnPID is this process's pid as the probes report it; 0 until one of its events was skipped.
+	OwnPID() uint32
 	Stop()
 }
 
@@ -106,7 +108,8 @@ type Config struct {
 	BootID  string
 	// Resources are the guarded paths, read at each segment start (monitor targets, ResourceOf).
 	Resources func() []string
-	// SelfPID's events are dropped: the daemon's own store writes would feed back forever.
+	// SelfPID's events are dropped: the daemon's own store writes would feed back forever. 0 (the
+	// daemon): the monitor's OwnPID, else getpid() in the init pid namespace, else none.
 	SelfPID int
 	// Analyze runs every Tick and once at stop; nil disables analysis.
 	Analyze AnalyzeFunc
@@ -532,7 +535,8 @@ type run struct {
 	analyzed  atomic.Int64
 	resources []string
 	env       *Env
-	selfPID   uint32
+	// selfPID is set once the monitor attached (learnSelf); the tap pump reads it before that.
+	selfPID atomic.Uint32
 
 	in chan forensics.Record
 	// queueDrops: records a full queue refused (emit).

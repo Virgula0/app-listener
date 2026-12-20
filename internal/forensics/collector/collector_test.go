@@ -49,12 +49,14 @@ type fakeFiles struct {
 	lineDrop atomic.Uint64
 	mu       sync.Mutex
 	tainted  []uint32
+	ownPID   uint32
 }
 
 func (f *fakeFiles) Files() <-chan ebpf.FileEvent      { return f.files }
 func (f *fakeFiles) Lineage() <-chan ebpf.LineageEvent { return f.lineage }
 func (f *fakeFiles) Stop()                             { close(f.stopped) }
 func (f *fakeFiles) Reader() ReaderStats               { return ReaderStats{} }
+func (f *fakeFiles) OwnPID() uint32                    { return f.ownPID }
 func (f *fakeFiles) Taint(pid uint32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -163,7 +165,7 @@ func TestCollector_EngineFailureDegradesSegment(t *testing.T) {
 // left open is sealed as interrupted before the next start.
 func TestCollector_StoresMonitorAndSealsInterrupted(t *testing.T) {
 	files := &fakeFiles{files: make(chan ebpf.FileEvent, 4), lineage: make(chan ebpf.LineageEvent, 4),
-		stopped: make(chan struct{})}
+		stopped: make(chan struct{}), ownPID: 4242}
 	eng := &fakeEngines{files: files, netErr: errors.New("no netmon")}
 	c, st, _ := newTestCollector(t, eng, nil)
 	ctx := context.Background()
@@ -187,7 +189,7 @@ func TestCollector_StoresMonitorAndSealsInterrupted(t *testing.T) {
 	}
 
 	files.files <- ebpf.FileEvent{PID: 10, Type: ebpf.EventRead, Path: "/res/k", Bytes: 64}
-	files.files <- ebpf.FileEvent{PID: uint32(os.Getpid()), Type: ebpf.EventRead, Path: "/res/k"} //nolint:gosec // a pid
+	files.files <- ebpf.FileEvent{PID: 4242, Type: ebpf.EventRead, Path: "/res/k"}
 	files.lineage <- ebpf.LineageEvent{Type: ebpf.LineageExec, PID: 10, StartTime: 3}
 	time.Sleep(50 * time.Millisecond)
 	seg, err := c.Stop(ctx)
@@ -201,6 +203,89 @@ func TestCollector_StoresMonitorAndSealsInterrupted(t *testing.T) {
 	}
 	if seg.Rows != 2 {
 		t.Fatalf("rows = %d, want the read and the exec (own pid dropped)", seg.Rows)
+	}
+}
+
+// The daemon's own events are dropped by the pid the probes report, which the monitor learned:
+// inside a container getpid() is not it, and names some other host process instead.
+func TestCollector_SelfPIDIsTheKernels(t *testing.T) {
+	files := &fakeFiles{files: make(chan ebpf.FileEvent, 4), lineage: make(chan ebpf.LineageEvent, 4),
+		stopped: make(chan struct{}), ownPID: 4242}
+	eng := &fakeEngines{files: files}
+	c, st, g := newTestCollector(t, eng, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	getpid := uint32(os.Getpid()) //nolint:gosec // a pid
+	for _, pid := range []uint32{4242, getpid} {
+		g.tap()(guard.GuardEvent{FileEvent: ebpf.FileEvent{PID: pid, Type: ebpf.EventOpen, Path: "/res/k"}})
+		eng.net.events <- ebpf.NetEvent{PID: pid, Type: ebpf.NetConnect}
+		files.files <- ebpf.FileEvent{PID: pid, Type: ebpf.EventRead, Path: "/res/k", Bytes: 1}
+	}
+	time.Sleep(50 * time.Millisecond)
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := st.Records(ctx, store.Query{Dataset: seg.Dataset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for i := range recs {
+		if recs[i].Proc.PID == 4242 {
+			t.Fatalf("the daemon's own %s %s was stored", recs[i].Kind, recs[i].Op)
+		}
+		kept = append(kept, recs[i].Kind.String()+" "+recs[i].Op)
+	}
+	if len(kept) != 3 {
+		t.Fatalf("stored %v: want the guard, net and file record of getpid()'s pid, another process here", kept)
+	}
+}
+
+// A gate denial by a process started before the segment (no lineage record) is named by
+// /proc/<pid>/exe when /proc's pids are the kernel's, instead of degrading the segment.
+func TestNetWatch_ProcExeNamesUnseenProcess(t *testing.T) {
+	eng := &fakeEngines{monErr: errors.New("x")}
+	c, _, _ := newTestCollector(t, eng, nil)
+	ctx := context.Background()
+	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	old := forensics.InodeKey{Dev: 2049, Ino: 55}
+	var asked []uint32
+	c.active.net.setProcExe(func(pid uint32) forensics.InodeKey {
+		asked = append(asked, pid)
+		if pid == 10 {
+			return old
+		}
+		return forensics.InodeKey{}
+	})
+	c.active.net.touch(10, forensics.InodeKey{})
+	c.active.net.touch(10, forensics.InodeKey{})
+	c.active.net.touch(11, forensics.InodeKey{})
+	seg, err := c.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.net.watched(); !slices.Equal(got, []forensics.InodeKey{old}) || !slices.Equal(asked, []uint32{10, 11}) {
+		t.Fatalf("watched %v after reading /proc for %v: want %v, pid 10 read once", got, asked, old)
+	}
+	if !slices.Contains(seg.Degraded, ProbeNetworkUnnamed) {
+		t.Fatalf("degraded %v: pid 11's exe is unreadable, so it stays %q", seg.Degraded, ProbeNetworkUnnamed)
+	}
+}
+
+// procExe keys an exe the way the kernel does: /proc/self/exe is this test binary's file.
+func TestProcExe_KeysLikeTheKernel(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := newStatCache().key(exe)
+	if got := procExe(uint32(os.Getpid())); got.IsZero() || got != want { //nolint:gosec // a pid
+		t.Fatalf("procExe = %v, want %s's %v", got, exe, want)
 	}
 }
 
@@ -317,6 +402,7 @@ func TestNetWatch_UnwatchableDegrades(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := c.active
+	r.net.setProcExe(nil) // pid 10 is a real host process here
 	r.net.touch(10, forensics.InodeKey{})
 	for i := range NetWatchCapacity + 2 {
 		r.net.touch(11, forensics.InodeKey{Dev: 2049, Ino: uint64(100 + i)}) //nolint:gosec // small

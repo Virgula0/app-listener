@@ -85,8 +85,7 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 	}
 	f.st = st
 	f.coll = collector.New(&collector.Config{
-		Store: st, Taps: daemonTaps, Engines: daemonEngines{}, BootID: bootID(),
-		Resources: f.resourcePaths, SelfPID: os.Getpid(),
+		Store: st, Taps: daemonTaps, Engines: daemonEngines{}, BootID: bootID(), Resources: f.resourcePaths,
 		Analyze: analyzeRun, Tick: func() collector.Ticker { return analyzePulse.Subscribe() },
 		OnFinding: logFinding,
 	})

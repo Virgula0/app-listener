@@ -238,11 +238,16 @@ While a dataset collects, one segment is open and the daemon records:
 
 The daemon's own reads and writes are not recorded: the kernel probes skip them before they reach
 the ring buffer, matched by the daemon's pid in its own pid namespace, so a daemon run in a
-container skips its own events and no host process's. A probe engine that won't attach marks the
+container skips its own events and no host process's. Its guard and network events are dropped by
+the pid the kernel reports for it, which the file monitor learns from those skipped events (or the
+plain pid when the daemon runs in the init pid namespace). A probe engine that won't attach marks the
 segment degraded (`monitor`, `network`), and so does each probe missing from an engine that did
 (`network: sys_enter_connect`, `monitor: vfs_open`, or `monitor: vfs_read: no byte counts` when a
 read probe attached without its byte-count twin), and an executable the network probes can't watch
-(`network: watch set full` past 4096, `network: exe unnamed` for a process without one). The rest
+(`network: watch set full` past 4096, `network: exe unnamed` for a process without one). A process
+that touches a resource and was started before the segment has no lineage record naming its
+executable; the daemon then reads `/proc/<pid>/exe`, but only when its `/proc` shows the kernel's
+pids (not in a container with its own `/proc`). The rest
 keeps collecting:
 
 ```

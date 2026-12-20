@@ -54,6 +54,28 @@ func (m *Monitor) readOwn() uint64 {
 	return n
 }
 
+// OwnPID is this process's pid as the kernel reports it in every event (the init pid namespace's,
+// which getpid() inside a container is not); 0 until one of its own events was skipped.
+func (m *Monitor) OwnPID() uint32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped {
+		return m.finalOwnPID
+	}
+	return m.readOwnPID()
+}
+
+func (m *Monitor) readOwnPID() uint32 {
+	var pid uint32
+	if v := m.objs.OwnKernelTgid; v != nil {
+		if err := v.Get(&pid); err != nil {
+			log.Warnf("monitor: reading this process's kernel pid: %v", err)
+			return 0
+		}
+	}
+	return pid
+}
+
 // setOwn names this process to the kernel by its pid namespace and its pid there: the tgid BPF
 // reads is the init namespace's, which getpid() inside a container is not. Unset (a warning, own
 // events then reach the reader) when the namespace can't be read.
