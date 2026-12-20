@@ -268,7 +268,7 @@ func (s *monitorHarness) TestLineageForkExecExitRecorded() {
 }
 
 // The reader is never started, so these reads overflow the 16 MiB ring: every record lost is
-// counted in the kernel (Drops), and the count survives Stop.
+// counted in the kernel (Drops, as file events), and the count survives Stop.
 func (s *monitorHarness) TestRingbufDropsCounted() {
 	dir := s.T().TempDir()
 	f := filepath.Join(dir, "f")
@@ -277,7 +277,7 @@ func (s *monitorHarness) TestRingbufDropsCounted() {
 	m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0)
 	s.Require().NoError(err)
 	defer m.Stop()
-	before := m.Drops()
+	before, _ := m.Drops()
 
 	fd, err := syscall.Open(f, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	s.Require().NoError(err)
@@ -289,10 +289,12 @@ func (s *monitorHarness) TestRingbufDropsCounted() {
 	}
 	_ = syscall.Close(fd)
 
-	dropped := m.Drops()
+	dropped, lineage := m.Drops()
 	s.Require().Greaterf(dropped, before+reads/2, "%d reads into a full ring, %d drops counted", reads, dropped-before)
+	s.Require().Zerof(lineage, "no lineage was requested, yet %d lineage drops", lineage)
 	m.Stop()
-	s.Require().GreaterOrEqual(m.Drops(), dropped, "Stop keeps the final count")
+	final, _ := m.Drops()
+	s.Require().GreaterOrEqual(final, dropped, "Stop keeps the final count")
 }
 
 // APPLISTENER_MONITOR_RENAMEOVER is integrationtests/exploits/forensics_renameover: it renames a

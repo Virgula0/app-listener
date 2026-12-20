@@ -67,8 +67,9 @@ type Monitor struct {
 
 	// degraded names the probes NewMonitor could not attach, or attached without byte counts.
 	degraded []string
-	// finalDrops is the ring buffers' loss count read at cleanup, after the probes detached.
-	finalDrops uint64
+	// finalDrops and finalLineageDrops are the loss counts read at cleanup, after the probes
+	// detached.
+	finalDrops, finalLineageDrops uint64
 }
 
 // Option configures NewMonitor.
@@ -357,27 +358,32 @@ func (m *Monitor) attachLineage() error {
 // not ("vfs_read: no byte counts"): what this monitor cannot see.
 func (m *Monitor) Degraded() []string { return slices.Clone(m.degraded) }
 
-// Drops is how many records the probes lost to a full ring buffer (events or lineage) since
-// NewMonitor; once stopped, the count at Stop.
-func (m *Monitor) Drops() uint64 {
+// Drops is how many file events and lineage records the probes lost to a full ring buffer since
+// NewMonitor; once stopped, the counts at Stop.
+func (m *Monitor) Drops() (events, lineage uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
-		return m.finalDrops
+		return m.finalDrops, m.finalLineageDrops
 	}
 	return m.readDrops()
 }
 
-func (m *Monitor) readDrops() uint64 {
-	if m.objs.RingbufDrops == nil {
-		return 0
+func (m *Monitor) readDrops() (events, lineage uint64) {
+	for _, c := range []struct {
+		v   *cilium.Variable
+		n   *uint64
+		buf string
+	}{{m.objs.RingbufDrops, &events, "event"}, {m.objs.LineageDrops, &lineage, "lineage"}} {
+		if c.v == nil {
+			continue
+		}
+		if err := c.v.Get(c.n); err != nil {
+			log.Warnf("monitor: reading the %s ring buffer loss count: %v", c.buf, err)
+			*c.n = 0
+		}
 	}
-	var n uint64
-	if err := m.objs.RingbufDrops.Get(&n); err != nil {
-		log.Warnf("monitor: reading the ring buffer loss count: %v", err)
-		return 0
-	}
-	return n
+	return events, lineage
 }
 
 // Lineage streams EXEC/FORK/EXIT records; nil unless NewMonitor got WithLineage.
@@ -965,6 +971,6 @@ func (m *Monitor) cleanup() {
 		l.Close()
 	}
 	m.links = nil
-	m.finalDrops = m.readDrops()
+	m.finalDrops, m.finalLineageDrops = m.readDrops()
 	m.objs.Close()
 }

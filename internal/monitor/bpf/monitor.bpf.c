@@ -118,9 +118,10 @@ struct {
 	__type(value, char[MAX_PATH]);
 } tmp_buf SEC(".maps");
 
-// ringbuf_drops counts records lost to a full rb or lineage_rb (Monitor.Drops). A global, not a
-// map lookup: no NULL branch at the ~40 inlined reservation sites (verifier cost).
+// ringbuf_drops and lineage_drops count records lost to a full rb and lineage_rb (Monitor.Drops).
+// Globals, not a map lookup: no NULL branch at the ~40 inlined reservation sites (verifier cost).
 volatile __u64 ringbuf_drops;
+volatile __u64 lineage_drops;
 
 static __always_inline void count_drop(void)
 {
@@ -1154,7 +1155,7 @@ static __always_inline struct lineage *lineage_begin(__u32 type, struct task_str
 static __always_inline int lineage_submit(struct lineage *l)
 {
 	if (bpf_ringbuf_output(&lineage_rb, l, sizeof(*l), 0))
-		count_drop();
+		__sync_fetch_and_add(&lineage_drops, 1);
 	return 0;
 }
 

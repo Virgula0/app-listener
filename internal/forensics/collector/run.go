@@ -50,7 +50,7 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		r.degrade(ProbeNetwork, err)
 	} else {
 		r.degradeEach(ProbeNetwork, ns.Degraded())
-		r.kernel.add(ns)
+		r.kernel.add(dropNetRing, ns.Drops)
 		r.pumps.Go(func() { r.pumpNet(ns) })
 	}
 	r.net = newNetWatch(r, ns)
@@ -58,7 +58,8 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		r.degrade(ProbeMonitor, err)
 	} else {
 		r.degradeEach(ProbeMonitor, fs.Degraded())
-		r.kernel.add(fs)
+		r.kernel.add(dropFileRing, func() uint64 { n, _ := fs.Drops(); return n })
+		r.kernel.add(dropLineageRing, func() uint64 { _, n := fs.Drops(); return n })
 		r.files = fs
 		r.pumps.Go(func() { r.pumpFiles(fs) })
 	}
@@ -116,7 +117,7 @@ func (r *run) emit(rec *forensics.Record) {
 	select {
 	case r.in <- *rec:
 	default:
-		r.drops.Add(1)
+		r.queueDrops.Add(1)
 	}
 }
 
@@ -228,9 +229,13 @@ func (r *run) write() {
 	}
 }
 
-// logLeftOut reports, per segment, the events not stored by design (never lost: see mirror and
-// lineageFilter), then resets the counts.
+// logLeftOut reports, per segment, the events lost by source and those not stored by design
+// (never lost: see mirror and lineageFilter), then resets the counts.
 func (r *run) logLeftOut(co *coalescer, lf *lineageFilter) {
+	if line := lostLine(&r.lost); line != "" {
+		log.Infof("forensics: segment %d: dropped before storage: %s", r.seg.Load(), line)
+	}
+	r.lost = [numDropSources]int64{}
 	if co.mirror.dropped > 0 || lf.dropped > 0 {
 		log.Infof("forensics: segment %d: not stored: %d guard copies of file monitor events, %d lineage "+
 			"records of processes that did nothing recorded", r.seg.Load(), co.mirror.dropped, lf.dropped)
@@ -246,7 +251,7 @@ func (r *run) flush(batch []forensics.Record) {
 	}
 	seg := r.seg.Load()
 	if err := r.c.cfg.Store.Append(context.Background(), seg, batch); err != nil {
-		r.drops.Add(int64(len(batch)))
+		r.storeDrops += int64(len(batch))
 		r.appendErrs++
 		if r.appendErrs == 1 || r.appendErrs%100 == 0 {
 			log.Warnf("forensics: segment %d: %d record(s) not stored: %v", seg, len(batch), err)
@@ -254,44 +259,86 @@ func (r *run) flush(batch []forensics.Record) {
 	}
 }
 
-// dropCounter is a probe engine's cumulative ring-buffer loss count.
-type dropCounter interface{ Drops() uint64 }
+// dropSource is where an event was lost before storage.
+type dropSource int
+
+const (
+	dropFileRing dropSource = iota
+	dropLineageRing
+	dropNetRing
+	dropTap
+	dropQueue
+	dropStore
+	numDropSources
+)
+
+var dropNames = [numDropSources]string{
+	dropFileRing: "file monitor ring buffer", dropLineageRing: "lineage ring buffer",
+	dropNetRing: "network ring buffer", dropTap: "guard event tap", dropQueue: "collector queue",
+	dropStore: "refused by the store",
+}
+
+// lostLine is lost's non-zero sources, "" when none.
+func lostLine(lost *[numDropSources]int64) string {
+	var parts []string
+	for src, n := range lost {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, dropNames[src]))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
 
 // kernelDrops turns the engines' cumulative counts into what is new since the last take.
 type kernelDrops struct {
 	mu   sync.Mutex
-	srcs []dropCounter
-	seen []uint64
+	srcs []kernelCounter
 }
 
-func (k *kernelDrops) add(c dropCounter) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.srcs = append(k.srcs, c)
-	k.seen = append(k.seen, 0)
+type kernelCounter struct {
+	src  dropSource
+	read func() uint64
+	seen uint64
 }
 
-func (k *kernelDrops) take() int64 {
+func (k *kernelDrops) add(src dropSource, read func() uint64) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	var n uint64
-	for i, c := range k.srcs {
-		if total := c.Drops(); total > k.seen[i] {
-			n += total - k.seen[i]
-			k.seen[i] = total
+	k.srcs = append(k.srcs, kernelCounter{src: src, read: read})
+}
+
+// take adds what each counter lost since the last take to lost.
+func (k *kernelDrops) take(lost *[numDropSources]int64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for i := range k.srcs {
+		c := &k.srcs[i]
+		if total := c.read(); total > c.seen {
+			lost[c.src] += int64(min(total-c.seen, math.MaxInt64))
+			c.seen = total
 		}
 	}
-	return int64(min(n, math.MaxInt64))
 }
 
+// flushDrops notes the drops since the last flush on the open segment. Writer goroutine only.
 func (r *run) flushDrops() {
-	n := r.drops.Swap(0) + r.tap.TakeDrops() + r.kernel.take()
+	var now [numDropSources]int64
+	r.kernel.take(&now)
+	now[dropTap] = r.tap.TakeDrops()
+	now[dropQueue] = r.queueDrops.Swap(0)
+	now[dropStore], r.storeDrops = r.storeDrops, 0
+	n := r.unnoted
+	for src, k := range now {
+		r.lost[src] += k
+		n += k
+	}
 	if n == 0 {
 		return
 	}
 	seg := r.seg.Load()
+	r.unnoted = 0
 	if err := r.c.cfg.Store.NoteDrops(context.Background(), seg, n); err != nil {
-		r.drops.Add(n) // kept for the next flush
+		r.unnoted = n // retried at the next flush
 		log.Warnf("forensics: segment %d: recording %d dropped event(s): %v", seg, n, err)
 	}
 }

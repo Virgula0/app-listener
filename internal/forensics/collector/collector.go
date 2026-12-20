@@ -46,8 +46,9 @@ type FileSource interface {
 	Lineage() <-chan ebpf.LineageEvent
 	// Degraded names the probes that did not attach (or attached without their byte counts).
 	Degraded() []string
-	// Drops is how many records the kernel lost to a full ring buffer so far (kept after Stop).
-	Drops() uint64
+	// Drops is how many file events and lineage records the kernel lost to a full ring buffer so
+	// far (kept after Stop).
+	Drops() (events, lineage uint64)
 	Stop()
 }
 
@@ -516,12 +517,17 @@ type run struct {
 	env       *Env
 	selfPID   uint32
 
-	in    chan forensics.Record
-	drops atomic.Int64
-	// kernel: the probes' ring-buffer losses, added to drops at each flush.
+	in chan forensics.Record
+	// queueDrops: records a full queue refused (emit).
+	queueDrops atomic.Int64
+	// kernel: the probes' ring-buffer losses, noted at each flush.
 	kernel kernelDrops
-	// appendErrs: writer goroutine only.
+	// Writer goroutine only: appendErrs, storeDrops (rows the store refused), unnoted (drops
+	// NoteDrops failed to record, retried) and lost (this segment's drops by source, for the log).
 	appendErrs int
+	storeDrops int64
+	unnoted    int64
+	lost       [numDropSources]int64
 
 	ctx    context.Context
 	cancel context.CancelFunc

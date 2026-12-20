@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
@@ -43,13 +46,14 @@ type fakeFiles struct {
 	stopped  chan struct{}
 	degraded []string
 	drops    atomic.Uint64
+	lineDrop atomic.Uint64
 }
 
 func (f *fakeFiles) Files() <-chan ebpf.FileEvent      { return f.files }
 func (f *fakeFiles) Lineage() <-chan ebpf.LineageEvent { return f.lineage }
 func (f *fakeFiles) Stop()                             { close(f.stopped) }
 func (f *fakeFiles) Degraded() []string                { return f.degraded }
-func (f *fakeFiles) Drops() uint64                     { return f.drops.Load() }
+func (f *fakeFiles) Drops() (events, lineage uint64)   { return f.drops.Load(), f.lineDrop.Load() }
 
 type fakeNet struct {
 	events   chan ebpf.NetEvent
@@ -356,10 +360,14 @@ func TestCollector_PartialNetAttachDegrades(t *testing.T) {
 }
 
 // The probes' ring-buffer losses land in Segment.Drops: each count once, however often it is read.
+// The seal logs them by source.
 func TestCollector_KernelDropsNoted(t *testing.T) {
 	files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent),
 		stopped: make(chan struct{})}
-	files.drops.Store(40)
+	files.drops.Store(35)
+	files.lineDrop.Store(5)
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
 	c, _, _ := newTestCollector(t, &fakeEngines{files: files}, nil)
 	ctx := context.Background()
 	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
@@ -374,6 +382,14 @@ func TestCollector_KernelDropsNoted(t *testing.T) {
 	if seg.Drops != 45 {
 		t.Fatalf("drops %d, want 42 from the monitor + 3 from the network probes", seg.Drops)
 	}
+	want := fmt.Sprintf("forensics: segment %d: dropped before storage: 37 file monitor ring buffer, "+
+		"5 lineage ring buffer, 3 network ring buffer", seg.ID)
+	for _, e := range hook.AllEntries() {
+		if e.Message == want {
+			return
+		}
+	}
+	t.Fatalf("no %q in the log: %v", want, hook.AllEntries())
 }
 
 // A process-gate denial carries no exe: the process's exec, seen by the lineage probes, names it.

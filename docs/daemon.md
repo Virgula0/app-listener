@@ -262,7 +262,13 @@ sealed (`not stored: ...`):
   a process that touched a resource or was denied are always kept.
 
 Events lost are counted per segment, never lost silently: those the collector can't keep up with,
-and those the kernel probes drop when their ring buffer is full.
+and those the kernel probes drop when their ring buffer is full. When the segment is sealed the
+daemon logs where they were lost: the file monitor's, lineage or network ring buffer, the guard
+event tap, the collector queue, or rows the store refused:
+
+```
+forensics: segment 3: dropped before storage: 2600000 file monitor ring buffer, 41 guard event tap
+```
 Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
 `resume` opens a new segment and never rewrites a sealed one. Each segment is a baseline or a
 detection one, and the phase is part of what its HMAC covers, so detection events can't be
