@@ -17,6 +17,7 @@ require (
 	github.com/cilium/ebpf v0.22.0
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/gomlx/compute v0.1.45
+	github.com/gomlx/go-xla v0.4.45
 	github.com/gomlx/gomlx v0.28.52
 	github.com/google/fscrypt v0.3.6
 	github.com/gorilla/websocket v1.5.3

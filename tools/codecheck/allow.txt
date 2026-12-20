@@ -26,10 +26,3 @@ thin	internal/infrastructure/networkevent.go:Ntohs
 thin	internal/tui/eventline.go:sanitizeTerminalText
 thin	internal/tui/network_model.go:formatAddr
 thin	internal/workbench/activity.go:Ingested
-
-# #139 phase 3 contract: the model kinds' Fitters, Decoders and Reason kinds land in P3.2.
-unused	internal/forensics/model/model.go:Decoder
-unused	internal/forensics/model/model.go:Fitter
-unused	internal/forensics/model/model.go:ReasonTuple
-unused	internal/forensics/model/model.go:ReasonTransition
-unused	internal/forensics/model/model.go:ReasonFeature

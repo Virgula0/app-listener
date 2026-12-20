@@ -1,3 +1,3 @@
-// Package ae is the dense autoencoder: GoMLX trains it (trainer side), and the scorer evaluates
-// its exported tensors with plain Go, never a GoMLX checkpoint.
+// Package ae is the dense autoencoder's scorer: plain Go over the exported tensors, never a GoMLX
+// checkpoint, so Decode and Score link no ML library. Package aetrain trains it with GoMLX.
 package ae
