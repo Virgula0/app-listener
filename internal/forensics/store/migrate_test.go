@@ -137,3 +137,31 @@ func TestStrings_GoWithTheirSegment(t *testing.T) {
 		t.Fatalf("%d strings left after rm", n)
 	}
 }
+
+func TestMigrateV5_BackfillsActiveFromOpenSegment(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTest(t)
+	ds := newDataset(t, s)
+	if _, err := s.OpenSegment(ctx, ds.ID, PhaseBaseline); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	db, err := sql.Open("sqlite3", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE active_dataset`, `PRAGMA user_version = 4`} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	migrated := openAt(t, path)
+	got, err := migrated.ActiveDataset(ctx)
+	if err != nil || got != ds.ID {
+		t.Fatalf("ActiveDataset after v4->v5 migration = %q, %v; want %q", got, err, ds.ID)
+	}
+}

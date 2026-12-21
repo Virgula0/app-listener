@@ -4,4 +4,4 @@ package daemon
 
 func injectedForensicsFault(string) error { return nil }
 
-func testForensicsAutostart(*forensicsService) {}
+func testForensicsAutostart(*forensicsService) bool { return false }

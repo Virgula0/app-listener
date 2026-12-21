@@ -164,7 +164,9 @@ func newControlManager(uc usecase.DaemonUseCase, fs *forensicsService) *controlM
 // reconciles the socket with the current password state.
 func startControlManager(uc usecase.DaemonUseCase, sg *selfGuards) *controlManager {
 	fs := newForensicsService(uc, sg)
-	testForensicsAutostart(fs)
+	if !testForensicsAutostart(fs) {
+		fs.resumeActive()
+	}
 	m := newControlManager(uc, fs)
 	m.refresh()
 	return m

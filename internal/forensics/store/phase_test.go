@@ -202,3 +202,37 @@ func TestDataset_V1RowStillVerifies(t *testing.T) {
 		t.Fatalf("v1 dataset = %+v, %v", back, err)
 	}
 }
+
+func TestActiveDataset_SetClearAndRemove(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTest(t)
+	got, err := s.ActiveDataset(ctx)
+	if err != nil || got != "" {
+		t.Fatalf("initial active dataset = %q, %v", got, err)
+	}
+	ds := newDataset(t, s)
+	if err := s.SetActiveDataset(ctx, ds.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ActiveDataset(ctx); err != nil || got != ds.ID {
+		t.Fatalf("after set = %q, %v; want %q", got, err, ds.ID)
+	}
+	if err := s.SetActiveDataset(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ActiveDataset(ctx); err != nil || got != "" {
+		t.Fatalf("after clear = %q, %v", got, err)
+	}
+	if err := s.SetActiveDataset(ctx, ds.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDataset(ctx, ds.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ActiveDataset(ctx); err != nil || got != "" {
+		t.Fatalf("after remove = %q, %v", got, err)
+	}
+	if err := s.SetActiveDataset(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("set missing = %v, want ErrNotFound", err)
+	}
+}

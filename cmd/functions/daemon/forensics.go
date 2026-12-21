@@ -43,12 +43,16 @@ var (
 )
 
 // forensicsService is the daemon side of `app-listener forensics`. It opens forensics.db on first
-// use, and only once the self guard over its directory is attached: the database discloses
-// protected paths, so it is never written unguarded. A failure disables forensics, never the
-// daemon or its guards.
+// use (or at startup when a database already exists so an active collection resumes), and only once
+// the self guard over its directory is attached: the database discloses protected paths, so it is
+// never written unguarded. A failure disables forensics, never the daemon or its guards.
 type forensicsService struct {
-	uc usecase.DaemonUseCase
-	sg *selfGuards
+	uc       usecase.DaemonUseCase
+	sg       *selfGuards
+	dbPath   string
+	guardDir func() error
+	openDB   func() (*store.DB, error)
+	engines  collector.Engines
 
 	mu     sync.Mutex
 	h      wire.Handler
@@ -58,7 +62,14 @@ type forensicsService struct {
 }
 
 func newForensicsService(uc usecase.DaemonUseCase, sg *selfGuards) *forensicsService {
-	return &forensicsService{uc: uc, sg: sg}
+	return &forensicsService{
+		uc:       uc,
+		sg:       sg,
+		dbPath:   forensics.DBPath,
+		guardDir: func() error { return sg.ensureGuarded(forensics.Dir) },
+		openDB:   openForensicsStore,
+		engines:  daemonEngines{},
+	}
 }
 
 // handlerFunc is nil for a nil service: the control server then refuses FORENSICS.
@@ -78,16 +89,16 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 	case f.h != nil:
 		return f.h, nil
 	}
-	if err := f.sg.ensureGuarded(forensics.Dir); err != nil {
+	if err := f.guardDir(); err != nil {
 		return nil, fmt.Errorf("forensics is disabled: %s can't be self-guarded: %w", forensics.Dir, err)
 	}
-	st, err := openForensicsStore()
+	st, err := f.openDB()
 	if err != nil {
 		return nil, fmt.Errorf("forensics is disabled: %w", err)
 	}
 	f.st = st
 	f.coll = collector.New(&collector.Config{
-		Store: st, Taps: daemonTaps, Engines: daemonEngines{}, BootID: bootID(), Resources: f.resourcePaths,
+		Store: st, Taps: daemonTaps, Engines: f.engines, BootID: bootID(), Resources: f.resourcePaths,
 		Analyze: analyzeRun, Tick: func() collector.Ticker { return analyzePulse.Subscribe() },
 		OnFinding: logFinding,
 	})
@@ -97,6 +108,26 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 	}
 	f.h = newForensicsRouter(f.coll, analysis)
 	return f.h, nil
+}
+
+// resumeActive reopens the dataset that was collecting before the daemon last exited (unless
+// explicitly stopped). Never fails daemon startup: errors disable forensics and are logged.
+func (f *forensicsService) resumeActive() {
+	if _, err := os.Stat(f.dbPath); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if _, err := f.handler(); err != nil {
+		log.Errorf("forensics: resuming active dataset: %v", err)
+		return
+	}
+	ds, seg, ok, err := f.coll.ResumeActive(context.Background())
+	if err != nil {
+		log.Errorf("forensics: resuming active dataset: %v", err)
+		return
+	}
+	if ok {
+		log.Infof("forensics: resumed dataset %s (%s segment %d)", ds.ID, seg.Phase, seg.ID)
+	}
 }
 
 func (f *forensicsService) resourcePaths() []string {

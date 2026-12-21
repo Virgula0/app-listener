@@ -275,6 +275,7 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 			`DELETE FROM records WHERE ` + inDataset,
 			`DELETE FROM strings WHERE ` + inDataset,
 			`DELETE FROM segments WHERE dataset = ?`,
+			`DELETE FROM active_dataset WHERE dataset = ?`,
 			`DELETE FROM datasets WHERE id = ?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, id); err != nil {
@@ -297,4 +298,29 @@ func (s *DB) removeRecordBatch(ctx context.Context, id string) (int64, error) {
 		return err
 	})
 	return n, err
+}
+
+// ActiveDataset returns the dataset marked for automatic resume on daemon restart, "" when none.
+func (s *DB) ActiveDataset(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT dataset FROM active_dataset WHERE id = 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// SetActiveDataset marks id as actively collecting (to resume on restart), or clears it when "".
+func (s *DB) SetActiveDataset(ctx context.Context, id string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if id == "" {
+			_, err := tx.ExecContext(ctx, `DELETE FROM active_dataset`)
+			return err
+		}
+		if _, err := loadDataset(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO active_dataset (id, dataset) VALUES (1, ?)`, id)
+		return err
+	})
 }

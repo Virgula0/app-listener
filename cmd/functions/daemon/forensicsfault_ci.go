@@ -31,19 +31,20 @@ func injectedForensicsFault(probe string) error {
 	return nil
 }
 
-func testForensicsAutostart(f *forensicsService) {
+func testForensicsAutostart(f *forensicsService) bool {
 	name := os.Getenv(forensicsStartEnv)
 	if name == "" {
-		return
+		return false
 	}
 	if _, err := f.handler(); err != nil {
 		log.Errorf("test: forensics autostart: %v", err)
-		return
+		return true
 	}
 	ds, seg, err := f.coll.Start(context.Background(), store.DatasetConfig{Name: name})
 	if err != nil {
 		log.Errorf("test: forensics autostart: %v", err)
-		return
+		return true
 	}
 	log.Warnf("test: forensics dataset %s collecting (segment %d)", ds.ID, seg.ID)
+	return true
 }

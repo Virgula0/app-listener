@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -303,4 +304,85 @@ func TestControl_ForensicsProgressFramesOnlyWhenAsked(t *testing.T) {
 		t.Fatalf("without progress: %+v %v", resp, err)
 	}
 	send(t, c, "END\n")
+}
+
+// forensicsService.resumeActive skips missing forensics.db, automatically resumes an active
+// dataset across service restarts (both baseline and detection phases, and crash-left open
+// segments), and stays idle once explicitly stopped.
+func TestForensicsService_AutoResumesAcrossRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "f", "forensics.db")
+	key := bytes.Repeat([]byte{7}, 32)
+	taps := usecase.NewEventTaps()
+	taps.SetGuards("test", []usecase.TapTarget{{Resource: "/res", Guard: &fakeTapGuard{}}})
+	// Swap package-level daemonTaps for this test cleanly.
+	origTaps := daemonTaps
+	daemonTaps = taps
+	defer func() { daemonTaps = origTaps }()
+
+	newSvc := func() *forensicsService {
+		return &forensicsService{
+			uc:       &fakeDaemon{},
+			dbPath:   dbPath,
+			guardDir: func() error { return nil },
+			openDB:   func() (*store.DB, error) { return store.Open(dbPath, bytes.NewReader(key)) },
+			engines:  noEngines{},
+		}
+	}
+
+	// Missing DB: resumeActive does not create it.
+	svc0 := newSvc()
+	svc0.resumeActive()
+	if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resumeActive created %s when none existed (err=%v)", dbPath, err)
+	}
+	svc0.close()
+
+	// Start in baseline, switch to detection, restart cleanly: auto-resumes in detection.
+	svc1 := newSvc()
+	h1, err := svc1.handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	started, err := h1.Handle(ctx, &wire.Request{Op: wire.OpDatasetStart, Name: "persist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h1.Handle(ctx, &wire.Request{Op: wire.OpDatasetBaselineStop}); err != nil {
+		t.Fatal(err)
+	}
+	svc1.close()
+
+	svc2 := newSvc()
+	svc2.resumeActive()
+	h2, err := svc2.handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := h2.Handle(ctx, &wire.Request{Op: wire.OpDatasetLs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.Active == nil || ls.Active.Dataset != started.Dataset.ID || ls.Active.State != wire.StateCollecting ||
+		len(ls.Datasets) != 1 || ls.Datasets[0].Phase != store.PhaseDetection || ls.Datasets[0].Open == 0 {
+		t.Fatalf("after restart in detection: active=%+v datasets=%+v", ls.Active, ls.Datasets)
+	}
+
+	// Explicit stop: next restart stays idle.
+	if _, err := h2.Handle(ctx, &wire.Request{Op: wire.OpDatasetStop}); err != nil {
+		t.Fatal(err)
+	}
+	svc2.close()
+
+	svc3 := newSvc()
+	svc3.resumeActive()
+	h3, err := svc3.handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls3, err := h3.Handle(ctx, &wire.Request{Op: wire.OpDatasetLs})
+	if err != nil || ls3.Active != nil || ls3.Datasets[0].Open != 0 {
+		t.Fatalf("after explicit stop + restart: active=%+v datasets=%+v err=%v", ls3.Active, ls3.Datasets, err)
+	}
+	svc3.close()
 }

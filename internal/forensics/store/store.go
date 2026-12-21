@@ -14,7 +14,7 @@ import (
 )
 
 // SchemaVersion is the migration level Open brings the database to.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 var (
 	ErrNotFound = errors.New("forensics: not found")
@@ -172,6 +172,10 @@ type Store interface {
 	// (ErrActive) unless dropOpen: the collector's word that nothing writes to it (a killed
 	// daemon's leftover, never sealed).
 	RemoveDataset(ctx context.Context, id string, dropOpen bool) error
+	// ActiveDataset returns the dataset collecting before exit ("" when none or explicitly stopped).
+	ActiveDataset(ctx context.Context) (string, error)
+	// SetActiveDataset marks dataset to resume automatically on restart, or clears it when "".
+	SetActiveDataset(ctx context.Context, dataset string) error
 
 	// OpenSegment starts a segment of phase on dataset; ErrActive if one is open.
 	OpenSegment(ctx context.Context, dataset string, phase Phase) (Segment, error)

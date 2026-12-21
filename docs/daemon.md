@@ -303,7 +303,9 @@ relabelled as baseline (which would make them "known"). A phase switch (`baselin
 attached. Retention and the size cap prune only detection segments: they delete the events and
 keep the sealed hash in the chain, with its own HMAC marking it pruned. A segment a crash or `SIGKILL` left
 open is sealed and marked `interrupted` before the next start or resume. A clean daemon stop seals
-the open segment while every guard still enforces.
+the open segment while every guard still enforces. Unless collection was stopped with
+`forensics dataset stop`, restarting the daemon automatically resumes the dataset that was active
+before exit, in the phase it was in (sealing any crash-left segment first).
 
 The deterministic rules run every minute over the open segment and once more when it is sealed.
 A "new endpoint" is judged against the baseline segments only, and only for activity in detection

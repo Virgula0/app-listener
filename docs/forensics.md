@@ -58,10 +58,12 @@ that directory, so not even a root shell can read it while the daemon runs; the 
 the way in.
 
 A dataset has a stable id and is made of **segments**: one per collection run, from `start` or
-`resume` to `stop`, and one more at each phase switch. `stop` seals the segment with a sha256 hash
-chained to the previous segment's and an HMAC keyed from the daemon's fscrypt key. A sealed segment
-is never rewritten: `resume` appends a new one. The dataset hash is the chain over its sealed
-segments.
+`resume` to `stop` (or daemon restart), and one more at each phase switch. `stop` and a clean
+daemon shutdown seal the segment with a sha256 hash chained to the previous segment's and an HMAC
+keyed from the daemon's fscrypt key. A sealed segment is never rewritten: `resume` appends a new
+one. Unless you stopped collection with `dataset stop`, restarting the daemon (or rebooting the
+machine) automatically resumes collecting the active dataset in the phase it was in. The dataset
+hash is the chain over its sealed segments.
 
 ### Baseline and detection
 
@@ -138,7 +140,7 @@ strings (paths, program names, boot ids) are stored once per segment.
 | `starting`, `switching phase` | `start`/`resume` is attaching the probes, or a `baseline` verb is sealing one segment and opening the next. |
 | `stopping: <stage> N%` | A `stop` is under way. `ls` answers while it runs, from another terminal. |
 | `removing: records N%` | An `rm` is under way. |
-| `interrupted` | The daemon stopped (or was killed) while collecting. The open segment is sealed, marked `interrupted`, at the next `start` or `resume`. |
+| `interrupted` | The daemon was killed while collecting and has not resumed it yet (a restart resumes the active dataset automatically and seals the interrupted segment first; a killed `stop` stays `interrupted` until the next `start`, `resume` or `rm`). |
 | `stopped` | Nothing is being collected. |
 
 `dataset stats ID` shows what fills a dataset: its rows grouped by kind and op, by program

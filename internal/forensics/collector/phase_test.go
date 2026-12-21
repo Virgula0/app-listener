@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
+	"github.com/Virgula0/app-listener/internal/usecase"
 )
 
 func noEngines() *fakeEngines {
@@ -281,5 +283,90 @@ func TestCollector_RemoveInterruptedDataset(t *testing.T) {
 	}
 	if _, err := c.Handle(ctx, &wire.Request{Op: wire.OpDatasetRm, Dataset: live.ID}); err == nil {
 		t.Fatal("rm of the collecting dataset succeeded")
+	}
+}
+
+// ResumeActive resumes across clean shutdown (Close) and crash (unsealed segment) in the phase
+// that was active, unless Stop explicitly stopped collection.
+func TestCollector_ResumeActiveAcrossRestarts(t *testing.T) {
+	ctx := context.Background()
+	stPath := t.TempDir() + "/f/forensics.db"
+	openCollector := func() (*Collector, *store.DB) {
+		st, err := store.Open(stPath, bytes.NewReader(bytes.Repeat([]byte{3}, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		taps := usecase.NewEventTaps()
+		taps.SetGuards("test", []usecase.TapTarget{{Resource: "/res", Guard: &tapGuard{}}})
+		c := New(&Config{Store: st, Taps: taps, Engines: noEngines(), BootID: "b",
+			Resources: func() []string { return []string{"/res"} }})
+		t.Cleanup(c.Close)
+		return c, st
+	}
+
+	// Start in baseline, then cleanly Close (daemon shutdown): ResumeActive resumes in baseline.
+	c1, st1 := openCollector()
+	ds, seg1, err := c1.Start(ctx, store.DatasetConfig{Name: "auto"})
+	if err != nil || seg1.Phase != store.PhaseBaseline {
+		t.Fatalf("start: %+v, %v", seg1, err)
+	}
+	c1.Close()
+	_ = st1.Close()
+
+	c2, st2 := openCollector()
+	_, seg2, ok, err := c2.ResumeActive(ctx)
+	if err != nil || !ok || seg2.Phase != store.PhaseBaseline || seg2.ID == seg1.ID {
+		t.Fatalf("resume after clean shutdown in baseline: ok=%v seg=%+v err=%v", ok, seg2, err)
+	}
+	// Switch to detection, then cleanly Close: ResumeActive resumes in detection.
+	if _, _, _, err := c2.BaselineStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c2.Close()
+	_ = st2.Close()
+
+	c3, st3 := openCollector()
+	_, seg3, ok, err := c3.ResumeActive(ctx)
+	if err != nil || !ok || seg3.Phase != store.PhaseDetection {
+		t.Fatalf("resume after clean shutdown in detection: ok=%v seg=%+v err=%v", ok, seg3, err)
+	}
+	// Explicit Stop clears auto-resume: next start must stay idle.
+	if _, err := c3.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c3.Close()
+	_ = st3.Close()
+
+	c4, st4 := openCollector()
+	if _, _, ok, err := c4.ResumeActive(ctx); err != nil || ok {
+		t.Fatalf("resume after explicit Stop: ok=%v err=%v, want false", ok, err)
+	}
+	// Explicit Resume followed by an ungraceful crash (segment left unsealed): seals interrupted
+	// segment and resumes in the same phase.
+	_, crashedSeg, err := c4.Resume(ctx, ds.ID)
+	if err != nil || crashedSeg.Phase != store.PhaseDetection {
+		t.Fatalf("manual resume: %+v, %v", crashedSeg, err)
+	}
+	// Close store without c4.Close() to simulate SIGKILL/power loss (ignore c4.Close cleanup error).
+	_ = st4.Close()
+
+	c5, st5 := openCollector()
+	_, seg5, ok, err := c5.ResumeActive(ctx)
+	if err != nil || !ok || seg5.Phase != store.PhaseDetection || seg5.ID == crashedSeg.ID {
+		t.Fatalf("resume after crash: ok=%v seg=%+v err=%v", ok, seg5, err)
+	}
+	segs, err := st5.Segments(ctx, ds.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prev *store.Segment
+	for i := range segs {
+		if segs[i].ID == crashedSeg.ID {
+			prev = &segs[i]
+		}
+	}
+	if prev == nil || !prev.Sealed || !slices.Contains(prev.Degraded, probeInterrupted) {
+		t.Fatalf("crashed segment = %+v, want sealed + interrupted", prev)
 	}
 }

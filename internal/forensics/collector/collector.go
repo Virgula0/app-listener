@@ -243,6 +243,38 @@ func (c *Collector) resume(ctx context.Context, id string) (store.Dataset, store
 	if err := c.readyLocked(ctx); err != nil {
 		return store.Dataset{}, store.Segment{}, nil, err
 	}
+	return c.resumeLocked(ctx, id)
+}
+
+// ResumeActive resumes whichever dataset was collecting before the daemon exited (unless
+// explicitly stopped with Stop), sealing any crash-left open segment first and preserving the
+// dataset's phase (subject to the baseline cap). Returns ok=false when nothing was active.
+func (c *Collector) ResumeActive(ctx context.Context) (store.Dataset, store.Segment, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.settleLocked()
+	if err := c.readyLocked(ctx); err != nil {
+		return store.Dataset{}, store.Segment{}, false, err
+	}
+	id, err := c.cfg.Store.ActiveDataset(ctx)
+	if err != nil || id == "" {
+		return store.Dataset{}, store.Segment{}, false, err
+	}
+	ds, seg, notes, err := c.resumeLocked(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		_ = c.cfg.Store.SetActiveDataset(ctx, "")
+		return store.Dataset{}, store.Segment{}, false, err
+	}
+	if err != nil {
+		return store.Dataset{}, store.Segment{}, false, err
+	}
+	for _, n := range notes {
+		log.Warnf("forensics: dataset %s: %s", ds.ID, n)
+	}
+	return ds, seg, true, nil
+}
+
+func (c *Collector) resumeLocked(ctx context.Context, id string) (store.Dataset, store.Segment, []string, error) {
 	ds, err := c.cfg.Store.Dataset(ctx, id)
 	if err != nil {
 		return store.Dataset{}, store.Segment{}, nil, err
@@ -407,6 +439,9 @@ func (c *Collector) openLocked(ctx context.Context, id string, phase store.Phase
 	if err != nil {
 		return store.Dataset{}, store.Segment{}, err
 	}
+	if setErr := c.cfg.Store.SetActiveDataset(ctx, id); setErr != nil {
+		log.Warnf("forensics: recording active dataset %s: %v", id, setErr)
+	}
 	forensics.ReportProgress(c.track(ctx, id, wire.StateStarting), "attaching the probes", 0, 0)
 	c.active = c.begin(id, &seg)
 	ds, err := c.cfg.Store.Dataset(ctx, id)
@@ -425,6 +460,9 @@ func (c *Collector) Stop(ctx context.Context) (store.Segment, error) {
 		return store.Segment{}, errIdle
 	}
 	defer c.settleLocked()
+	if err := c.cfg.Store.SetActiveDataset(ctx, ""); err != nil {
+		log.Warnf("forensics: clearing active dataset: %v", err)
+	}
 	return c.stopLocked(ctx)
 }
 
