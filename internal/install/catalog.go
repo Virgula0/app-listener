@@ -469,7 +469,7 @@ var Catalog = []CandidateDir{
 		SecretMatches: []string{"service=gemini username=antigravity"},
 		Whitelist: map[string][]string{
 			"/usr/bin/agy": nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
-			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 		}},
 	{Name: "git credentials (libsecret)", Secret: "git-credential-libsecret", //nolint:gosec // G101: a program name
 		SecretMatches: []string{"xdg:schema=org.git.Password"},
@@ -547,14 +547,14 @@ var Catalog = []CandidateDir{
 			"/usr/local/bin/gemini": nil, "/usr/bin/gemini": nil,
 			"%HOME%/.local/bin/gemini": nil,
 			"/usr/bin/agy":             nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
-			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 			"/opt/antigravity-ide/antigravity-ide": nil,
 		}},
 	// Antigravity 2.0 (Electron hub) keeps its profile in ~/.config/Antigravity, the IDE 1.x deb its
 	// own there too; agy and the hub's language_server keep plugin secrets in ~/.config/antigravity.
 	{Name: "Antigravity", RelPaths: []string{".config/Antigravity", ".config/antigravity"},
 		Whitelist: map[string][]string{
-			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 			"/usr/share/antigravity/antigravity": nil,
 			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 		},
