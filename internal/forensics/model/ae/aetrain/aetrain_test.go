@@ -323,18 +323,19 @@ func nativeBackends(deps []string) []string {
 	return bad
 }
 
-func TestTrain_DefaultBuildHasNoXLA(t *testing.T) {
-	if bad := nativeBackends(listDeps(t, "", ".", "./internal/forensics/model/...")); len(bad) > 0 {
-		t.Fatalf("default build links native ML backends: %v", bad)
+func TestTrain_LinksOnlyPureGoBackend(t *testing.T) {
+	deps := listDeps(t, "", ".", "./internal/forensics/model/...")
+	if bad := nativeBackends(deps); len(bad) > 0 {
+		t.Fatalf("the build links native ML backends: %v", bad)
 	}
-	// The detector's positive control: the opt-in build does link XLA.
-	if len(nativeBackends(listDeps(t, "ml_xla", "./internal/forensics/model/ae/aetrain"))) == 0 {
-		t.Fatal("the ml_xla build links no XLA package")
+	// Positive control: an empty list would pass the check above.
+	if !slices.Contains(deps, "github.com/gomlx/compute/gobackend") {
+		t.Fatal("the trainer does not link gobackend")
 	}
 }
 
 func TestAE_ScorerLinksNoGoMLX(t *testing.T) {
-	for _, p := range listDeps(t, "ml_xla", "./internal/forensics/model/ae") {
+	for _, p := range listDeps(t, "", "./internal/forensics/model/ae") {
 		if strings.HasPrefix(p, "github.com/gomlx/") {
 			t.Fatalf("the scorer links %s", p)
 		}

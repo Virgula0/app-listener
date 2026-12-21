@@ -1,5 +1,3 @@
-//go:build !ml_xla
-
 package aetrain
 
 import (
