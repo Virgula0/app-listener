@@ -60,7 +60,7 @@ func (f *fixture) tree(at int64, pid uint32, ep string) {
 
 func corpusOf(t *testing.T, recs []forensics.Record) []Sample {
 	t.Helper()
-	out, err := Corpus(context.Background(), recs, nil)
+	out, err := Corpus(context.Background(), recs, nil, NewHasher(testKey(t, 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestSample_SameForTrainerAndScorer(t *testing.T) {
 				window = append(window, r)
 			}
 		}
-		scorer := NewBuilder(graph.ResolveProcs(window), hist, nil).Sample(ep)
+		scorer := NewBuilder(graph.ResolveProcs(window), hist, nil).Sample(ep, NewHasher(testKey(t, 1)))
 		if !reflect.DeepEqual(scorer, trainer[i]) {
 			t.Errorf("episode %s:\nscorer  %+v\ntrainer %+v", ep.ID, scorer, trainer[i])
 		}

@@ -26,8 +26,8 @@ var (
 	statSecret = tok(6, classSecret)
 	connect    = tok(17, 0)
 	send       = tok(18, 0)
-	exeA       = model.Hash("exe:1:100")
-	exeB       = model.Hash("exe:1:200")
+	exeA       = uint64(0x9d1c7a40e2b35f86)
+	exeB       = uint64(0x3e58b1f6074ac92d)
 )
 
 func sample(seqs ...model.Seq) model.Sample {

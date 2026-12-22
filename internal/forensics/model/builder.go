@@ -70,15 +70,15 @@ func (b *Builder) Input(ep *graph.Episode) features.Input {
 	return in
 }
 
-// Sample is ep's sample.
-func (b *Builder) Sample(ep *graph.Episode) Sample {
+// Sample is ep's sample, its ids under h.
+func (b *Builder) Sample(ep *graph.Episode, h *Hasher) Sample {
 	in := b.Input(ep)
-	return SampleOf(&in)
+	return SampleOf(&in, h)
 }
 
 // Corpus is every episode of a snapshot's records (its baseline segments, store order), each
 // judged against the snapshot's records before it. ctx cancels between episodes.
-func Corpus(ctx context.Context, recs []forensics.Record, exeCtx features.ExeContext) ([]Sample, error) {
+func Corpus(ctx context.Context, recs []forensics.Record, exeCtx features.ExeContext, h *Hasher) ([]Sample, error) {
 	hist := rules.NewHistoryIndex()
 	hist.Add(recs)
 	resolved := graph.ResolveProcs(recs)
@@ -90,7 +90,7 @@ func Corpus(ctx context.Context, recs []forensics.Record, exeCtx features.ExeCon
 			return nil, err
 		}
 		forensics.ReportProgress(ctx, "building episodes", int64(i), int64(len(eps)))
-		out = append(out, b.Sample(&eps[i]))
+		out = append(out, b.Sample(&eps[i], h))
 	}
 	return out, nil
 }

@@ -15,17 +15,20 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 )
 
-// Edge indexes into model's edgeOrder (SampleVersion 1).
+// Edge indexes into model's edgeOrder (append-only).
 const (
 	edgeExec    = 1
 	edgeRead    = 3
 	edgeConnect = 17
 )
 
-var (
-	exeA = model.Hash("exe:1:100")
-	exeB = model.Hash("exe:1:200")
-	resR = model.Hash("res:ssh")
+// Ids are opaque to the model.
+const (
+	exeA     uint64 = 0x9d1c7a40e2b35f86
+	exeB     uint64 = 0x3e58b1f6074ac92d
+	resR     uint64 = 0xc4702d9be81f563a
+	netKnown uint64 = 0x5ab6e30f91c84d27
+	netNovel uint64 = 0xe80f4c5d2a7396b1
 )
 
 func sample(tuples ...model.Tuple) model.Sample {
@@ -47,7 +50,7 @@ func baseCorpus() []model.Sample {
 	for i := range 200 {
 		c = append(c, sample(
 			model.Tuple{Exe: exeA, Edge: edgeRead, Object: resR, Count: uint32(1 + i%7)},
-			model.Tuple{Exe: exeB, Edge: edgeConnect, Object: model.Hash("net:10.0.0.0/24:443"), Count: 3},
+			model.Tuple{Exe: exeB, Edge: edgeConnect, Object: netKnown, Count: 3},
 		))
 	}
 	return c
@@ -56,7 +59,7 @@ func baseCorpus() []model.Sample {
 func TestRarity_UnseenPairScoresHigh(t *testing.T) {
 	corpus := baseCorpus()
 	m := fit(t, corpus, 1)
-	novel := model.Tuple{Exe: exeA, Edge: edgeConnect, Object: model.Hash("net:203.0.113.0/24:443"), Count: 2}
+	novel := model.Tuple{Exe: exeA, Edge: edgeConnect, Object: netNovel, Count: 2}
 	s := sample(model.Tuple{Exe: exeA, Edge: edgeRead, Object: resR, Count: 1}, novel)
 	raw, why := m.Score(&s)
 	for i := range corpus {

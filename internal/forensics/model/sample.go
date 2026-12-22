@@ -2,7 +2,6 @@ package model
 
 import (
 	"cmp"
-	"hash/fnv"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -15,7 +14,7 @@ import (
 
 // SampleVersion versions Token, Tuple and their hashing. The container carries it: a model fitted
 // on another encoding refuses to load (ErrSchema). Append to edgeOrder; never reorder it.
-const SampleVersion = 1
+const SampleVersion = 2
 
 // edgeOrder fixes each edge type's Token index; unknown types share the last slot.
 var edgeOrder = [...]graph.EdgeType{
@@ -123,24 +122,17 @@ type Sample struct {
 	Names   map[uint64]string `json:"-"`
 }
 
-// Hash is the stable id hash of a tagged value (an exe's "exe:dev:ino", "res:ssh", ...).
-func Hash(tagged string) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(tagged))
-	return h.Sum64()
-}
-
 func exeTag(k forensics.InodeKey) string { return "exe:" + k.String() }
 
 // SampleOf builds in's sample: the only builder, shared by the trainer and the scorer.
-func SampleOf(in *features.Input) Sample {
+func SampleOf(in *features.Input, h *Hasher) Sample {
 	classify := in.Classify
 	if classify == nil {
 		classify = graph.DefaultClassify
 	}
 	s := Sample{Episode: in.Episode.ID, Start: in.Episode.Start, End: in.Episode.End,
 		Vector: features.Extract(in), Names: map[uint64]string{}}
-	b := sampler{s: &s, in: in, classify: classify, exeOf: map[forensics.ProcKey]forensics.InodeKey{},
+	b := sampler{s: &s, in: in, hash: h, classify: classify, exeOf: map[forensics.ProcKey]forensics.InodeKey{},
 		pathOf: map[forensics.InodeKey]string{}, seq: map[procExe]int{}, tuples: map[Tuple]uint32{}}
 	for i := range in.Records {
 		if r := &in.Records[i]; r.ExePath != "" && b.pathOf[r.Exe] == "" {
@@ -163,6 +155,7 @@ func SampleOf(in *features.Input) Sample {
 type sampler struct {
 	s        *Sample
 	in       *features.Input
+	hash     *Hasher
 	classify graph.ClassifyFunc
 	exeOf    map[forensics.ProcKey]forensics.InodeKey
 	pathOf   map[forensics.InodeKey]string
@@ -177,7 +170,7 @@ type procExe struct {
 }
 
 func (b *sampler) name(tagged, display string) uint64 {
-	h := Hash(tagged)
+	h := b.hash.ID(tagged)
 	if _, ok := b.s.Names[h]; !ok {
 		b.s.Names[h] = display
 	}
