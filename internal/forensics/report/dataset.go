@@ -136,6 +136,7 @@ type datasetView struct {
 	Problem                                                         string
 	Segments                                                        []segmentView
 	Findings                                                        []summaryView
+	FindingsCollapsible                                             bool
 	Notes                                                           []string
 }
 
@@ -147,6 +148,8 @@ type summaryView struct {
 	ID, Severity, Score, Sources, Title, Episode, Start, End, Lineage, Verdict, Repeats string
 	Facts                                                                               []factView
 	Reasons                                                                             []reasonView
+	DetailsCount                                                                        int
+	DetailsCollapsible                                                                  bool
 }
 
 func renderDatasetHTML(r *doc.DatasetReport) ([]byte, error) {
@@ -169,6 +172,7 @@ func renderDatasetHTML(r *doc.DatasetReport) ([]byte, error) {
 	for k := range r.Findings {
 		v.Findings = append(v.Findings, summaryViewOf(&r.Findings[k]))
 	}
+	v.FindingsCollapsible = len(v.Findings) > collapseThreshold
 	for _, n := range r.Notes {
 		v.Notes = append(v.Notes, shown(n))
 	}
@@ -210,6 +214,8 @@ func summaryViewOf(f *doc.FindingSummary) summaryView {
 		v.Reasons = append(v.Reasons, reasonView{Source: shown(string(x.Source)), Detector: shown(x.Detector),
 			Text: shown(x.Text), Window: windowText(x.Window), Evidence: x.Evidence})
 	}
+	v.DetailsCount = len(v.Facts) + len(v.Reasons)
+	v.DetailsCollapsible = v.DetailsCount > collapseThreshold
 	return v
 }
 

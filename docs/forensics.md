@@ -184,8 +184,10 @@ sudo app-listener forensics findings ls --since 7d --severity high
 | `--severity S` | Only findings of at least this severity: `low`, `medium`, `high`, `critical`. |
 
 Each row shows the finding's id, the start time of its episode, severity, source (`rule`, later
-`model`) and its title, named after the program's executable. Paths, names and process names in the
-output come from the monitored programs, so control characters in them are shown as `?`.
+`model`), verdict (`benign` in green, `malicious` in red, `ignore-exe` in grey, `unmarked` in yellow
+when writing to a terminal) and its title, named after the program's executable. Verdict sits before
+title so long titles never push verdicts off-screen. Paths, names and process names in the output come
+from the monitored programs, so control characters in them are shown as `?`.
 
 Repeats are grouped: once a rule fired for an executable, the same rule firing again for the same
 executable within the next hour is counted on that finding instead of raising a new one. Its title
@@ -204,8 +206,11 @@ finding says why the endpoint still counts. Without a baseline nothing is open-w
 
 ```bash
 sudo app-listener forensics verdict 12 benign
+sudo app-listener forensics verdict 211..218 benign
+sudo app-listener forensics verdict 211,213,214 malicious
 ```
 
+Pass a single finding id, an inclusive `start..end` range, or comma-separated ids. Verdicts are
 `benign`, `malicious` or `ignore-exe`. Only `ignore-exe` changes what is raised: no more findings
 whose acting executable is that one (by inode: a replaced binary at the same path is not ignored),
 within the same dataset. `benign` and `malicious` are your assessment, stored with the finding; they
@@ -291,7 +296,7 @@ sudo app-listener forensics report dataset 3f2a... --format csv -o dataset.csv
 
 | Flag | Meaning |
 |---|---|
-| `--format F` | `html` (self-contained: a finding's graph, timeline and explanation), `json` and `yaml` (the full document), `csv` (a finding's events and edges tables; a dataset's dataset, segment, finding, lineage, fact, reason and note tables). Required. |
+| `--format F` | `html` (self-contained: responsive navigable graph with pan, zoom and edge/node inspection, timeline, dynamically collapsible large list sections and full tables), `json` and `yaml` (the full document), `csv` (a finding's events and edges tables; a dataset's dataset, segment, finding, lineage, fact, reason and note tables). Required. |
 | `-o, --output FILE` | Where to write the report. Required. |
 | `--dataset D` | `episode` only: the dataset the episode belongs to. Required. |
 

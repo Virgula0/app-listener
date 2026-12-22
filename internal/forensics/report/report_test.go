@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert/yaml"
 	"github.com/stretchr/testify/require"
@@ -118,7 +120,8 @@ func TestReport_HTMLEscapesHostileStrings(t *testing.T) {
 
 	allowed := map[string]bool{}
 	for n := range strings.FieldsSeq("!doctype html head meta title style body h1 h2 p span code " +
-		"ul li a pre svg g path text rect line circle table tr th td") {
+		"ul li a pre div button details summary svg defs marker polygon g path text rect line circle " +
+		"table tr th td script") {
 		allowed[n] = true
 	}
 	for _, tag := range htmlTag.FindAllStringSubmatch(lower, -1) {
@@ -126,9 +129,12 @@ func TestReport_HTMLEscapesHostileStrings(t *testing.T) {
 		require.NotRegexp(t, `\son[a-z]+\s*=`, tag[0], "event handler attribute")
 	}
 	require.Equal(t, 2, strings.Count(lower, "<svg"), "only the graph and timeline svgs")
+	require.Equal(t, 1, strings.Count(lower, "<script"), "only the static graph script")
+	require.Equal(t, 1, strings.Count(lower, "</script>"), "only the static graph script close")
 	require.Equal(t, 1, strings.Count(lower, "</style>"), "only the stylesheet's own close")
 	require.Equal(t, strings.Count(lower, "<title>"), strings.Count(lower, "</title>"), "no injected close tag")
-	require.Contains(t, out, `default-src 'none'`, "CSP forbids scripts even if escaping failed")
+	require.Contains(t, out, `default-src 'none'`, "CSP forbids fetches")
+	require.Contains(t, out, "script-src 'sha256-", "CSP pins script by exact SHA-256 hash")
 	require.NotContains(t, out, "\u202e", "bidi overrides are shown, never applied")
 	require.Contains(t, out, `[U&#43;202E]`, "shown as a visible code point")
 	require.Contains(t, out, "&lt;script&gt;alert(1)&lt;/script&gt;")
@@ -312,4 +318,98 @@ func TestReport_FeaturesInEveryFormat(t *testing.T) {
 	require.NotContains(t, string(render(t, f, FormatHTML)), "Features (schema")
 	_, _, feats = parseCSV(t, render(t, f, FormatCSV))
 	require.Empty(t, feats)
+}
+
+func TestReport_HTMLDynamicCollapse(t *testing.T) {
+	// Small sections (<= collapseThreshold) stay directly expanded without <details>.
+	small := string(render(t, sampleFinding(), FormatHTML))
+	require.NotContains(t, small, `<details class="collapse">`)
+
+	// Large non-table sections (> collapseThreshold) get <details>; tables remain uncollapsed.
+	big := sampleFinding()
+	for i := range 7 {
+		big.Facts = append(big.Facts, doc.Fact{
+			Text: fmt.Sprintf("extra fact %d", i), Outcome: forensics.OutcomeAllowed,
+			Wall: t0 + int64(i)*ms, Evidence: []int64{105},
+		})
+	}
+	for i := range 5 {
+		big.Reasons = append(big.Reasons, doc.Reason{
+			Source: doc.SourceRule, Detector: fmt.Sprintf("det-%d", i), Text: fmt.Sprintf("reason %d", i),
+		})
+	}
+	for i := range 6 {
+		big.Inferences = append(big.Inferences, doc.Inference{Text: fmt.Sprintf("inference %d", i)})
+	}
+	out := string(render(t, big, FormatHTML))
+	require.Equal(t, 3, strings.Count(out, `<details class="collapse">`))
+	require.Contains(t, out, "Show all 10 observed facts")
+	require.Contains(t, out, "Show all 7 reasons")
+	require.Contains(t, out, "Show all 7 inferences")
+
+	// Tables remain outside <details> so they are entirely rendered.
+	eventsIdx := strings.Index(out, "<h2>Events</h2>")
+	require.Greater(t, eventsIdx, 0)
+	require.NotContains(t, out[eventsIdx:], `<details class="collapse">`)
+}
+
+func TestReport_HTMLGraphLayoutAvoidsLabelCollisionsAndClips(t *testing.T) {
+	nProc := graph.NodeID("proc/" + boot + "/121204/9000000000")
+	nodes := map[graph.NodeID]*graph.Node{
+		nProc: {ID: nProc, Kind: graph.NodeProc, Label: "python[121204]"},
+	}
+	var edges []*graph.Edge
+	for i := range 20 {
+		nid := graph.NodeID(fmt.Sprintf("file/259:%03d", i))
+		nodes[nid] = &graph.Node{ID: nid, Kind: graph.NodeFile, Label: fmt.Sprintf("/home/u/app/file_%02d.go", i)}
+		edges = append(edges, &graph.Edge{
+			Src: nProc, Dst: nid, Type: graph.EdgeRead, Outcome: forensics.OutcomeAllowed,
+			FirstTS: t0, LastTS: t0 + int64(i)*int64(time.Millisecond), Count: uint64(i + 1),
+			Bytes: int64((i + 1) * 1024), BytesKnown: true, Events: []int64{int64(100 + i)},
+		})
+	}
+	// Parallel edges on the first file (like READ + STAT + WRITE + DENIED).
+	firstFile := graph.NodeID("file/259:000")
+	for _, et := range []graph.EdgeType{graph.EdgeWrite, graph.EdgeStat, graph.EdgeAttr} {
+		edges = append(edges, &graph.Edge{
+			Src: nProc, Dst: firstFile, Type: et, Outcome: forensics.OutcomeAllowed,
+			FirstTS: t0, LastTS: t0, Count: 1, Events: []int64{200},
+		})
+	}
+	// Skip-column edge from proc -> endpoint over the 20 files.
+	nEP := graph.NodeID("endpoint/1.2.3.4:443/6")
+	nodes[nEP] = &graph.Node{ID: nEP, Kind: graph.NodeEndpoint, Label: "1.2.3.4:443/tcp"}
+	edges = append(edges, &graph.Edge{
+		Src: nProc, Dst: nEP, Type: graph.EdgeConnect, Outcome: forensics.OutcomeAllowed,
+		FirstTS: t0, LastTS: t0, Count: 1, Events: []int64{300},
+	})
+
+	gv := layoutGraph(graph.Graph{Nodes: nodes, Edges: edges})
+	require.Greater(t, gv.W, 0)
+	require.Greater(t, gv.H, 0)
+	require.Len(t, gv.Edges, len(edges))
+
+	// All labels and nodes stay strictly inside the SVG bounds (no negative/cropped coords).
+	for _, n := range gv.Nodes {
+		require.GreaterOrEqual(t, n.X, 0)
+		require.GreaterOrEqual(t, n.Y, 0)
+		require.LessOrEqual(t, n.X+gv.NodeW, gv.W)
+		require.LessOrEqual(t, n.Y+gv.NodeH, gv.H)
+	}
+	for i, e := range gv.Edges {
+		require.Greater(t, e.LX, 0, "edge %d X", i)
+		require.Greater(t, e.LY, 0, "edge %d Y", i)
+		require.Less(t, e.LX, gv.W, "edge %d X", i)
+		require.Less(t, e.LY, gv.H, "edge %d Y", i)
+		ob := makeOBB(float64(e.LX), float64(e.LY), float64(e.PillW), float64(e.PillH), e.Angle)
+		for j := 0; j < i; j++ {
+			ej := gv.Edges[j]
+			obj := makeOBB(float64(ej.LX), float64(ej.LY), float64(ej.PillW), float64(ej.PillH), ej.Angle)
+			require.Zero(t, obbOverlapDepth(ob, obj), "edge labels %d (%q) and %d (%q) overlap", i, e.Label, j, ej.Label)
+		}
+		for _, n := range gv.Nodes {
+			nob := makeOBB(float64(n.X)+float64(gv.NodeW)/2, float64(n.Y)+float64(gv.NodeH)/2, float64(gv.NodeW), float64(gv.NodeH), 0)
+			require.Zero(t, obbOverlapDepth(ob, nob), "edge label %d (%q) overlaps node %q", i, e.Label, n.ID)
+		}
+	}
 }

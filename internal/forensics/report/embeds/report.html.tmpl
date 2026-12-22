@@ -2,25 +2,55 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src '{{.ScriptCSP}}'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>app-listener finding #{{.ID}}</title>
 <style>
-body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}
-h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd}
+body{font:14px/1.45 system-ui,sans-serif;margin:clamp(12px,2.5vw,24px);color:#1b1b1b;background:#fff;max-width:100%}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.table-wrap{overflow-x:auto;max-width:100%;border:1px solid #eee;border-radius:4px}
 table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
 th{background:#f4f4f4}code,pre{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
 .meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.badge.count{font-size:12px;background:#eef1f4;color:#444;padding:1px 6px}
 .allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
 span.denied,td.denied{background:#fdecea}
+details.collapse{border:1px solid #ddd;border-radius:6px;background:#fafafa;padding:6px 10px;margin:6px 0 12px}
+details.collapse>summary{cursor:pointer;font-weight:600;color:#333;user-select:none;padding:2px 0}
+details.collapse>summary:hover{color:#000}
+details.collapse>ul{margin:8px 0 4px;padding-left:20px}
+.graph-card{border:1px solid #ddd;border-radius:6px;background:#fafafa;overflow:hidden}
+.graph-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;background:#f4f4f4;border-bottom:1px solid #ddd;font-size:12px}
+.graph-toolbar button{font:12px/1.2 system-ui,sans-serif;padding:4px 9px;border:1px solid #ccc;border-radius:4px;background:#fff;color:#1b1b1b;cursor:pointer}
+.graph-toolbar button:hover{background:#eaeaea}
+.graph-toolbar button[aria-pressed="true"]{background:#dfe8f6;border-color:#5b8ad6}
+.graph-zoom{min-width:44px;text-align:center;font-family:ui-monospace,monospace;color:#444}
+.graph-viewport{width:100%;height:clamp(300px,62vh,720px);overflow:auto;position:relative;background:#fff}
+.graph-viewport.js-panzoom{overflow:hidden;cursor:grab;touch-action:none;user-select:none}
+.graph-viewport.js-panzoom.is-dragging{cursor:grabbing}
+.graph-inspector{padding:6px 10px;border-top:1px solid #ddd;background:#f8f9fa;font-size:12px;font-family:ui-monospace,monospace;color:#333;min-height:18px;word-break:break-word}
+svg.timeline{width:100%;height:auto;max-width:960px;display:block}
 svg text{font:11px ui-monospace,monospace;fill:#1b1b1b}
-svg rect.node{fill:#f7f7f7;stroke:#888}svg rect.exe{fill:#e8eaf6}svg rect.proc{fill:#e3f2fd}
+svg rect.node{fill:#f7f7f7;stroke:#888;stroke-width:1.2}svg rect.exe{fill:#e8eaf6}svg rect.proc{fill:#e3f2fd}
 svg rect.file{fill:#fff8e1}svg rect.resource{fill:#fce4ec}svg rect.endpoint,svg rect.domain,svg rect.unix{fill:#e0f2f1}
-svg path{fill:none;stroke-width:1.6}svg path.allowed{stroke:#2e7d32}svg path.denied{stroke:#c62828;stroke-dasharray:5 3}
+svg path.edge-hit{fill:none;stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:pointer}
+svg path.edge-line{fill:none;stroke-width:1.6}svg path.allowed{stroke:#2e7d32}svg path.denied{stroke:#c62828;stroke-dasharray:5 3}
 svg path.failed{stroke:#ef6c00}svg path.unknown{stroke:#757575}
+svg polygon.arrow.allowed{fill:#2e7d32}svg polygon.arrow.denied{fill:#c62828}svg polygon.arrow.failed{fill:#ef6c00}svg polygon.arrow.unknown{fill:#757575}
+svg rect.edge-bg{fill:#fff;fill-opacity:0.92;stroke:#ddd;stroke-width:0.75}
+svg rect.edge-bg.denied{stroke:#f2b8b5}svg rect.edge-bg.failed{stroke:#f7c58a}
 svg circle.allowed{fill:#2e7d32}svg circle.denied{fill:#c62828}svg circle.failed{fill:#ef6c00}svg circle.unknown{fill:#757575}
 svg text.allowed{fill:#2e7d32}svg text.denied{fill:#c62828}svg text.failed{fill:#ef6c00}svg text.unknown{fill:#757575}
 svg line{stroke:#ccc}
+g.graph-node{cursor:pointer}g.graph-edge{cursor:pointer}
+svg.hide-labels g.edge-pill{display:none}
+svg.has-selection g.graph-node,svg.has-selection g.graph-edge{opacity:0.2}
+svg.has-selection g.graph-node.is-selected,svg.has-selection g.graph-node.is-neighbor,
+svg.has-selection g.graph-edge.is-selected,svg.has-selection g.graph-edge.is-connected{opacity:1}
+svg g.graph-node.is-selected rect.node{stroke:#1565c0;stroke-width:2.4}
+svg g.graph-node.is-neighbor rect.node{stroke:#444;stroke-width:2}
+svg g.graph-edge.is-selected path.edge-line,svg g.graph-edge.is-connected path.edge-line{stroke-width:2.4}
 </style>
 </head>
 <body>
@@ -29,56 +59,80 @@ svg line{stroke:#ccc}
 {{end}}<p class="meta">score {{.Score}} | sources: {{.Sources}} | dataset <code>{{.Dataset}}</code>{{if .Tags}} | tags: {{.Tags}}{{end}} | verdict: {{.Verdict}}{{if .Repeats}} | {{.Repeats}}{{end}}</p>
 <p class="meta">episode <code>{{.EpisodeID}}</code>: <code>{{.Lineage}}</code>, root {{.Root}}, {{.Start}} to {{.End}} UTC{{if .Closed}}, closed on {{.Closed}}{{end}}</p>
 
-<h2>Observed (facts)</h2>
-<ul>
+<h2>Observed (facts){{if .FactsCollapsible}}<span class="badge count">{{len .Facts}}</span>{{end}}</h2>
+{{if .FactsCollapsible}}<details class="collapse"><summary>Show all {{len .Facts}} observed facts</summary>
+{{end}}<ul>
 {{range .Facts}}<li><span class="badge {{.Class}}">{{.Outcome}}</span> {{.Time}} UTC: {{.Text}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span></li>
-{{end}}</ul>
+{{end}}</ul>{{if .FactsCollapsible}}</details>{{end}}
 
-<h2>Why unusual</h2>
-<ul>
+<h2>Why unusual{{if .ReasonsCollapsible}}<span class="badge count">{{len .Reasons}}</span>{{end}}</h2>
+{{if .ReasonsCollapsible}}<details class="collapse"><summary>Show all {{len .Reasons}} reasons</summary>
+{{end}}<ul>
 {{range .Reasons}}<li><span class="meta">[{{.Source}}: {{.Detector}}]</span> {{.Text}}{{if .Window}} <span class="meta">({{.Window}})</span>{{end}}{{if .Evidence}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span>{{end}}</li>
-{{end}}</ul>
+{{end}}</ul>{{if .ReasonsCollapsible}}</details>{{end}}
 
-<h2>Assessment (inference)</h2>
-<ul>
+<h2>Assessment (inference){{if .InferencesCollapsible}}<span class="badge count">{{len .Inferences}}</span>{{end}}</h2>
+{{if .InferencesCollapsible}}<details class="collapse"><summary>Show all {{len .Inferences}} inferences</summary>
+{{end}}<ul>
 {{range .Inferences}}<li>Inference: {{.Text}}{{if .Unverifiable}}; not verifiable: {{.Unverifiable}}{{end}}{{if .Evidence}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span>{{end}}</li>
-{{end}}</ul>
+{{end}}</ul>{{if .InferencesCollapsible}}</details>{{end}}
 {{if .SuggestedRule}}
 <h2>Suggested rule (for review)</h2>
 <pre>{{.SuggestedRule}}</pre>
 <p class="meta">A proposal only: it takes effect only once reviewed and applied through <code>edit-protected config</code>.</p>
 {{end}}
 <h2>Graph</h2>
-<svg xmlns="http://www.w3.org/2000/svg" width="{{.Graph.W}}" height="{{.Graph.H}}" viewBox="0 0 {{.Graph.W}} {{.Graph.H}}" role="img" aria-label="provenance graph">
-{{range .Graph.Edges}}<g><title>{{.Title}}</title><path class="{{.Class}}" d="{{.D}}"/><text class="{{.Class}}" x="{{.LX}}" y="{{.LY}}" text-anchor="middle">{{.Label}}</text></g>
-{{end}}{{range .Graph.Nodes}}<g><title>{{.Title}}</title><rect class="node {{.Kind}}" x="{{.X}}" y="{{.Y}}" width="{{$.Graph.NodeW}}" height="{{$.Graph.NodeH}}" rx="4"/><text x="{{.X}}" y="{{.Y}}" dx="6" dy="13">{{.Kind}}</text><text x="{{.X}}" y="{{.Y}}" dx="6" dy="27">{{.Label}}</text></g>
+<div class="graph-card" id="graph-card">
+<div class="graph-toolbar">
+<button type="button" data-act="zoom-out" title="Zoom out">-</button>
+<span class="graph-zoom" id="graph-zoom-pct">100%</span>
+<button type="button" data-act="zoom-in" title="Zoom in">+</button>
+<button type="button" data-act="fit" title="Fit graph to view">Fit</button>
+<button type="button" data-act="reset" title="Reset to 100%">1:1</button>
+<button type="button" data-act="labels" aria-pressed="false" title="Toggle edge labels">Hide labels</button>
+<button type="button" data-act="clear" title="Clear node/edge selection">Clear</button>
+</div>
+<div class="graph-viewport" id="graph-viewport">
+<svg id="graph-svg" xmlns="http://www.w3.org/2000/svg" width="{{.Graph.W}}" height="{{.Graph.H}}" data-w="{{.Graph.W}}" data-h="{{.Graph.H}}" viewBox="0 0 {{.Graph.W}} {{.Graph.H}}" role="img" aria-label="provenance graph">
+<defs>
+<marker id="arrow-allowed" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow allowed" points="0,0 8,3 0,6"/></marker>
+<marker id="arrow-denied" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow denied" points="0,0 8,3 0,6"/></marker>
+<marker id="arrow-failed" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow failed" points="0,0 8,3 0,6"/></marker>
+<marker id="arrow-unknown" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow unknown" points="0,0 8,3 0,6"/></marker>
+</defs>
+{{range .Graph.Edges}}<g class="graph-edge" data-src="{{.Src}}" data-dst="{{.Dst}}" data-outcome="{{.Outcome}}" data-label="{{.Title}}" data-event="{{.FirstEvent}}"><title>{{.Title}}</title><path class="edge-hit" d="{{.D}}"/><path class="edge-line {{.Class}}" d="{{.D}}" marker-end="url(#arrow-{{.Class}})"/><g class="edge-pill" transform="{{.LabelTransform}}"><rect class="edge-bg {{.Class}}" x="{{.PillX}}" y="{{.PillY}}" width="{{.PillW}}" height="{{.PillH}}" rx="3"/><text class="{{.Class}}" x="0" y="0" dy="0.35em" text-anchor="middle">{{.Label}}</text></g></g>
+{{end}}{{range .Graph.Nodes}}<g class="graph-node" data-id="{{.ID}}" data-kind="{{.Kind}}" data-name="{{.Label}}"><title>{{.Title}}</title><rect class="node {{.Kind}}" x="{{.X}}" y="{{.Y}}" width="{{$.Graph.NodeW}}" height="{{$.Graph.NodeH}}" rx="4"/><text x="{{.X}}" y="{{.Y}}" dx="6" dy="14">{{.Kind}}</text><text x="{{.X}}" y="{{.Y}}" dx="6" dy="29">{{.Label}}</text></g>
 {{end}}</svg>
+</div>
+<div class="graph-inspector" id="graph-inspector">Drag to pan, scroll to zoom, or click a node or edge to inspect and highlight connections.</div>
+</div>
 
 <h2>Timeline</h2>
-<svg xmlns="http://www.w3.org/2000/svg" width="{{.Timeline.W}}" height="{{.Timeline.H}}" viewBox="0 0 {{.Timeline.W}} {{.Timeline.H}}" role="img" aria-label="episode timeline">
+<svg class="timeline" xmlns="http://www.w3.org/2000/svg" width="{{.Timeline.W}}" height="{{.Timeline.H}}" viewBox="0 0 {{.Timeline.W}} {{.Timeline.H}}" role="img" aria-label="episode timeline">
 {{range .Timeline.Lanes}}<line x1="{{$.Timeline.Left}}" y1="{{.Y}}" x2="{{$.Timeline.EndX}}" y2="{{.Y}}"/><text x="8" y="{{.Y}}" dy="4">{{.Name}}</text>
 {{end}}{{range .Timeline.Points}}<a href="#r{{.ID}}"><circle class="{{.Class}}" cx="{{.X}}" cy="{{.Y}}" r="5"><title>{{.Title}}</title></circle></a>
 {{end}}<text x="{{.Timeline.Left}}" y="{{.Timeline.AxisY}}">{{.Timeline.From}} UTC</text><text x="{{.Timeline.EndX}}" y="{{.Timeline.AxisY}}" text-anchor="end">{{.Timeline.To}} UTC</text>
 </svg>
 
 <h2>Events</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>#</th><th>time (UTC)</th><th>kind</th><th>op</th><th>outcome</th><th>process</th><th>exe (dev:ino) comm</th><th>object</th><th>bytes</th><th>hook</th><th>reason</th><th>count</th></tr>
 {{range .Events}}<tr id="r{{.ID}}"><td>{{.ID}}</td><td>{{.Time}}</td><td>{{.Kind}}</td><td>{{.Op}}</td><td class="{{.Class}}">{{.Outcome}}</td><td>{{.Proc}}</td><td><code>{{.Exe}}</code></td><td><code>{{.Object}}</code></td><td>{{.Bytes}}</td><td>{{.Hook}}</td><td>{{.Reason}}</td><td>{{.Count}}</td></tr>
-{{end}}</table>
+{{end}}</table></div>
 
 <h2>Edges</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>src</th><th>dst</th><th>type</th><th>outcome</th><th>hook</th><th>reason</th><th>first (UTC)</th><th>last (UTC)</th><th>count</th><th>bytes</th><th>events</th></tr>
 {{range .Edges}}<tr><td><code>{{.Src}}</code></td><td><code>{{.Dst}}</code></td><td>{{.Type}}</td><td class="{{.Class}}">{{.Outcome}}</td><td>{{.Hook}}</td><td>{{.Reason}}</td><td>{{.First}}</td><td>{{.Last}}</td><td>{{.Count}}</td><td>{{.Bytes}}</td><td>{{range .Events}}<a href="#r{{.}}">#{{.}}</a> {{end}}</td></tr>
-{{end}}</table>
+{{end}}</table></div>
 {{if .FeatureSchema}}
 <h2>Features (schema v{{.FeatureSchema}})</h2>
 <p class="meta">What the episode looks like to the models: each value is computed from the events above and the dataset's baseline.</p>
-<table>
+<div class="table-wrap"><table>
 <tr><th>feature</th><th>group</th><th>raw</th><th>encoded</th></tr>
 {{range .Features}}<tr><td>{{.Name}}</td><td>{{.Group}}</td><td>{{.Raw}}</td><td>{{.Value}}</td></tr>
-{{end}}</table>
+{{end}}</table></div>
 {{end}}
+<script>{{.Script}}</script>
 </body>
 </html>

@@ -1,8 +1,13 @@
 package forensics
 
 import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -174,23 +179,28 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 				},
 				{
 					ID: 12, Severity: doc.SeverityCritical, Sources: []doc.Source{doc.SourceRule},
+					Verdict: doc.VerdictBenign,
 					Episode: graph.Episode{Start: episodeStart.UnixNano()},
 					Reasons: []doc.Reason{{Text: "read ~/.ssh/id_ed25519\x1b]0;x\x07 then connected out"}},
 					Facts:   []doc.Fact{{Text: "not the title"}},
 				},
 				{
 					ID: 11, Severity: doc.SeverityHigh, Sources: []doc.Source{doc.SourceRule, doc.SourceModel},
+					Verdict: doc.VerdictMalicious,
 					Episode: graph.Episode{Start: episodeStart.UnixNano()},
 					Facts:   []doc.Fact{{Text: "npm opened ~/.npmrc"}},
 				},
-				{ID: 10, Severity: doc.SeverityHigh, Episode: graph.Episode{Start: episodeStart.UnixNano()}},
+				{
+					ID: 10, Severity: doc.SeverityHigh, Verdict: doc.VerdictIgnoreExe,
+					Episode: graph.Episode{Start: episodeStart.UnixNano()},
+				},
 			}},
 			table: []string{
-				"ID|TIME|SEVERITY|SOURCE|TITLE",
-				"13|" + episodeStart.Format(time.DateTime) + "|high|rule|node: read 411 B of /home/u/.ssh/id_ed25519",
-				"12|" + episodeStart.Format(time.DateTime) + "|critical|rule|read ~/.ssh/id_ed25519?]0;x? then connected out",
-				"11|" + episodeStart.Format(time.DateTime) + "|high|rule,model|npm opened ~/.npmrc",
-				"10|" + episodeStart.Format(time.DateTime) + "|high|-|-",
+				"ID|TIME|SEVERITY|SOURCE|VERDICT|TITLE",
+				"13|" + episodeStart.Format(time.DateTime) + "|high|rule|unmarked|node: read 411 B of /home/u/.ssh/id_ed25519",
+				"12|" + episodeStart.Format(time.DateTime) + "|critical|rule|benign|read ~/.ssh/id_ed25519?]0;x? then connected out",
+				"11|" + episodeStart.Format(time.DateTime) + "|high|rule,model|malicious|npm opened ~/.npmrc",
+				"10|" + episodeStart.Format(time.DateTime) + "|high|-|ignore-exe|-",
 			},
 		},
 		{
@@ -237,5 +247,98 @@ func TestRenderProgress(t *testing.T) {
 	}
 	if got := renderProgress("stopping the probes", 0, 0, 1, 0); got != "/ stopping the probes  0s" {
 		t.Fatalf("spinner: %q", got)
+	}
+}
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func TestFindingsLs_ColorsAndAlignment(t *testing.T) {
+	ts := time.Date(2026, 12, 22, 13, 7, 39, 0, time.Local).UnixNano()
+	longTitle := "steam: read 1024 B of " + strings.Repeat("a/b/c/", 25)
+	fs := []*doc.Finding{
+		{ID: 218, Severity: doc.SeverityMedium, Sources: []doc.Source{doc.SourceRule}, Verdict: doc.VerdictBenign,
+			Episode: graph.Episode{Start: ts}, Title: "TAG_0 " + longTitle},
+		{ID: 217, Severity: doc.SeverityMedium, Sources: []doc.Source{doc.SourceRule}, Verdict: doc.VerdictMalicious,
+			Episode: graph.Episode{Start: ts}, Title: "TAG_1 short"},
+		{ID: 216, Severity: doc.SeverityMedium, Sources: []doc.Source{doc.SourceRule}, Verdict: doc.VerdictIgnoreExe,
+			Episode: graph.Episode{Start: ts}, Title: "TAG_2 ignored"},
+		{ID: 215, Severity: doc.SeverityMedium, Sources: []doc.Source{doc.SourceRule}, Verdict: doc.VerdictNone,
+			Episode: graph.Episode{Start: ts}, Title: "TAG_3 pending"},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, renderFindingsTable(&buf, fs, true))
+	out := buf.String()
+	require.Contains(t, out, ansiGreen+"benign"+ansiReset)
+	require.Contains(t, out, ansiRed+"malicious"+ansiReset)
+	require.Contains(t, out, ansiGrey+"ignore-exe"+ansiReset)
+	require.Contains(t, out, ansiYellow+"unmarked"+ansiReset)
+
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	require.Len(t, lines, 5)
+	headerPlain := ansiEscape.ReplaceAllString(lines[0], "")
+	titleCol := utf8.RuneCountInString(headerPlain[:strings.Index(headerPlain, "TITLE")])
+	for i := 1; i < len(lines); i++ {
+		plain := ansiEscape.ReplaceAllString(lines[i], "")
+		tag := fmt.Sprintf("TAG_%d", i-1)
+		idx := strings.Index(plain, tag)
+		require.Greater(t, idx, 0)
+		require.Equal(t, titleCol, utf8.RuneCountInString(plain[:idx]), "row %d misaligned: %q", i, plain)
+	}
+}
+
+func TestVerdict_MultipleIDs(t *testing.T) {
+	cases := []struct {
+		name   string
+		arg    string
+		verdict string
+		want   []int64
+		stdout string
+	}{
+		{
+			name:    "inclusive range",
+			arg:     "211..214",
+			verdict: "benign",
+			want:    []int64{211, 212, 213, 214},
+			stdout: "finding 211 marked benign\nfinding 212 marked benign\n" +
+				"finding 213 marked benign\nfinding 214 marked benign\n",
+		},
+		{
+			name:    "comma separated",
+			arg:     "211,213,214",
+			verdict: "malicious",
+			want:    []int64{211, 213, 214},
+			stdout:  "finding 211 marked malicious\nfinding 213 marked malicious\nfinding 214 marked malicious\n",
+		},
+		{
+			name:    "mixed deduplicated",
+			arg:     "211,212..213,212",
+			verdict: "ignore-exe",
+			want:    []int64{211, 212, 213},
+			stdout:  "finding 211 marked ignore-exe\nfinding 212 marked ignore-exe\nfinding 213 marked ignore-exe\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &wire.Response{}, "" })
+			stdout, stderr, err := runCmd("verdict", tc.arg, tc.verdict)
+			require.NoError(t, err)
+			reqs := d.wait()
+			require.Len(t, reqs, len(tc.want))
+			for i, id := range tc.want {
+				require.Equal(t, &wire.Request{Op: wire.OpVerdict, Finding: id, Verdict: doc.Verdict(tc.verdict)}, reqs[i])
+			}
+			require.Equal(t, 1, d.prompts)
+			require.Equal(t, 1, d.dials)
+			require.True(t, d.ended)
+			require.Equal(t, tc.stdout, stdout)
+			require.Empty(t, stderr)
+		})
+	}
+}
+
+func TestParseFindingIDs_Errors(t *testing.T) {
+	for _, bad := range []string{"", "0", "-3", "x", "218..211", "211..", "..218", "211..212..213", "211,", ",211", "211,,212", "1..10001"} {
+		_, err := parseFindingIDs(bad)
+		require.Error(t, err, bad)
 	}
 }

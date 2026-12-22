@@ -83,7 +83,7 @@ func exchangeProgress(cmd *cobra.Command, req *wire.Request) (*wire.Response, er
 	return exchangeWith(cmd, req, true)
 }
 
-func exchangeWith(cmd *cobra.Command, req *wire.Request, progress bool) (*wire.Response, error) {
+func openSession() (session, error) {
 	if err := gate(); err != nil {
 		return nil, err
 	}
@@ -91,7 +91,11 @@ func exchangeWith(cmd *cobra.Command, req *wire.Request, progress bool) (*wire.R
 	if err != nil {
 		return nil, err
 	}
-	s, err := sys.dial(password)
+	return sys.dial(password)
+}
+
+func exchangeWith(cmd *cobra.Command, req *wire.Request, progress bool) (*wire.Response, error) {
+	s, err := openSession()
 	if err != nil {
 		return nil, err
 	}

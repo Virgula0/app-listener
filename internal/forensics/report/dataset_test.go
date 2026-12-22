@@ -118,7 +118,7 @@ func TestReport_DatasetHTMLEscapesHostileStrings(t *testing.T) {
 	out := string(renderDS(t, hostileDataset(), FormatHTML))
 	lower := strings.ToLower(out)
 	allowed := map[string]bool{}
-	for n := range strings.FieldsSeq("!doctype html head meta title style body h1 h2 h3 p span code ul li table tr th td") {
+	for n := range strings.FieldsSeq("!doctype html head meta title style body h1 h2 h3 p span code div details summary ul li table tr th td") {
 		allowed[n] = true
 	}
 	for _, tag := range htmlTag.FindAllStringSubmatch(lower, -1) {
@@ -129,6 +129,30 @@ func TestReport_DatasetHTMLEscapesHostileStrings(t *testing.T) {
 	require.Contains(t, out, `default-src 'none'`)
 	require.NotContains(t, out, "\u202e", "bidi overrides are shown, never applied")
 	require.Contains(t, out, "NOT VERIFIED", "a failed check is stated")
+}
+
+func TestReport_DatasetHTMLDynamicCollapse(t *testing.T) {
+	small := string(renderDS(t, sampleDataset(), FormatHTML))
+	require.NotContains(t, small, `<details class="collapse">`)
+
+	big := sampleDataset()
+	// Add > collapseThreshold facts/reasons on finding 0 AND > collapseThreshold findings overall.
+	for i := range 5 {
+		big.Findings[0].Facts = append(big.Findings[0].Facts, doc.Fact{Text: "extra fact " + strconv.Itoa(i)})
+	}
+	for i := range 5 {
+		f := big.Findings[1]
+		f.ID += int64(i + 1)
+		big.Findings = append(big.Findings, f)
+	}
+	out := string(renderDS(t, big, FormatHTML))
+	require.Contains(t, out, "Show all 7 findings")
+	require.Contains(t, out, "Show 10 observed facts and reasons")
+	// Dataset and Segments tables are rendered completely without collapsing.
+	segmentsIdx := strings.Index(out, "<h2>Segments</h2>")
+	findingsIdx := strings.Index(out, "<h2>Findings")
+	require.Greater(t, findingsIdx, segmentsIdx)
+	require.NotContains(t, out[:findingsIdx], `<details class="collapse">`)
 }
 
 func TestReport_DatasetCSVNeutralizesFormulas(t *testing.T) {

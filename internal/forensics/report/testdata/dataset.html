@@ -2,17 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>app-listener dataset laptop</title>
 <style>
-body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}
-h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd}h3{font-size:14px;margin:16px 0 4px}
+body{font:14px/1.45 system-ui,sans-serif;margin:clamp(12px,2.5vw,24px);color:#1b1b1b;background:#fff;max-width:100%}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;flex-wrap:wrap}h3{font-size:14px;margin:16px 0 4px}
+.table-wrap{overflow-x:auto;max-width:100%;border:1px solid #eee;border-radius:4px}
 table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
 th{background:#f4f4f4}code{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
 .meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.badge.count{font-size:12px;background:#eef1f4;color:#444;padding:1px 6px}
 .allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
 span.denied{background:#fdecea}p.verified{color:#2e7d32}p.tampered{color:#c62828;background:#fdecea;font-weight:600}
+details.collapse{border:1px solid #ddd;border-radius:6px;background:#fafafa;padding:6px 10px;margin:6px 0 12px}
+details.collapse>summary{cursor:pointer;font-weight:600;color:#333;user-select:none;padding:2px 0}
+details.collapse>summary:hover{color:#000}
+details.collapse>ul{margin:8px 0 4px;padding-left:20px}
 </style>
 </head>
 <body>
@@ -24,22 +31,22 @@ span.denied{background:#fdecea}p.verified{color:#2e7d32}p.tampered{color:#c62828
 <p class="meta">Open segment: segment 3 (collecting, not sealed yet: not covered by the check).</p>
 
 <h2>Dataset</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>rows</th><td>154508</td></tr>
 <tr><th>size on disk</th><td>27.0 MiB of 16.0 GiB</td></tr>
 <tr><th>baseline</th><td>1 day, 20.0 MiB (cap 14 days)</td></tr>
 <tr><th>retention</th><td>7 days</td></tr>
 <tr><th>alert budget</th><td>3 findings/day</td></tr>
 <tr><th>pruned segments</th><td>1</td></tr>
-</table>
+</table></div>
 
 <h2>Segments</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>#</th><th>phase</th><th>start (UTC)</th><th>end (UTC)</th><th>state</th><th>rows</th><th>record ids</th><th>dropped</th><th>degraded</th><th>hash</th></tr>
 <tr><td>1</td><td>baseline</td><td>2026-12-11 12:03:06.000</td><td>2026-12-12 12:03:05.000</td><td>sealed</td><td>120000</td><td>1-120000</td><td>0</td><td></td><td><code>9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d</code></td></tr>
 <tr><td>2</td><td>detection</td><td>2026-12-12 12:03:06.000</td><td>2026-12-12 13:03:06.000</td><td>pruned (rows removed, metadata kept in the chain)</td><td>34508</td><td>120001-154508</td><td>1259027</td><td>network: exe unnamed; monitor: vfs_read: no byte counts</td><td><code>9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d</code></td></tr>
 <tr><td>3</td><td>detection</td><td>2026-12-12 13:03:07.000</td><td>-</td><td>open</td><td>0</td><td></td><td>0</td><td></td><td></td></tr>
-</table>
+</table></div>
 
 <h2>Findings</h2>
 <p class="meta">Note: truncated: showing the newest 2 findings</p>

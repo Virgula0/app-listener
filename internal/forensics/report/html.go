@@ -2,6 +2,8 @@ package report
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"html/template"
 	"slices"
@@ -15,9 +17,22 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/report/embeds"
 )
 
-// The page runs no script and loads nothing: html/template escapes every value by context and
-// the CSP refuses scripts and fetches should an escape ever be missed.
-var htmlTemplate = template.Must(template.New("report").Parse(embeds.ReportHTML()))
+// collapseThreshold is the item count above which a non-table HTML list section becomes
+// dynamically expandable/collapsible via <details>/<summary>.
+const collapseThreshold = 5
+
+// The page runs only the static embedded graph navigation script (pinned by exact SHA-256 CSP)
+// and fetches nothing: html/template escapes every data value by context.
+var (
+	htmlTemplate    = template.Must(template.New("report").Parse(embeds.ReportHTML()))
+	graphScriptCSP  = scriptHash(embeds.GraphJS())
+	graphScriptBody = template.JS(embeds.GraphJS()) //nolint:gosec // static compile-time embedded script, CSP-hashed
+)
+
+func scriptHash(js string) string {
+	sum := sha256.Sum256([]byte(js))
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+}
 
 type htmlView struct {
 	ID, Severity, Score, Sources, Dataset, Tags, Verdict, Title string
@@ -25,8 +40,11 @@ type htmlView struct {
 	Repeats                                      string
 	EpisodeID, Root, Start, End, Closed, Lineage string
 	Facts                                        []factView
+	FactsCollapsible                             bool
 	Reasons                                      []reasonView
+	ReasonsCollapsible                           bool
 	Inferences                                   []inferenceView
+	InferencesCollapsible                        bool
 	SuggestedRule                                string
 	Graph                                        graphView
 	Timeline                                     timelineView
@@ -35,6 +53,8 @@ type htmlView struct {
 	// FeatureSchema is 0 without features.
 	FeatureSchema int
 	Features      []featureView
+	ScriptCSP     string
+	Script        template.JS
 }
 
 type featureView struct{ Name, Group, Raw, Value string }
@@ -85,20 +105,25 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 		SuggestedRule: shown(f.SuggestedRule),
 		Graph:         layoutGraph(f.Graph),
 		Timeline:      layoutTimeline(f.Timeline),
+		ScriptCSP:     graphScriptCSP,
+		Script:        graphScriptBody,
 	}
 	for _, x := range f.Facts {
 		v.Facts = append(v.Facts, factView{Text: shown(x.Text), Outcome: x.Outcome.Label(),
 			Class: outcomeClass(x.Outcome), Time: wallUTC(x.Wall), Evidence: x.Evidence})
 	}
+	v.FactsCollapsible = len(v.Facts) > collapseThreshold
 	for _, x := range f.Reasons {
 		v.Reasons = append(v.Reasons, reasonView{Source: shown(string(x.Source)),
 			Detector: shown(x.Detector), Text: shown(x.Text), Window: windowText(x.Window),
 			Evidence: x.Evidence})
 	}
+	v.ReasonsCollapsible = len(v.Reasons) > collapseThreshold
 	for _, x := range f.Inferences {
 		v.Inferences = append(v.Inferences, inferenceView{Text: shown(x.Text),
 			Unverifiable: shown(x.Unverifiable), Evidence: x.Evidence})
 	}
+	v.InferencesCollapsible = len(v.Inferences) > collapseThreshold
 	for i := range f.Timeline {
 		v.Events = append(v.Events, eventViewOf(&f.Timeline[i].Record))
 	}

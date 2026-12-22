@@ -51,8 +51,14 @@ func TestForensicsCmd_Tree(t *testing.T) {
 		{[]string{"findings", "ls"}, [][]string{nil}, [][]string{{"x"}}},
 		{
 			[]string{"verdict"},
-			[][]string{{"7", "benign"}, {"7", "malicious"}, {"7", "ignore-exe"}},
-			[][]string{nil, {"7"}, {"7", "evil"}, {"x", "benign"}, {"0", "benign"}, {"-3", "benign"}, {"7", ""}},
+			[][]string{
+				{"7", "benign"}, {"7", "malicious"}, {"7", "ignore-exe"},
+				{"211..218", "benign"}, {"211,213,214", "malicious"}, {"211,213..215", "ignore-exe"},
+			},
+			[][]string{
+				nil, {"7"}, {"7", "evil"}, {"x", "benign"}, {"0", "benign"}, {"-3", "benign"}, {"7", ""},
+				{"218..211", "benign"}, {"211,", "benign"}, {"211..212..213", "benign"}, {"1..10001", "benign"},
+			},
 		},
 		{[]string{"report", "finding"}, [][]string{{"12"}}, [][]string{nil, {"x"}, {"0"}, {"1", "2"}}},
 		{[]string{"report", "episode"}, [][]string{{"boot:1:2#3"}}, [][]string{nil, {"a", "b"}}},

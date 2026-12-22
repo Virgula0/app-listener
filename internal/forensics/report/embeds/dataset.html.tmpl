@@ -2,17 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>app-listener dataset {{.Name}}</title>
 <style>
-body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}
-h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd}h3{font-size:14px;margin:16px 0 4px}
+body{font:14px/1.45 system-ui,sans-serif;margin:clamp(12px,2.5vw,24px);color:#1b1b1b;background:#fff;max-width:100%}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;flex-wrap:wrap}h3{font-size:14px;margin:16px 0 4px}
+.table-wrap{overflow-x:auto;max-width:100%;border:1px solid #eee;border-radius:4px}
 table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
 th{background:#f4f4f4}code{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
 .meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.badge.count{font-size:12px;background:#eef1f4;color:#444;padding:1px 6px}
 .allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
 span.denied{background:#fdecea}p.verified{color:#2e7d32}p.tampered{color:#c62828;background:#fdecea;font-weight:600}
+details.collapse{border:1px solid #ddd;border-radius:6px;background:#fafafa;padding:6px 10px;margin:6px 0 12px}
+details.collapse>summary{cursor:pointer;font-weight:600;color:#333;user-select:none;padding:2px 0}
+details.collapse>summary:hover{color:#000}
+details.collapse>ul{margin:8px 0 4px;padding-left:20px}
 </style>
 </head>
 <body>
@@ -25,31 +32,33 @@ span.denied{background:#fdecea}p.verified{color:#2e7d32}p.tampered{color:#c62828
 {{end}}<p class="meta">Open segment: {{.Open}}.</p>
 
 <h2>Dataset</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>rows</th><td>{{.Rows}}</td></tr>
 <tr><th>size on disk</th><td>{{.Size}} of {{.MaxSize}}</td></tr>
 <tr><th>baseline</th><td>{{.Baseline}} (cap {{.BaselineMax}})</td></tr>
 <tr><th>retention</th><td>{{.Retention}}</td></tr>
 <tr><th>alert budget</th><td>{{.AlertBudget}}</td></tr>
 <tr><th>pruned segments</th><td>{{.Pruned}}</td></tr>
-</table>
+</table></div>
 
 <h2>Segments</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>#</th><th>phase</th><th>start (UTC)</th><th>end (UTC)</th><th>state</th><th>rows</th><th>record ids</th><th>dropped</th><th>degraded</th><th>hash</th></tr>
 {{range .Segments}}<tr><td>{{.ID}}</td><td>{{.Phase}}</td><td>{{.Start}}</td><td>{{.End}}</td><td>{{.State}}</td><td>{{.Rows}}</td><td>{{.IDs}}</td><td>{{.Drops}}</td><td>{{.Degraded}}</td><td>{{if .Hash}}<code>{{.Hash}}</code>{{end}}</td></tr>
-{{end}}</table>
+{{end}}</table></div>
 
-<h2>Findings</h2>
+<h2>Findings{{if .FindingsCollapsible}}<span class="badge count">{{len .Findings}}</span>{{end}}</h2>
 {{range .Notes}}<p class="meta">Note: {{.}}</p>
 {{end}}{{if not .Findings}}<p class="meta">No findings.</p>
+{{end}}{{if .FindingsCollapsible}}<details class="collapse"><summary>Show all {{len .Findings}} findings</summary>
 {{end}}{{range .Findings}}<h3>Finding #{{.ID}} <span class="badge">severity {{.Severity}}</span>{{if .Title}} {{.Title}}{{end}}</h3>
 <p class="meta">score {{.Score}} | sources: {{.Sources}} | verdict: {{.Verdict}}{{if .Repeats}} | {{.Repeats}}{{end}}</p>
 <p class="meta">episode <code>{{.Episode}}</code>: <code>{{.Lineage}}</code>, {{.Start}} to {{.End}} UTC</p>
-<ul>
+{{if .DetailsCollapsible}}<details class="collapse"><summary>Show {{.DetailsCount}} observed facts and reasons</summary>
+{{end}}<ul>
 {{range .Facts}}<li><span class="badge {{.Class}}">{{.Outcome}}</span> {{.Time}} UTC: {{.Text}} <span class="meta">evidence {{range .Evidence}}#{{.}} {{end}}</span></li>
 {{end}}{{range .Reasons}}<li><span class="meta">[{{.Source}}: {{.Detector}}]</span> {{.Text}}{{if .Window}} <span class="meta">({{.Window}})</span>{{end}}</li>
-{{end}}</ul>
-{{end}}<p class="meta">Each finding's own report (report finding ID) carries its graph, timeline and events.</p>
+{{end}}</ul>{{if .DetailsCollapsible}}</details>{{end}}
+{{end}}{{if .FindingsCollapsible}}</details>{{end}}<p class="meta">Each finding's own report (report finding ID) carries its graph, timeline and events.</p>
 </body>
 </html>

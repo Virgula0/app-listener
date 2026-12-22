@@ -2,25 +2,55 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-1eFcw4EiA5gr85IEP5wMjV6c/qDPDge&#43;gG1jf3PW16Y='; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>app-listener finding #4821</title>
 <style>
-body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1b1b1b;background:#fff}
-h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd}
+body{font:14px/1.45 system-ui,sans-serif;margin:clamp(12px,2.5vw,24px);color:#1b1b1b;background:#fff;max-width:100%}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.table-wrap{overflow-x:auto;max-width:100%;border:1px solid #eee;border-radius:4px}
 table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
 th{background:#f4f4f4}code,pre{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
 .meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.badge.count{font-size:12px;background:#eef1f4;color:#444;padding:1px 6px}
 .allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
 span.denied,td.denied{background:#fdecea}
+details.collapse{border:1px solid #ddd;border-radius:6px;background:#fafafa;padding:6px 10px;margin:6px 0 12px}
+details.collapse>summary{cursor:pointer;font-weight:600;color:#333;user-select:none;padding:2px 0}
+details.collapse>summary:hover{color:#000}
+details.collapse>ul{margin:8px 0 4px;padding-left:20px}
+.graph-card{border:1px solid #ddd;border-radius:6px;background:#fafafa;overflow:hidden}
+.graph-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;background:#f4f4f4;border-bottom:1px solid #ddd;font-size:12px}
+.graph-toolbar button{font:12px/1.2 system-ui,sans-serif;padding:4px 9px;border:1px solid #ccc;border-radius:4px;background:#fff;color:#1b1b1b;cursor:pointer}
+.graph-toolbar button:hover{background:#eaeaea}
+.graph-toolbar button[aria-pressed="true"]{background:#dfe8f6;border-color:#5b8ad6}
+.graph-zoom{min-width:44px;text-align:center;font-family:ui-monospace,monospace;color:#444}
+.graph-viewport{width:100%;height:clamp(300px,62vh,720px);overflow:auto;position:relative;background:#fff}
+.graph-viewport.js-panzoom{overflow:hidden;cursor:grab;touch-action:none;user-select:none}
+.graph-viewport.js-panzoom.is-dragging{cursor:grabbing}
+.graph-inspector{padding:6px 10px;border-top:1px solid #ddd;background:#f8f9fa;font-size:12px;font-family:ui-monospace,monospace;color:#333;min-height:18px;word-break:break-word}
+svg.timeline{width:100%;height:auto;max-width:960px;display:block}
 svg text{font:11px ui-monospace,monospace;fill:#1b1b1b}
-svg rect.node{fill:#f7f7f7;stroke:#888}svg rect.exe{fill:#e8eaf6}svg rect.proc{fill:#e3f2fd}
+svg rect.node{fill:#f7f7f7;stroke:#888;stroke-width:1.2}svg rect.exe{fill:#e8eaf6}svg rect.proc{fill:#e3f2fd}
 svg rect.file{fill:#fff8e1}svg rect.resource{fill:#fce4ec}svg rect.endpoint,svg rect.domain,svg rect.unix{fill:#e0f2f1}
-svg path{fill:none;stroke-width:1.6}svg path.allowed{stroke:#2e7d32}svg path.denied{stroke:#c62828;stroke-dasharray:5 3}
+svg path.edge-hit{fill:none;stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:pointer}
+svg path.edge-line{fill:none;stroke-width:1.6}svg path.allowed{stroke:#2e7d32}svg path.denied{stroke:#c62828;stroke-dasharray:5 3}
 svg path.failed{stroke:#ef6c00}svg path.unknown{stroke:#757575}
+svg polygon.arrow.allowed{fill:#2e7d32}svg polygon.arrow.denied{fill:#c62828}svg polygon.arrow.failed{fill:#ef6c00}svg polygon.arrow.unknown{fill:#757575}
+svg rect.edge-bg{fill:#fff;fill-opacity:0.92;stroke:#ddd;stroke-width:0.75}
+svg rect.edge-bg.denied{stroke:#f2b8b5}svg rect.edge-bg.failed{stroke:#f7c58a}
 svg circle.allowed{fill:#2e7d32}svg circle.denied{fill:#c62828}svg circle.failed{fill:#ef6c00}svg circle.unknown{fill:#757575}
 svg text.allowed{fill:#2e7d32}svg text.denied{fill:#c62828}svg text.failed{fill:#ef6c00}svg text.unknown{fill:#757575}
 svg line{stroke:#ccc}
+g.graph-node{cursor:pointer}g.graph-edge{cursor:pointer}
+svg.hide-labels g.edge-pill{display:none}
+svg.has-selection g.graph-node,svg.has-selection g.graph-edge{opacity:0.2}
+svg.has-selection g.graph-node.is-selected,svg.has-selection g.graph-node.is-neighbor,
+svg.has-selection g.graph-edge.is-selected,svg.has-selection g.graph-edge.is-connected{opacity:1}
+svg g.graph-node.is-selected rect.node{stroke:#1565c0;stroke-width:2.4}
+svg g.graph-node.is-neighbor rect.node{stroke:#444;stroke-width:2}
+svg g.graph-edge.is-selected path.edge-line,svg g.graph-edge.is-connected path.edge-line{stroke-width:2.4}
 </style>
 </head>
 <body>
@@ -52,60 +82,80 @@ svg line{stroke:#ccc}
 <p class="meta">A proposal only: it takes effect only once reviewed and applied through <code>edit-protected config</code>.</p>
 
 <h2>Graph</h2>
-<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="206" viewBox="0 0 1560 206" role="img" aria-label="provenance graph">
-<g><title>EXEC x1 allowed, 2026-12-12 12:03:06.000 to 2026-12-12 12:03:06.000 UTC</title><path class="allowed" d="M330 47 C285 47 285 103 240 103"/><text class="allowed" x="285" y="71" text-anchor="middle">EXEC x1</text></g>
-<g><title>FORK x1 allowed, 2026-12-12 12:03:06.100 to 2026-12-12 12:03:06.100 UTC</title><path class="allowed" d="M540 47 C600 47 600 103 540 103"/><text class="allowed" x="570" y="71" text-anchor="middle">FORK x1</text></g>
-<g><title>EXEC x1 allowed, 2026-12-12 12:03:06.101 to 2026-12-12 12:03:06.101 UTC</title><path class="allowed" d="M330 103 C285 103 285 47 240 47"/><text class="allowed" x="285" y="71" text-anchor="middle">EXEC x1</text></g>
-<g><title>EXEC x1 allowed, 2026-12-12 12:03:06.200 to 2026-12-12 12:03:06.200 UTC</title><path class="allowed" d="M330 159 C285 159 285 159 240 159"/><text class="allowed" x="285" y="155" text-anchor="middle">EXEC x1</text></g>
-<g><title>READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC</title><path class="allowed" d="M540 159 C585 159 585 47 630 47"/><text class="allowed" x="585" y="99" text-anchor="middle">READ x1 411 B</text></g>
-<g><title>DENIED file_open/open_by_handle_at x1 DENIED, 2026-12-12 12:03:07.180 to 2026-12-12 12:03:07.180 UTC</title><path class="denied" d="M540 159 C585 143 585 31 630 47"/><text class="denied" x="585" y="83" text-anchor="middle">DENIED file_open/open_by_handle_at x1</text></g>
-<g><title>DENIED file_permission/io_uring x2 DENIED, 2026-12-12 12:03:07.190 to 2026-12-12 12:03:07.190 UTC</title><path class="denied" d="M540 159 C585 127 585 15 630 47"/><text class="denied" x="585" y="67" text-anchor="middle">DENIED file_permission/io_uring x2</text></g>
-<g><title>DENIED file_permission/copy_file_range x1 DENIED, 2026-12-12 12:03:07.195 to 2026-12-12 12:03:07.195 UTC</title><path class="denied" d="M540 159 C585 111 585 -1 630 47"/><text class="denied" x="585" y="51" text-anchor="middle">DENIED file_permission/copy_file_range x1</text></g>
-<g><title>READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC</title><path class="allowed" d="M840 47 C885 47 885 47 930 47"/><text class="allowed" x="885" y="43" text-anchor="middle">READ x1 411 B</text></g>
-<g><title>CONNECT x1 allowed, 2026-12-12 12:03:07.390 to 2026-12-12 12:03:07.390 UTC</title><path class="allowed" d="M540 159 C885 159 885 47 1230 47"/><text class="allowed" x="885" y="99" text-anchor="middle">CONNECT x1</text></g>
-<g><title>SEND x1 4100 B allowed, 2026-12-12 12:03:07.402 to 2026-12-12 12:03:07.402 UTC</title><path class="allowed" d="M540 159 C885 143 885 31 1230 47"/><text class="allowed" x="885" y="83" text-anchor="middle">SEND x1 4100 B</text></g>
-<g><title>/usr/bin/sh
-exe/259:1201</title><rect class="node exe" x="30" y="30" width="210" height="34" rx="4"/><text x="30" y="30" dx="6" dy="13">exe</text><text x="30" y="30" dx="6" dy="27">/usr/bin/sh</text></g>
-<g><title>/usr/bin/npm
-exe/259:1700</title><rect class="node exe" x="30" y="86" width="210" height="34" rx="4"/><text x="30" y="86" dx="6" dy="13">exe</text><text x="30" y="86" dx="6" dy="27">/usr/bin/npm</text></g>
-<g><title>/usr/bin/node
-exe/259:1838</title><rect class="node exe" x="30" y="142" width="210" height="34" rx="4"/><text x="30" y="142" dx="6" dy="13">exe</text><text x="30" y="142" dx="6" dy="27">/usr/bin/node</text></g>
-<g><title>npm (4100)
-proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</title><rect class="node proc" x="330" y="30" width="210" height="34" rx="4"/><text x="330" y="30" dx="6" dy="13">proc</text><text x="330" y="30" dx="6" dy="27">npm (4100)</text></g>
-<g><title>sh (4101)
-proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000</title><rect class="node proc" x="330" y="86" width="210" height="34" rx="4"/><text x="330" y="86" dx="6" dy="13">proc</text><text x="330" y="86" dx="6" dy="27">sh (4101)</text></g>
-<g><title>node (4102)
-proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</title><rect class="node proc" x="330" y="142" width="210" height="34" rx="4"/><text x="330" y="142" dx="6" dy="13">proc</text><text x="330" y="142" dx="6" dy="27">node (4102)</text></g>
-<g><title>/home/alice/.ssh/id_ed25519
-file/259:52011</title><rect class="node file" x="630" y="30" width="210" height="34" rx="4"/><text x="630" y="30" dx="6" dy="13">file</text><text x="630" y="30" dx="6" dy="27">/home/alice/.ssh/id_ed25519</text></g>
-<g><title>ssh
-resource/ssh</title><rect class="node resource" x="930" y="30" width="210" height="34" rx="4"/><text x="930" y="30" dx="6" dy="13">resource</text><text x="930" y="30" dx="6" dy="27">ssh</text></g>
-<g><title>1.2.3.4:443/tcp
-endpoint/1.2.3.4:443/6</title><rect class="node endpoint" x="1230" y="30" width="210" height="34" rx="4"/><text x="1230" y="30" dx="6" dy="13">endpoint</text><text x="1230" y="30" dx="6" dy="27">1.2.3.4:443/tcp</text></g>
+<div class="graph-card" id="graph-card">
+<div class="graph-toolbar">
+<button type="button" data-act="zoom-out" title="Zoom out">-</button>
+<span class="graph-zoom" id="graph-zoom-pct">100%</span>
+<button type="button" data-act="zoom-in" title="Zoom in">+</button>
+<button type="button" data-act="fit" title="Fit graph to view">Fit</button>
+<button type="button" data-act="reset" title="Reset to 100%">1:1</button>
+<button type="button" data-act="labels" aria-pressed="false" title="Toggle edge labels">Hide labels</button>
+<button type="button" data-act="clear" title="Clear node/edge selection">Clear</button>
+</div>
+<div class="graph-viewport" id="graph-viewport">
+<svg id="graph-svg" xmlns="http://www.w3.org/2000/svg" width="2216" height="313" data-w="2216" data-h="313" viewBox="0 0 2216 313" role="img" aria-label="provenance graph">
+<defs>
+<marker id="arrow-allowed" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow allowed" points="0,0 8,3 0,6"/></marker>
+<marker id="arrow-denied" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow denied" points="0,0 8,3 0,6"/></marker>
+<marker id="arrow-failed" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow failed" points="0,0 8,3 0,6"/></marker>
+<marker id="arrow-unknown" viewBox="0 0 8 6" refX="7" refY="3" markerWidth="7" markerHeight="5" orient="auto"><polygon class="arrow unknown" points="0,0 8,3 0,6"/></marker>
+</defs>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000" data-dst="exe/259:1700" data-outcome="allowed" data-label="EXEC x1 allowed, 2026-12-12 12:03:06.000 to 2026-12-12 12:03:06.000 UTC" data-event="101"><title>EXEC x1 allowed, 2026-12-12 12:03:06.000 to 2026-12-12 12:03:06.000 UTC</title><path class="edge-hit" d="M496.0 73.3 C381.3 73.3 371.7 137.3 257.0 137.3"/><path class="edge-line allowed" d="M496.0 73.3 C381.3 73.3 371.7 137.3 257.0 137.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(377,105) rotate(-27.2)"><rect class="edge-bg allowed" x="-29" y="-8" width="59" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">EXEC x1</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000" data-dst="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000" data-outcome="allowed" data-label="FORK x1 allowed, 2026-12-12 12:03:06.100 to 2026-12-12 12:03:06.100 UTC" data-event="102"><title>FORK x1 allowed, 2026-12-12 12:03:06.100 to 2026-12-12 12:03:06.100 UTC</title><path class="edge-hit" d="M716.0 73.3 C800.6 73.3 800.6 137.3 716.0 137.3"/><path class="edge-line allowed" d="M716.0 73.3 C800.6 73.3 800.6 137.3 716.0 137.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(779,105)"><rect class="edge-bg allowed" x="-29" y="-8" width="59" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">FORK x1</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000" data-dst="exe/259:1201" data-outcome="allowed" data-label="EXEC x1 allowed, 2026-12-12 12:03:06.101 to 2026-12-12 12:03:06.101 UTC" data-event="103"><title>EXEC x1 allowed, 2026-12-12 12:03:06.101 to 2026-12-12 12:03:06.101 UTC</title><path class="edge-hit" d="M496.0 137.3 C381.3 137.3 371.7 73.3 257.0 73.3"/><path class="edge-line allowed" d="M496.0 137.3 C381.3 137.3 371.7 73.3 257.0 73.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(315,80) rotate(14.2)"><rect class="edge-bg allowed" x="-29" y="-8" width="59" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">EXEC x1</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="exe/259:1838" data-outcome="allowed" data-label="EXEC x1 allowed, 2026-12-12 12:03:06.200 to 2026-12-12 12:03:06.200 UTC" data-event="104"><title>EXEC x1 allowed, 2026-12-12 12:03:06.200 to 2026-12-12 12:03:06.200 UTC</title><path class="edge-hit" d="M496.0 201.3 C381.3 201.3 371.7 201.3 257.0 201.3"/><path class="edge-line allowed" d="M496.0 201.3 C381.3 201.3 371.7 201.3 257.0 201.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(377,201)"><rect class="edge-bg allowed" x="-29" y="-8" width="59" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">EXEC x1</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="file/259:52011" data-outcome="allowed" data-label="READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC" data-event="105"><title>READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC</title><path class="edge-hit" d="M716.0 201.3 C871.0 138.3 884.0 10.3 1039.0 73.3"/><path class="edge-line allowed" d="M716.0 201.3 C871.0 138.3 884.0 10.3 1039.0 73.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(878,90) rotate(-37.3)"><rect class="edge-bg allowed" x="-50" y="-8" width="100" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">READ x1 411 B</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="file/259:52011" data-outcome="DENIED" data-label="DENIED file_open/open_by_handle_at x1 DENIED, 2026-12-12 12:03:07.180 to 2026-12-12 12:03:07.180 UTC" data-event="106"><title>DENIED file_open/open_by_handle_at x1 DENIED, 2026-12-12 12:03:07.180 to 2026-12-12 12:03:07.180 UTC</title><path class="edge-hit" d="M716.0 201.3 C871.0 180.3 884.0 52.3 1039.0 73.3"/><path class="edge-line denied" d="M716.0 201.3 C871.0 180.3 884.0 52.3 1039.0 73.3" marker-end="url(#arrow-denied)"/><g class="edge-pill" transform="translate(878,122) rotate(-37.3)"><rect class="edge-bg denied" x="-130" y="-8" width="260" height="17" rx="3"/><text class="denied" x="0" y="0" dy="0.35em" text-anchor="middle">DENIED file_open/open_by_handle_at x1</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="file/259:52011" data-outcome="DENIED" data-label="DENIED file_permission/io_uring x2 DENIED, 2026-12-12 12:03:07.190 to 2026-12-12 12:03:07.190 UTC" data-event="107"><title>DENIED file_permission/io_uring x2 DENIED, 2026-12-12 12:03:07.190 to 2026-12-12 12:03:07.190 UTC</title><path class="edge-hit" d="M716.0 201.3 C871.0 222.3 884.0 94.3 1039.0 73.3"/><path class="edge-line denied" d="M716.0 201.3 C871.0 222.3 884.0 94.3 1039.0 73.3" marker-end="url(#arrow-denied)"/><g class="edge-pill" transform="translate(878,153) rotate(-37.3)"><rect class="edge-bg denied" x="-120" y="-8" width="240" height="17" rx="3"/><text class="denied" x="0" y="0" dy="0.35em" text-anchor="middle">DENIED file_permission/io_uring x2</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="file/259:52011" data-outcome="DENIED" data-label="DENIED file_permission/copy_file_range x1 DENIED, 2026-12-12 12:03:07.195 to 2026-12-12 12:03:07.195 UTC" data-event="108"><title>DENIED file_permission/copy_file_range x1 DENIED, 2026-12-12 12:03:07.195 to 2026-12-12 12:03:07.195 UTC</title><path class="edge-hit" d="M716.0 201.3 C871.0 264.3 884.0 136.3 1039.0 73.3"/><path class="edge-line denied" d="M716.0 201.3 C871.0 264.3 884.0 136.3 1039.0 73.3" marker-end="url(#arrow-denied)"/><g class="edge-pill" transform="translate(878,185) rotate(-37.3)"><rect class="edge-bg denied" x="-140" y="-8" width="280" height="17" rx="3"/><text class="denied" x="0" y="0" dy="0.35em" text-anchor="middle">DENIED file_permission/copy_file_rang...</text></g></g>
+<g class="graph-edge" data-src="file/259:52011" data-dst="resource/ssh" data-outcome="allowed" data-label="READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC" data-event="105"><title>READ x1 411 B allowed, 2026-12-12 12:03:07.120 to 2026-12-12 12:03:07.120 UTC</title><path class="edge-hit" d="M1260.0 73.3 C1374.7 73.3 1384.3 73.3 1499.0 73.3"/><path class="edge-line allowed" d="M1260.0 73.3 C1374.7 73.3 1384.3 73.3 1499.0 73.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(1380,73)"><rect class="edge-bg allowed" x="-50" y="-8" width="100" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">READ x1 411 B</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="endpoint/1.2.3.4:443/6" data-outcome="allowed" data-label="CONNECT x1 allowed, 2026-12-12 12:03:07.390 to 2026-12-12 12:03:07.390 UTC" data-event="109"><title>CONNECT x1 allowed, 2026-12-12 12:03:07.390 to 2026-12-12 12:03:07.390 UTC</title><path class="edge-hit" d="M716.0 201.3 C989.5 122.3 1685.5 122.3 1959.0 73.3"/><path class="edge-line allowed" d="M716.0 201.3 C989.5 122.3 1685.5 122.3 1959.0 73.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(1338,126) rotate(-3.8)"><rect class="edge-bg allowed" x="-39" y="-8" width="79" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">CONNECT x1</text></g></g>
+<g class="graph-edge" data-src="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-dst="endpoint/1.2.3.4:443/6" data-outcome="allowed" data-label="SEND x1 4100 B allowed, 2026-12-12 12:03:07.402 to 2026-12-12 12:03:07.402 UTC" data-event="110"><title>SEND x1 4100 B allowed, 2026-12-12 12:03:07.402 to 2026-12-12 12:03:07.402 UTC</title><path class="edge-hit" d="M716.0 201.3 C989.5 151.9 1685.5 151.9 1959.0 73.3"/><path class="edge-line allowed" d="M716.0 201.3 C989.5 151.9 1685.5 151.9 1959.0 73.3" marker-end="url(#arrow-allowed)"/><g class="edge-pill" transform="translate(1338,148) rotate(-3.8)"><rect class="edge-bg allowed" x="-53" y="-8" width="106" height="17" rx="3"/><text class="allowed" x="0" y="0" dy="0.35em" text-anchor="middle">SEND x1 4100 B</text></g></g>
+<g class="graph-node" data-id="exe/259:1201" data-kind="exe" data-name="/usr/bin/sh"><title>/usr/bin/sh
+exe/259:1201</title><rect class="node exe" x="36" y="54" width="220" height="38" rx="4"/><text x="36" y="54" dx="6" dy="14">exe</text><text x="36" y="54" dx="6" dy="29">/usr/bin/sh</text></g>
+<g class="graph-node" data-id="exe/259:1700" data-kind="exe" data-name="/usr/bin/npm"><title>/usr/bin/npm
+exe/259:1700</title><rect class="node exe" x="36" y="118" width="220" height="38" rx="4"/><text x="36" y="118" dx="6" dy="14">exe</text><text x="36" y="118" dx="6" dy="29">/usr/bin/npm</text></g>
+<g class="graph-node" data-id="exe/259:1838" data-kind="exe" data-name="/usr/bin/node"><title>/usr/bin/node
+exe/259:1838</title><rect class="node exe" x="36" y="182" width="220" height="38" rx="4"/><text x="36" y="182" dx="6" dy="14">exe</text><text x="36" y="182" dx="6" dy="29">/usr/bin/node</text></g>
+<g class="graph-node" data-id="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000" data-kind="proc" data-name="npm (4100)"><title>npm (4100)
+proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</title><rect class="node proc" x="496" y="54" width="220" height="38" rx="4"/><text x="496" y="54" dx="6" dy="14">proc</text><text x="496" y="54" dx="6" dy="29">npm (4100)</text></g>
+<g class="graph-node" data-id="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000" data-kind="proc" data-name="sh (4101)"><title>sh (4101)
+proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000</title><rect class="node proc" x="496" y="118" width="220" height="38" rx="4"/><text x="496" y="118" dx="6" dy="14">proc</text><text x="496" y="118" dx="6" dy="29">sh (4101)</text></g>
+<g class="graph-node" data-id="proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000" data-kind="proc" data-name="node (4102)"><title>node (4102)
+proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</title><rect class="node proc" x="496" y="182" width="220" height="38" rx="4"/><text x="496" y="182" dx="6" dy="14">proc</text><text x="496" y="182" dx="6" dy="29">node (4102)</text></g>
+<g class="graph-node" data-id="file/259:52011" data-kind="file" data-name="/home/alice/.ssh/id_ed25519"><title>/home/alice/.ssh/id_ed25519
+file/259:52011</title><rect class="node file" x="1040" y="54" width="220" height="38" rx="4"/><text x="1040" y="54" dx="6" dy="14">file</text><text x="1040" y="54" dx="6" dy="29">/home/alice/.ssh/id_ed25519</text></g>
+<g class="graph-node" data-id="resource/ssh" data-kind="resource" data-name="ssh"><title>ssh
+resource/ssh</title><rect class="node resource" x="1500" y="54" width="220" height="38" rx="4"/><text x="1500" y="54" dx="6" dy="14">resource</text><text x="1500" y="54" dx="6" dy="29">ssh</text></g>
+<g class="graph-node" data-id="endpoint/1.2.3.4:443/6" data-kind="endpoint" data-name="1.2.3.4:443/tcp"><title>1.2.3.4:443/tcp
+endpoint/1.2.3.4:443/6</title><rect class="node endpoint" x="1960" y="54" width="220" height="38" rx="4"/><text x="1960" y="54" dx="6" dy="14">endpoint</text><text x="1960" y="54" dx="6" dy="29">1.2.3.4:443/tcp</text></g>
 </svg>
+</div>
+<div class="graph-inspector" id="graph-inspector">Drag to pan, scroll to zoom, or click a node or edge to inspect and highlight connections.</div>
+</div>
 
 <h2>Timeline</h2>
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="196" viewBox="0 0 960 196" role="img" aria-label="episode timeline">
-<line x1="90" y1="47" x2="930" y2="47"/><text x="8" y="47" dy="4">lineage</text>
-<line x1="90" y1="81" x2="930" y2="81"/><text x="8" y="81" dy="4">file</text>
-<line x1="90" y1="115" x2="930" y2="115"/><text x="8" y="115" dy="4">guard</text>
-<line x1="90" y1="149" x2="930" y2="149"/><text x="8" y="149" dy="4">net</text>
-<a href="#r101"><circle class="allowed" cx="90" cy="47" r="5"><title>#101 EXEC allowed 2026-12-12 12:03:06.000 UTC </title></circle></a>
-<a href="#r102"><circle class="allowed" cx="118" cy="47" r="5"><title>#102 FORK allowed 2026-12-12 12:03:06.100 UTC </title></circle></a>
-<a href="#r103"><circle class="allowed" cx="118" cy="47" r="5"><title>#103 EXEC allowed 2026-12-12 12:03:06.101 UTC </title></circle></a>
-<a href="#r104"><circle class="allowed" cx="146" cy="47" r="5"><title>#104 EXEC allowed 2026-12-12 12:03:06.200 UTC </title></circle></a>
-<a href="#r105"><circle class="allowed" cx="403" cy="81" r="5"><title>#105 READ allowed 2026-12-12 12:03:07.120 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
-<a href="#r106"><circle class="denied" cx="420" cy="115" r="5"><title>#106 OPEN DENIED 2026-12-12 12:03:07.180 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
-<a href="#r107"><circle class="denied" cx="423" cy="115" r="5"><title>#107 READ DENIED 2026-12-12 12:03:07.190 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
-<a href="#r108"><circle class="denied" cx="424" cy="115" r="5"><title>#108 READ DENIED 2026-12-12 12:03:07.195 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
-<a href="#r109"><circle class="allowed" cx="479" cy="149" r="5"><title>#109 CONNECT allowed 2026-12-12 12:03:07.390 UTC 1.2.3.4:443</title></circle></a>
-<a href="#r110"><circle class="allowed" cx="482" cy="149" r="5"><title>#110 SEND allowed 2026-12-12 12:03:07.402 UTC 1.2.3.4:443</title></circle></a>
-<a href="#r111"><circle class="allowed" cx="930" cy="47" r="5"><title>#111 EXIT allowed 2026-12-12 12:03:09.000 UTC </title></circle></a>
-<text x="90" y="170">2026-12-12 12:03:06.000 UTC</text><text x="930" y="170" text-anchor="end">2026-12-12 12:03:09.000 UTC</text>
+<svg class="timeline" xmlns="http://www.w3.org/2000/svg" width="960" height="208" viewBox="0 0 960 208" role="img" aria-label="episode timeline">
+<line x1="90" y1="53" x2="930" y2="53"/><text x="8" y="53" dy="4">lineage</text>
+<line x1="90" y1="87" x2="930" y2="87"/><text x="8" y="87" dy="4">file</text>
+<line x1="90" y1="121" x2="930" y2="121"/><text x="8" y="121" dy="4">guard</text>
+<line x1="90" y1="155" x2="930" y2="155"/><text x="8" y="155" dy="4">net</text>
+<a href="#r101"><circle class="allowed" cx="90" cy="53" r="5"><title>#101 EXEC allowed 2026-12-12 12:03:06.000 UTC </title></circle></a>
+<a href="#r102"><circle class="allowed" cx="118" cy="53" r="5"><title>#102 FORK allowed 2026-12-12 12:03:06.100 UTC </title></circle></a>
+<a href="#r103"><circle class="allowed" cx="118" cy="53" r="5"><title>#103 EXEC allowed 2026-12-12 12:03:06.101 UTC </title></circle></a>
+<a href="#r104"><circle class="allowed" cx="146" cy="53" r="5"><title>#104 EXEC allowed 2026-12-12 12:03:06.200 UTC </title></circle></a>
+<a href="#r105"><circle class="allowed" cx="403" cy="87" r="5"><title>#105 READ allowed 2026-12-12 12:03:07.120 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r106"><circle class="denied" cx="420" cy="121" r="5"><title>#106 OPEN DENIED 2026-12-12 12:03:07.180 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r107"><circle class="denied" cx="423" cy="121" r="5"><title>#107 READ DENIED 2026-12-12 12:03:07.190 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r108"><circle class="denied" cx="424" cy="121" r="5"><title>#108 READ DENIED 2026-12-12 12:03:07.195 UTC /home/alice/.ssh/id_ed25519</title></circle></a>
+<a href="#r109"><circle class="allowed" cx="479" cy="155" r="5"><title>#109 CONNECT allowed 2026-12-12 12:03:07.390 UTC 1.2.3.4:443</title></circle></a>
+<a href="#r110"><circle class="allowed" cx="482" cy="155" r="5"><title>#110 SEND allowed 2026-12-12 12:03:07.402 UTC 1.2.3.4:443</title></circle></a>
+<a href="#r111"><circle class="allowed" cx="930" cy="53" r="5"><title>#111 EXIT allowed 2026-12-12 12:03:09.000 UTC </title></circle></a>
+<text x="90" y="176">2026-12-12 12:03:06.000 UTC</text><text x="930" y="176" text-anchor="end">2026-12-12 12:03:09.000 UTC</text>
 </svg>
 
 <h2>Events</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>#</th><th>time (UTC)</th><th>kind</th><th>op</th><th>outcome</th><th>process</th><th>exe (dev:ino) comm</th><th>object</th><th>bytes</th><th>hook</th><th>reason</th><th>count</th></tr>
 <tr id="r101"><td>101</td><td>2026-12-12 12:03:06.000</td><td>lineage</td><td>EXEC</td><td class="allowed">allowed</td><td>pid 4100 (start 9000000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/npm (259:1700) npm</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
 <tr id="r102"><td>102</td><td>2026-12-12 12:03:06.100</td><td>lineage</td><td>FORK</td><td class="allowed">allowed</td><td>pid 4101 (start 9100000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/npm (259:1700) npm</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
@@ -118,10 +168,10 @@ endpoint/1.2.3.4:443/6</title><rect class="node endpoint" x="1230" y="30" width=
 <tr id="r109"><td>109</td><td>2026-12-12 12:03:07.390</td><td>net</td><td>CONNECT</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>1.2.3.4:443</code></td><td></td><td>tcp_connect</td><td></td><td></td></tr>
 <tr id="r110"><td>110</td><td>2026-12-12 12:03:07.402</td><td>net</td><td>SEND</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code>1.2.3.4:443</code></td><td>4100 B</td><td>tcp_sendmsg</td><td></td><td></td></tr>
 <tr id="r111"><td>111</td><td>2026-12-12 12:03:09.000</td><td>lineage</td><td>EXIT</td><td class="allowed">allowed</td><td>pid 4102 (start 9200000000, boot 6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f)</td><td><code>/usr/bin/node (259:1838) node</code></td><td><code></code></td><td></td><td></td><td></td><td></td></tr>
-</table>
+</table></div>
 
 <h2>Edges</h2>
-<table>
+<div class="table-wrap"><table>
 <tr><th>src</th><th>dst</th><th>type</th><th>outcome</th><th>hook</th><th>reason</th><th>first (UTC)</th><th>last (UTC)</th><th>count</th><th>bytes</th><th>events</th></tr>
 <tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</code></td><td><code>exe/259:1700</code></td><td>EXEC</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:06.000</td><td>2026-12-12 12:03:06.000</td><td>1</td><td></td><td><a href="#r101">#101</a> </td></tr>
 <tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4100/9000000000</code></td><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4101/9100000000</code></td><td>FORK</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:06.100</td><td>2026-12-12 12:03:06.100</td><td>1</td><td></td><td><a href="#r102">#102</a> </td></tr>
@@ -134,16 +184,257 @@ endpoint/1.2.3.4:443/6</title><rect class="node endpoint" x="1230" y="30" width=
 <tr><td><code>file/259:52011</code></td><td><code>resource/ssh</code></td><td>READ</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.120</td><td>2026-12-12 12:03:07.120</td><td>1</td><td>411 B</td><td><a href="#r105">#105</a> </td></tr>
 <tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>endpoint/1.2.3.4:443/6</code></td><td>CONNECT</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.390</td><td>2026-12-12 12:03:07.390</td><td>1</td><td></td><td><a href="#r109">#109</a> </td></tr>
 <tr><td><code>proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000</code></td><td><code>endpoint/1.2.3.4:443/6</code></td><td>SEND</td><td class="allowed">allowed</td><td></td><td></td><td>2026-12-12 12:03:07.402</td><td>2026-12-12 12:03:07.402</td><td>1</td><td>4100 B</td><td><a href="#r110">#110</a> </td></tr>
-</table>
+</table></div>
 
 <h2>Features (schema v1)</h2>
 <p class="meta">What the episode looks like to the models: each value is computed from the events above and the dataset's baseline.</p>
-<table>
+<div class="table-wrap"><table>
 <tr><th>feature</th><th>group</th><th>raw</th><th>encoded</th></tr>
 <tr><td>secret_bytes_read</td><td>file</td><td>411</td><td>6.02102</td></tr>
 <tr><td>read_to_send_ms</td><td>causal</td><td>282</td><td>5.64545</td></tr>
 <tr><td>exe_unseen</td><td>identity</td><td>0</td><td>0</td></tr>
-</table>
+</table></div>
 
+<script>(function () {
+  var svg = document.getElementById('graph-svg');
+  var vp = document.getElementById('graph-viewport');
+  var zoomLbl = document.getElementById('graph-zoom-pct');
+  var inspector = document.getElementById('graph-inspector');
+  var card = document.getElementById('graph-card');
+  if (!svg || !vp || !card) return;
+
+  var natW = parseFloat(svg.getAttribute('data-w')) || 800;
+  var natH = parseFloat(svg.getAttribute('data-h')) || 400;
+  if (natW <= 0) natW = 800;
+  if (natH <= 0) natH = 400;
+
+  vp.classList.add('js-panzoom');
+  svg.style.width = '100%';
+  svg.style.height = '100%';
+  svg.style.display = 'block';
+
+  var nodes = Array.prototype.slice.call(svg.querySelectorAll('g.graph-node'));
+  var edges = Array.prototype.slice.call(svg.querySelectorAll('g.graph-edge'));
+  var state = { x: 0, y: 0, w: natW, h: natH, fitted: true };
+
+  function vpSize() {
+    return { w: Math.max(vp.clientWidth, 1), h: Math.max(vp.clientHeight, 1) };
+  }
+
+  function apply() {
+    var s = vpSize();
+    svg.setAttribute(
+      'viewBox',
+      state.x.toFixed(2) + ' ' + state.y.toFixed(2) + ' ' + state.w.toFixed(2) + ' ' + state.h.toFixed(2)
+    );
+    if (zoomLbl) {
+      zoomLbl.textContent = Math.round((s.w / state.w) * 100) + '%';
+    }
+  }
+
+  function fit() {
+    var s = vpSize();
+    var scale = Math.min(s.w / natW, s.h / natH, 1.0);
+    if (scale <= 0) scale = 1.0;
+    state.w = s.w / scale;
+    state.h = s.h / scale;
+    state.x = (natW - state.w) / 2;
+    state.y = (natH - state.h) / 2;
+    state.fitted = true;
+    apply();
+  }
+
+  function resetOne() {
+    var s = vpSize();
+    state.w = s.w;
+    state.h = s.h;
+    state.x = natW < s.w ? (natW - s.w) / 2 : 0;
+    state.y = natH < s.h ? (natH - s.h) / 2 : 0;
+    state.fitted = false;
+    apply();
+  }
+
+  function zoomBy(factor, cx, cy) {
+    var s = vpSize();
+    var curScale = s.w / state.w;
+    var nextScale = Math.min(6.0, Math.max(0.1, curScale * factor));
+    if (nextScale === curScale) return;
+    var rect = vp.getBoundingClientRect();
+    var px = typeof cx === 'number' ? cx - rect.left : s.w / 2;
+    var py = typeof cy === 'number' ? cy - rect.top : s.h / 2;
+    var wx = state.x + (px / s.w) * state.w;
+    var wy = state.y + (py / s.h) * state.h;
+    state.w = s.w / nextScale;
+    state.h = s.h / nextScale;
+    state.x = wx - (px / s.w) * state.w;
+    state.y = wy - (py / s.h) * state.h;
+    state.fitted = false;
+    apply();
+  }
+
+  function clearClasses() {
+    svg.classList.remove('has-selection');
+    nodes.forEach(function (n) { n.classList.remove('is-selected', 'is-neighbor'); });
+    edges.forEach(function (e) { e.classList.remove('is-selected', 'is-connected'); });
+  }
+
+  function setInspector(text, eventId) {
+    if (!inspector) return;
+    inspector.textContent = text;
+    if (eventId && /^\d+$/.test(eventId)) {
+      inspector.appendChild(document.createTextNode(' '));
+      var link = document.createElement('a');
+      link.href = '#r' + eventId;
+      link.textContent = 'Jump to event #' + eventId;
+      inspector.appendChild(link);
+    }
+  }
+
+  function clearSelection() {
+    clearClasses();
+    setInspector('Drag to pan, scroll to zoom, or click a node or edge to inspect and highlight connections.', '');
+  }
+
+  function selectNode(nodeEl) {
+    var id = nodeEl.getAttribute('data-id') || '';
+    var kind = nodeEl.getAttribute('data-kind') || '';
+    var name = nodeEl.getAttribute('data-name') || id;
+    clearClasses();
+    svg.classList.add('has-selection');
+    nodeEl.classList.add('is-selected');
+    var neighbors = {};
+    var count = 0;
+    edges.forEach(function (e) {
+      var src = e.getAttribute('data-src');
+      var dst = e.getAttribute('data-dst');
+      if (src === id || dst === id) {
+        e.classList.add('is-connected');
+        count++;
+        neighbors[src] = true;
+        neighbors[dst] = true;
+      }
+    });
+    nodes.forEach(function (n) {
+      var nid = n.getAttribute('data-id');
+      if (nid !== id && neighbors[nid]) {
+        n.classList.add('is-neighbor');
+      }
+    });
+    setInspector('Node [' + kind + ']: ' + name + ' (' + id + ') - ' + count + ' edge(s)', '');
+  }
+
+  function selectEdge(edgeEl) {
+    var src = edgeEl.getAttribute('data-src') || '';
+    var dst = edgeEl.getAttribute('data-dst') || '';
+    var lbl = edgeEl.getAttribute('data-label') || '';
+    var ev = edgeEl.getAttribute('data-event') || '';
+    clearClasses();
+    svg.classList.add('has-selection');
+    edgeEl.classList.add('is-selected');
+    nodes.forEach(function (n) {
+      var nid = n.getAttribute('data-id');
+      if (nid === src || nid === dst) {
+        n.classList.add('is-neighbor');
+      }
+    });
+    setInspector('Edge: ' + lbl + ' (' + src + ' -> ' + dst + ')', ev);
+  }
+
+  var drag = null;
+  var moved = false;
+
+  vp.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    drag = { sx: e.clientX, sy: e.clientY, vx: state.x, vy: state.y };
+    moved = false;
+    vp.classList.add('is-dragging');
+    if (vp.setPointerCapture) {
+      try { vp.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+  });
+
+  vp.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.sx;
+    var dy = e.clientY - drag.sy;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+    if (!moved) return;
+    var s = vpSize();
+    state.x = drag.vx - (dx / s.w) * state.w;
+    state.y = drag.vy - (dy / s.h) * state.h;
+    state.fitted = false;
+    apply();
+  });
+
+  function endDrag(e) {
+    if (!drag) return;
+    drag = null;
+    vp.classList.remove('is-dragging');
+    if (vp.releasePointerCapture && e && e.pointerId !== undefined) {
+      try { vp.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+  }
+
+  vp.addEventListener('pointerup', endDrag);
+  vp.addEventListener('pointercancel', endDrag);
+
+  vp.addEventListener('click', function (e) {
+    if (moved) { moved = false; return; }
+    var target = e.target;
+    while (target && target !== svg) {
+      if (target.classList && target.classList.contains('graph-node')) {
+        selectNode(target);
+        return;
+      }
+      if (target.classList && target.classList.contains('graph-edge')) {
+        selectEdge(target);
+        return;
+      }
+      target = target.parentNode;
+    }
+    clearSelection();
+  });
+
+  vp.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive: false });
+
+  card.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    if (act === 'zoom-in') zoomBy(1.25);
+    else if (act === 'zoom-out') zoomBy(1 / 1.25);
+    else if (act === 'fit') fit();
+    else if (act === 'reset') resetOne();
+    else if (act === 'clear') clearSelection();
+    else if (act === 'labels') {
+      var hidden = svg.classList.toggle('hide-labels');
+      btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+      btn.textContent = hidden ? 'Show labels' : 'Hide labels';
+    }
+  });
+
+  var lastS = vpSize();
+  window.addEventListener('resize', function () {
+    if (state.fitted) {
+      fit();
+      lastS = vpSize();
+      return;
+    }
+    var cur = vpSize();
+    if (lastS.w > 0 && lastS.h > 0) {
+      state.w *= cur.w / lastS.w;
+      state.h *= cur.h / lastS.h;
+      lastS = cur;
+      apply();
+    }
+  });
+
+  fit();
+})();
+</script>
 </body>
 </html>
