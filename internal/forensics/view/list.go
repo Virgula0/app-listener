@@ -87,7 +87,7 @@ func ListRowOf(f *doc.Finding) ListRow {
 	}
 	score := "-"
 	if f.Score > 0 && slices.Contains(f.Sources, doc.SourceModel) {
-		score = "p" + strconv.FormatFloat(f.Score*100, 'f', 1, 64)
+		score = doc.PercentileShort(f.Score)
 	}
 	row := ListRow{ID: f.ID, Severity: cmp.Or(string(f.Severity), "-"), Score: score,
 		Sources: cmp.Or(strings.Join(srcs, "+"), "-"), Title: FindingTitle(f),

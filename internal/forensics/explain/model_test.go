@@ -27,13 +27,13 @@ func TestModelReason_Wording(t *testing.T) {
 		{model.Reason{Kind: model.ReasonTransition, Exe: 1, From: model.SeqStart, To: model.SeqEnd, Seen: 3},
 			"/usr/bin/node start then end: in 3 of the training episodes"},
 		{model.Reason{Kind: model.ReasonFeature, Feature: features.Index("net_connects"), Seen: 4},
-			"net_connects as unusual as here: in 4 of the training episodes"},
+			"net_connects, as unusual as here: in 4 of the training episodes"},
 	} {
-		if got := ModelReason(&tc.r, names, where); got != tc.want {
+		if got := ModelReason(&tc.r, &model.Sample{Names: names}, where); got != tc.want {
 			t.Errorf("got  %q\nwant %q", got, tc.want)
 		}
 	}
-	if got := ModelReason(&model.Reason{Kind: model.ReasonFeature, Feature: 9999}, nil, where); got == "" {
+	if got := ModelReason(&model.Reason{Kind: model.ReasonFeature, Feature: 9999}, &model.Sample{}, where); got == "" {
 		t.Error("an unknown feature has no words")
 	}
 }

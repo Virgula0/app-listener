@@ -16,6 +16,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
 // Forensics collection fixtures: grep is whitelisted on /protected, sed is not (see forwardSetup).
@@ -363,6 +364,79 @@ func (s *IntegrationSuite) TestTrain_ModelFittedInJail() {
 	s.Require().Contains(s.forensicsCLI(c, "dataset ls"), "collecting", "collection stopped")
 	s.stopForensicsDaemon(c) // the database is self-guarded until then
 	s.Require().Equalf("jailed|0", s.forensicsCount(c, "select name, loaded from models"), "only the training stores a model")
+}
+
+// A model trained and loaded through the real CLI scores live activity in the jail: a denied read no
+// rule reports becomes a finding, while the guard goes on denying; the stealer's finding gets the
+// model's scores. A daemon restart keeps the model loaded and scoring.
+func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
+	c, _ := s.startReplayDaemon("")
+	defer c.Terminate(s.ctx)
+	code, out := s.exec(c, []string{"sh", "-c", "for i in $(seq 120); do " + replayStealer + " contact " + replayKey +
+		" 47001 || exit 1; sleep 0.15; done 2>&1 | tail -5"})
+	s.Require().Equalf(0, code, "baseline: %s", out)
+	time.Sleep(time.Second)
+	s.forensicsCLI(c, "dataset baseline stop")
+	hash := snapshotHash.FindString(s.forensicsCLI(c, "dataset ls"))
+	s.Require().NotEmpty(hash, "no snapshot hash in dataset ls")
+	// So short a baseline calibrates on seconds: one oddity in them, like the exec of the CLI itself,
+	// would put the threshold above everything. Leave out what stands out, as a user is told to.
+	train := "model train " + hash + " --name live"
+	for _, m := range rareEpisode.FindAllStringSubmatch(s.forensicsCLI(c, "model review "+hash+" --top 20"), -1) {
+		train += " --exclude " + shQuote(m[1])
+	}
+	trained := s.forensicsCLI(c, train)
+	s.Require().Containsf(trained, "20 excluded", "%s", trained)
+	s.Require().Contains(s.forensicsCLI(c, "model ls"), "not loaded")
+	s.Require().Contains(s.forensicsCLI(c, "model load live"), "loaded model live")
+	s.awaitModel(c)
+
+	denied := func(reader string) {
+		code, _ := s.exec(c, []string{"sh", "-c", reader})
+		s.Require().NotEqualf(0, code, "an unlisted read got through: %s", reader)
+	}
+	denied("cat " + replayKey)
+	code, out = s.exec(c, []string{"sh", "-c", replayStealer + " steal " + replayKey + " /tmp/stage " + replayHelper +
+		" 47001 47002 2>&1"})
+	s.Require().Equalf(0, code, "replay: %s", out)
+	time.Sleep(2 * time.Second)
+	s.forensicsCLI(c, "dataset stop") // scores what is still open
+	ls := s.forensicsCLI(c, "findings ls")
+	s.Require().Regexpf(`(?m)medium +model +p[\d.]+ +unmarked +cat: .*attempted`, ls, "no finding of the model alone\n%s\ndaemon:\n%s",
+		trained, s.readDaemonLog(c))
+	s.Require().Regexpf(`(?m) rule,model +p[\d.]+ `, ls, "the stealer's finding has no scores\ndaemon:\n%s", s.readDaemonLog(c))
+	s.Require().Contains(s.readDaemonLog(c), "DAEMON FINDING")
+	before := strings.Count(ls, "\n")
+
+	s.stopForensicsDaemon(c)
+	s.Require().Equal("live|1", s.forensicsCount(c, "select name, loaded from models"))
+	s.launchForensicsDaemon(c, replayConf, "") // collects a new dataset: the model scores that one too
+	s.Require().Truef(s.awaitLog(c, "edit-protected control socket ready", 20*time.Second), "log:\n%s", s.readDaemonLog(c))
+	s.forensicsCLI(c, "dataset baseline stop")
+	s.awaitModel(c)
+	denied("sh -c 'read x < " + replayKey + "'")
+	time.Sleep(2 * time.Second)
+	s.forensicsCLI(c, "dataset stop")
+	after := s.forensicsCLI(c, "findings ls")
+	s.Require().Greaterf(strings.Count(after, "\n"), before, "nothing was scored after the restart: %s\ndaemon:\n%s", after,
+		s.readDaemonLog(c))
+	s.T().Logf("%s\n%s", after, s.forensicsCLI(c, "model ls"))
+	code, out = s.exec(c, []string{"sh", "-c", "ps -eo stat,args | grep '[a]pp-listener-worker:' | grep -v '^Z'"})
+	s.Require().NotEqualf(0, code, "a worker outlived its batch: %s", out)
+	s.forensicsCLI(c, "model unload live")
+	s.forensicsCLI(c, "model rm live")
+}
+
+// awaitModel waits until the loaded model has read its baseline.
+func (s *IntegrationSuite) awaitModel(c testcontainers.Container) {
+	var ls string
+	for range 60 {
+		if ls = s.forensicsCLI(c, "model ls"); strings.Contains(ls, wire.ModelIdle) || strings.Contains(ls, wire.ModelScoring) {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	s.Require().Failf("the model never got ready", "%s\ndaemon:\n%s", ls, s.readDaemonLog(c))
 }
 
 func replayFinding(r *doc.DatasetReport, detector string) *doc.FindingSummary {

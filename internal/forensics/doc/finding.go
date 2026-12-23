@@ -8,6 +8,12 @@
 package doc
 
 import (
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 )
@@ -25,12 +31,25 @@ const (
 	SeverityCritical Severity = "critical"
 )
 
-// Source is what raised a finding: a deterministic rule now, models from phase 3.
+// Rank orders severities from 1 (low); 0 when s is not one.
+func (s Severity) Rank() int {
+	return slices.Index([]Severity{SeverityLow, SeverityMedium, SeverityHigh, SeverityCritical}, s) + 1
+}
+
+// Source is what raised a finding, or added its reasons to it.
 type Source string
 
 const (
 	SourceRule  Source = "rule"
 	SourceModel Source = "model"
+)
+
+// Detectors of model findings.
+const (
+	// DetectorModel: a model's score of the episode is above its threshold.
+	DetectorModel = "model"
+	// DetectorUnscored: the model could not score the episode.
+	DetectorUnscored = "model-unscored"
 )
 
 // Verdict is the user's mark on a finding.
@@ -111,6 +130,61 @@ type Finding struct {
 	LastRepeat int64 `json:"last_repeat,omitempty"`
 	// Features is the episode's feature vector, computed for a report and never stored.
 	Features *EpisodeFeatures `json:"features,omitempty"`
+	// Model is the model that judged the episode; nil when none did.
+	Model *ModelScore `json:"model,omitempty"`
+}
+
+// ModelScore is one stored model's judgment of an episode. The finding's Score is the highest of
+// its percentiles, among the episodes the model was calibrated on.
+type ModelScore struct {
+	Name      string      `json:"name"`
+	Hash      string      `json:"hash"`
+	Threshold float64     `json:"threshold"`
+	Scores    []KindScore `json:"scores,omitempty"`
+	// Unscored is why there are no scores.
+	Unscored string `json:"unscored,omitempty"`
+	// About is the record whose program a finding of the model alone is about; 0 on a rule's.
+	About int64 `json:"about,omitempty"`
+}
+
+// String is one line: the model, its scores and its threshold.
+func (m *ModelScore) String() string {
+	s := fmt.Sprintf("model %s (%.12s): ", m.Name, m.Hash)
+	if m.Unscored != "" {
+		return s + "not scored"
+	}
+	parts := make([]string, 0, len(m.Scores)+1)
+	for i := range m.Scores {
+		parts = append(parts, m.Scores[i].Kind+" "+PercentileText(m.Scores[i].Percentile))
+	}
+	return s + strings.Join(append(parts, "threshold "+PercentileText(m.Threshold)), ", ")
+}
+
+// PercentileText shows x (0..1) as "p99.7", cut rather than rounded: only 1 is p100.
+func PercentileText(x float64) string {
+	return "p" + strconv.FormatFloat(cut(x, 1e6)/1e4, 'f', -1, 64)
+}
+
+// PercentileShort is PercentileText with exactly one decimal.
+func PercentileShort(x float64) string {
+	return "p" + strconv.FormatFloat(cut(x, 1e3)/10, 'f', 1, 64)
+}
+
+// cut is x*scale without its fraction, below scale unless x is 1. The slack keeps
+// 0.29*100 = 28.999999999999996 at 29.
+func cut(x, scale float64) float64 {
+	n := math.Floor(x*scale + 1e-6)
+	if x < 1 {
+		return min(n, scale-1)
+	}
+	return n
+}
+
+// KindScore is one kind of model's raw score, on its own scale, and percentile.
+type KindScore struct {
+	Kind       string  `json:"kind"`
+	Raw        float64 `json:"raw"`
+	Percentile float64 `json:"percentile"`
 }
 
 // EpisodeFeatures is one episode's features (features.Schema order), with the schema they follow.

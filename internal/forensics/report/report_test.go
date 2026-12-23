@@ -60,7 +60,7 @@ func TestReport_FormatsAgree(t *testing.T) {
 			require.NoError(t, json.Unmarshal(viaJSON, &fromYAML))
 			require.Equal(t, fromJSON, fromYAML, "json and yaml disagree")
 
-			recs, edges, feats := parseCSV(t, render(t, in, FormatCSV))
+			recs, edges, feats, scored := parseCSV(t, render(t, in, FormatCSV))
 			wantRecs := make([]forensics.Record, len(fromJSON.Timeline))
 			for i, e := range fromJSON.Timeline {
 				wantRecs[i] = e.Record
@@ -76,6 +76,7 @@ func TestReport_FormatsAgree(t *testing.T) {
 				wantFeats = fromJSON.Features.Values
 			}
 			require.Equal(t, wantFeats, feats, "json and csv features disagree")
+			require.Equal(t, fromJSON.Model, scored, "json and csv model scores disagree")
 		})
 	}
 }
@@ -190,18 +191,15 @@ func TestWriteFile(t *testing.T) {
 }
 
 // parseCSV reads the events and edges tables back, undoing the formula guard.
-func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge, []doc.FeatureValue) {
+func parseCSV(t *testing.T, data []byte) (recs []forensics.Record, edges []graph.Edge, feats []doc.FeatureValue,
+	scored *doc.ModelScore,
+) {
 	t.Helper()
 	r := csv.NewReader(bytes.NewReader(data))
 	r.FieldsPerRecord = -1
 	rows, err := r.ReadAll()
 	require.NoError(t, err)
-	var (
-		header []string
-		recs   []forensics.Record
-		edges  []graph.Edge
-		feats  []doc.FeatureValue
-	)
+	var header []string
 	for _, row := range rows {
 		for i, c := range row {
 			if strings.HasPrefix(c, "'") {
@@ -229,11 +227,25 @@ func parseCSV(t *testing.T, data []byte) ([]forensics.Record, []graph.Edge, []do
 			require.NoError(t, err)
 			feats = append(feats, doc.FeatureValue{Name: cell["name"], Group: cell["group"], Raw: raw,
 				Value: float32(val)})
+		case "model":
+			num := func(k string) float64 {
+				v, err := strconv.ParseFloat(cell[k], 64)
+				require.NoError(t, err, k)
+				return v
+			}
+			if scored == nil {
+				scored = &doc.ModelScore{Name: cell["name"], Hash: cell["hash"], Threshold: num("threshold"),
+					Unscored: cell["unscored"]}
+			}
+			if cell["kind"] != "" {
+				scored.Scores = append(scored.Scores, doc.KindScore{Kind: cell["kind"], Raw: num("raw"),
+					Percentile: num("percentile")})
+			}
 		default:
 			t.Fatalf("unknown table %q", row[0])
 		}
 	}
-	return recs, edges, feats
+	return recs, edges, feats, scored
 }
 
 func csvRecord(t *testing.T, c map[string]string) forensics.Record {
@@ -301,7 +313,7 @@ func TestReport_RepeatsShownInEveryFormat(t *testing.T) {
 	f := sampleFinding()
 	require.NotContains(t, string(render(t, f, FormatHTML)), "grouped here")
 	f.Repeats, f.LastRepeat = 7, 1_800_000_000_000_000_000
-	require.Contains(t, string(render(t, f, FormatHTML)), "7 similar hit(s) of the same rule and exe grouped here")
+	require.Contains(t, string(render(t, f, FormatHTML)), "7 similar hit(s) of the same detector and exe grouped here")
 	require.Contains(t, string(render(t, f, FormatJSON)), `"repeats": 7`)
 	require.Contains(t, string(render(t, f, FormatYAML)), "repeats: 7")
 }
@@ -311,12 +323,12 @@ func TestReport_FeaturesInEveryFormat(t *testing.T) {
 	html := string(render(t, f, FormatHTML))
 	require.Contains(t, html, "<h2>Features (schema v1)</h2>")
 	require.Contains(t, html, "<td>secret_bytes_read</td><td>file</td><td>411</td>")
-	_, _, feats := parseCSV(t, render(t, f, FormatCSV))
+	_, _, feats, _ := parseCSV(t, render(t, f, FormatCSV))
 	require.Equal(t, f.Features.Values, feats)
 
 	f.Features = nil
 	require.NotContains(t, string(render(t, f, FormatHTML)), "Features (schema")
-	_, _, feats = parseCSV(t, render(t, f, FormatCSV))
+	_, _, feats, _ = parseCSV(t, render(t, f, FormatCSV))
 	require.Empty(t, feats)
 }
 
@@ -333,7 +345,7 @@ func TestReport_HTMLDynamicCollapse(t *testing.T) {
 			Wall: t0 + int64(i)*ms, Evidence: []int64{105},
 		})
 	}
-	for i := range 5 {
+	for i := range 4 {
 		big.Reasons = append(big.Reasons, doc.Reason{
 			Source: doc.SourceRule, Detector: fmt.Sprintf("det-%d", i), Text: fmt.Sprintf("reason %d", i),
 		})

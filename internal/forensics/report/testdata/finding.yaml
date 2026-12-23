@@ -84,6 +84,14 @@ reasons:
       - 106
       - 107
       - 108
+  - source: "model"
+    detector: "rarity"
+    text: "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes"
+    window:
+      from: 1793534586000000000
+      to: 1797076986000000000
+    evidence:
+      - 109
 inferences:
   - text: "likely credential exfiltration"
     unverifiable: "payload content: TLS"
@@ -538,3 +546,14 @@ features:
       group: "identity"
       raw: 0
       value: 0
+model:
+  name: "base"
+  hash: "5f0c1d2e3a4b5c6d"
+  threshold: 0.99
+  scores:
+    - kind: "rarity"
+      raw: 12.5
+      percentile: 0.997
+    - kind: "ae"
+      raw: 0.31
+      percentile: 0.62

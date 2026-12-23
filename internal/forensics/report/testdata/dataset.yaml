@@ -106,6 +106,14 @@ findings:
           - 106
           - 107
           - 108
+      - source: "model"
+        detector: "rarity"
+        text: "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes"
+        window:
+          from: 1793534586000000000
+          to: 1797076986000000000
+        evidence:
+          - 109
   - id: 4822
     severity: "high"
     score: 0
@@ -156,6 +164,14 @@ findings:
           - 106
           - 107
           - 108
+      - source: "model"
+        detector: "rarity"
+        text: "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes"
+        window:
+          from: 1793534586000000000
+          to: 1797076986000000000
+        evidence:
+          - 109
     verdict: "benign"
     repeats: 3
     last_repeat: 1797080586000000000

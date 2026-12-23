@@ -259,16 +259,14 @@ type groupKey struct {
 type group struct {
 	finding int64
 	start   int64
+	rank    int // the finding's severity, a model's only
 }
 
 // groups is the newest finding per groupKey; a hit within groupWindow of its start repeats it.
 type groups map[groupKey]group
 
 func (g groups) note(f *doc.Finding) {
-	recs := make([]forensics.Record, len(f.Timeline))
-	for i := range f.Timeline {
-		recs[i] = f.Timeline[i].Record
-	}
+	recs := timelineRecords(f)
 	for _, r := range f.Reasons {
 		if r.Source != doc.SourceRule {
 			continue
@@ -360,7 +358,8 @@ func (s *saved) fresh(ep *graph.Episode, hits []rules.Hit, m marks) []rules.Hit 
 	})
 }
 
-// ignoredExes is the acting exe of every hit behind dataset's findings marked ignore-exe. Keyed by
+// ignoredExes is the acting exe of every hit behind dataset's findings marked ignore-exe; of one
+// only a model raised, the exe it is about (modelActor). Keyed by
 // dev:ino only: a replaced binary (new inode) at the same path is not ignored.
 func ignoredExes(ctx context.Context, st store.Store, dataset string) (map[forensics.InodeKey]bool, error) {
 	v := doc.VerdictIgnoreExe
@@ -373,11 +372,17 @@ func ignoredExes(ctx context.Context, st store.Store, dataset string) (map[foren
 		if f.Dataset != dataset {
 			continue
 		}
-		recs := make([]forensics.Record, len(f.Timeline))
-		for i := range f.Timeline {
-			recs[i] = f.Timeline[i].Record
+		if !slices.Contains(f.Sources, doc.SourceRule) {
+			if k := modelActor(f); !k.IsZero() {
+				out[k] = true
+			}
+			continue
 		}
+		recs := timelineRecords(f)
 		for _, r := range f.Reasons {
+			if r.Source != doc.SourceRule {
+				continue
+			}
 			if k := actingExe(r.Evidence, recs); !k.IsZero() {
 				out[k] = true
 			}
@@ -402,10 +407,14 @@ func actingExe(evidence []int64, recs []forensics.Record) forensics.InodeKey {
 	if i < 0 {
 		return forensics.InodeKey{}
 	}
-	if !recs[i].Exe.IsZero() {
-		return recs[i].Exe
+	return exeOf(&recs[i], recs)
+}
+
+func exeOf(r *forensics.Record, recs []forensics.Record) forensics.InodeKey {
+	if !r.Exe.IsZero() {
+		return r.Exe
 	}
-	p := recs[i].Proc
+	p := r.Proc
 	if j := slices.IndexFunc(recs, func(r forensics.Record) bool { return r.Proc == p && !r.Exe.IsZero() }); j >= 0 {
 		return recs[j].Exe
 	}

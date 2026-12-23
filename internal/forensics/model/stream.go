@@ -53,7 +53,8 @@ type Stream struct {
 }
 
 // NewStream calls emit for every episode but the excluded ones, whose records also stay out of the
-// history later episodes are judged against. exeCtx may be nil.
+// history later episodes are judged against. exeCtx may be nil, and so may emit: then only the
+// history is built.
 func NewStream(h *Hasher, exeCtx features.ExeContext, exclude []string, emit func(Ref, *Sample) error) *Stream {
 	s := &Stream{hash: h, exeCtx: exeCtx, emit: emit, exclude: map[string]bool{}, hist: rules.NewHistoryIndex(),
 		seen: map[int64]bool{}, dropped: map[int64]bool{}}
@@ -62,6 +63,13 @@ func NewStream(h *Hasher, exeCtx features.ExeContext, exclude []string, emit fun
 	}
 	return s
 }
+
+// NewHistory builds only the history a model's episodes were judged against: every record but those
+// of the excluded episodes.
+func NewHistory(exclude []string) *Stream { return NewStream(nil, nil, exclude, nil) }
+
+// Index is the history of the records so far; complete after Flush.
+func (s *Stream) Index() *rules.HistoryIndex { return s.hist }
 
 // Unmatched are the excluded ids no episode had.
 func (s *Stream) Unmatched() []string {
@@ -131,21 +139,24 @@ func (s *Stream) advance(ctx context.Context) error {
 
 // build emits the episodes of the step starting at at.
 func (s *Stream) build(at int64) error {
+	if s.emit == nil && len(s.exclude) == 0 {
+		s.index(at + step)
+		return nil
+	}
 	win := window(s.buf, Ref{Step: at, Newest: math.MaxInt64})
 	eps := episode.Build(win.resolved, episode.Options{})
 	var todo []*graph.Episode
 	for i := range eps {
 		ep := &eps[i]
-		if ep.Start >= at+step || !s.fresh(ep, win.wall) {
+		own := win.own(ep)
+		if ep.Start >= at+step || !fresh(own, s.seen) {
 			continue
 		}
 		_, excluded := s.exclude[ep.ID]
-		for _, id := range ep.Records {
-			if win.wall[id] >= ep.Start {
-				s.seen[id] = true
-				if excluded {
-					s.dropped[id] = true
-				}
+		for _, id := range own {
+			s.seen[id] = true
+			if excluded {
+				s.dropped[id] = true
 			}
 		}
 		if excluded {
@@ -155,6 +166,9 @@ func (s *Stream) build(at int64) error {
 		todo = append(todo, ep)
 	}
 	s.index(at + step)
+	if s.emit == nil {
+		return nil
+	}
 	b := NewBuilder(win.resolved, s.hist, s.exeCtx)
 	for _, ep := range todo {
 		smp := b.Sample(ep, s.hash)
@@ -165,20 +179,17 @@ func (s *Stream) build(at int64) error {
 	return nil
 }
 
-// fresh: most of ep's own records (not the reads it carries) were in no earlier episode. A tree
-// older than the window is cut at other points than the step before cut it, so an episode at the
-// seam may overlap one already emitted.
-func (s *Stream) fresh(ep *graph.Episode, wall map[int64]int64) bool {
-	own, old := 0, 0
-	for _, id := range ep.Records {
-		if wall[id] >= ep.Start {
-			own++
-			if s.seen[id] {
-				old++
-			}
+// fresh: most of an episode's own records are in no earlier one (seen). A tree older than the
+// window is cut at other points than the step before cut it, so an episode at the seam may overlap
+// one already emitted.
+func fresh(own []int64, seen map[int64]bool) bool {
+	old := 0
+	for _, id := range own {
+		if seen[id] {
+			old++
 		}
 	}
-	return 2*old < own
+	return 2*old < len(own)
 }
 
 // index adds the records before wall t to the history, excluded episodes' left out.
@@ -212,6 +223,17 @@ type stepWindow struct {
 	resolved []forensics.Record
 	wall     map[int64]int64
 	newest   int64
+}
+
+// own are ep's records without the earlier reads it carries.
+func (w *stepWindow) own(ep *graph.Episode) []int64 {
+	out := make([]int64, 0, len(ep.Records))
+	for _, id := range ep.Records {
+		if w.wall[id] >= ep.Start {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func window(recs []forensics.Record, ref Ref) stepWindow {

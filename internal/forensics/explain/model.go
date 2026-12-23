@@ -21,10 +21,10 @@ func Lineage(ep *graph.Episode, ev []forensics.Record, actor int64) []string {
 	return nil
 }
 
-// ModelReason words one cause of a model's score. names are the sample's; where names the
-// episodes r.Seen was counted in: the caller states its window next to it.
-func ModelReason(r *model.Reason, names map[uint64]string, where string) string {
-	name := func(id uint64) string { return cmp.Or(names[id], "?") }
+// ModelReason words one cause of a model's score of s; where names the episodes r.Seen was counted
+// in: the caller states its window in it or next to it. A feature's value is stated when s has one.
+func ModelReason(r *model.Reason, s *model.Sample, where string) string {
+	name := func(id uint64) string { return cmp.Or(s.Names[id], "?") }
 	var what string
 	switch {
 	case r.Kind == model.ReasonTuple:
@@ -32,7 +32,11 @@ func ModelReason(r *model.Reason, names map[uint64]string, where string) string 
 	case r.Kind == model.ReasonTransition:
 		what = name(r.Exe) + " " + r.From.String() + " then " + r.To.String()
 	case r.Kind == model.ReasonFeature && r.Feature >= 0 && r.Feature < len(features.Schema):
-		what = features.Schema[r.Feature].Name + " as unusual as here"
+		what = features.Schema[r.Feature].Name
+		if r.Feature < len(s.Vector.Raw) {
+			what += " " + strconv.FormatFloat(s.Vector.Raw[r.Feature], 'g', 4, 64)
+		}
+		what += ", as unusual as here"
 	default:
 		what = "an unknown cause"
 	}

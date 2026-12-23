@@ -370,3 +370,43 @@ func TestCollector_ResumeActiveAcrossRestarts(t *testing.T) {
 		t.Fatalf("crashed segment = %+v, want sealed + interrupted", prev)
 	}
 }
+
+// Scoring follows the rules on every tick, even one the rules failed on, and knows the last call: only
+// then may it judge what is still open.
+func TestCollector_ScoresAfterTheRules(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	note := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, s)
+	}
+	c, _, _ := newTestCollector(t, noEngines(), func(context.Context, store.Store, string, int64, int64) ([]*doc.Finding, error) {
+		note("rules")
+		return []*doc.Finding{{ID: 1}}, errors.New("store busy")
+	})
+	tick := &fakeTicker{c: make(chan struct{})}
+	c.cfg.Tick = func() Ticker { return tick }
+	ran := make(chan struct{}, 4)
+	var from int64
+	c.cfg.Score = func(_ context.Context, ds string, start int64, last bool) []*doc.Finding {
+		note(fmt.Sprintf("score last=%v", last))
+		from = start
+		ran <- struct{}{}
+		return []*doc.Finding{{ID: 2, Dataset: ds}}
+	}
+	c.cfg.OnFinding = func(f *doc.Finding) { note(fmt.Sprintf("finding %d", f.ID)) }
+	_, seg, err := c.Start(t.Context(), store.DatasetConfig{Name: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick.c <- struct{}{}
+	<-ran
+	if _, err := c.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"rules", "finding 1", "score last=false", "finding 2", "rules", "score last=true"}
+	if !slices.Equal(calls, want) || from != seg.Start.UnixNano() {
+		t.Errorf("calls %q, want %q; from %d", calls, want, from)
+	}
+}

@@ -13,6 +13,7 @@ import (
 const (
 	BlockFacts      = "Observed (facts)"
 	BlockReasons    = "Why unusual"
+	BlockModel      = "Why unusual (model)"
 	BlockInferences = "Assessment (inference)"
 	BlockRule       = "Suggested rule"
 )
@@ -35,6 +36,10 @@ type Block struct {
 func Explain(f *doc.Finding) []Block {
 	facts := make([]Line, 0, len(f.Facts))
 	why := make([]Line, 0, len(f.Reasons))
+	var byModel []Line
+	if f.Model != nil {
+		byModel = []Line{{Text: f.Model.String()}}
+	}
 	inf := make([]Line, 0, len(f.Inferences))
 	var rule []Line
 	for _, x := range f.Facts {
@@ -45,7 +50,11 @@ func Explain(f *doc.Finding) []Block {
 		if r.Window != (doc.Window{}) {
 			text += " (history " + day(r.Window.From) + " to " + day(r.Window.To) + ")"
 		}
-		why = append(why, Line{Text: text, Evidence: r.Evidence})
+		if line := (Line{Text: text, Evidence: r.Evidence}); r.Source == doc.SourceModel {
+			byModel = append(byModel, line)
+		} else {
+			why = append(why, line)
+		}
 	}
 	for _, x := range f.Inferences {
 		text := x.Text
@@ -58,7 +67,8 @@ func Explain(f *doc.Finding) []Block {
 		rule = []Line{{Text: f.SuggestedRule + " (a proposal: review it; it applies only through edit-protected config)"}}
 	}
 	var out []Block
-	for _, b := range []Block{{BlockFacts, facts}, {BlockReasons, why}, {BlockInferences, inf}, {BlockRule, rule}} {
+	for _, b := range []Block{{BlockFacts, facts}, {BlockReasons, why}, {BlockModel, byModel},
+		{BlockInferences, inf}, {BlockRule, rule}} {
 		if len(b.Lines) > 0 {
 			out = append(out, b)
 		}

@@ -9,7 +9,7 @@ suggest a `daemon.conf` change for you to review.
 This is phase 1 of [issue #139](https://github.com/Virgula0/app-listener/issues/139): collection,
 deterministic rules, findings, verdicts, reports and the interactive `forensics analyze` view
 (with a read-only browser mirror). The GUI page comes later in phase 1. Of phase 3, this build can
-[train models](#models) but not yet score new activity with them.
+[train models and score new activity with them](#models) from the command line.
 
 ## Requirements
 
@@ -46,8 +46,12 @@ app-listener forensics
 ├── verdict FINDING benign|malicious|ignore-exe
 ├── model
 │   ├── review SNAPSHOT [--top N]          list a baseline's rarest episodes
-│   └── train SNAPSHOT [--name N] [--exclude EPISODE]...
-│                                          learn what is normal from a baseline
+│   ├── train SNAPSHOT [--name N] [--exclude EPISODE]...
+│   │                                      learn what is normal from a baseline
+│   ├── ls                                 list the stored models and what the loaded one is doing
+│   ├── load MODEL                         score new activity with a model
+│   ├── unload MODEL                       stop scoring with it
+│   └── rm MODEL                           remove a stored model
 └── report
     ├── finding ID --format F -o FILE
     ├── episode ID --dataset D --format F -o FILE
@@ -187,8 +191,9 @@ sudo app-listener forensics findings ls --since 7d --severity high
 | `--since T` | Only findings from this time on: RFC 3339 (`2026-12-18T10:00:00+02:00`), a local date (`2026-12-18`) or a span back from now (`24h`, `7d`). |
 | `--severity S` | Only findings of at least this severity: `low`, `medium`, `high`, `critical`. |
 
-Each row shows the finding's id, the start time of its episode, severity, source (`rule`, later
-`model`), verdict (`benign` in green, `malicious` in red, `ignore-exe` in grey, `unmarked` in yellow
+Each row shows the finding's id, the start time of its episode, severity, source (`rule`,
+`model` or both), score (the highest percentile a [model](#scoring-new-activity) gave its episode, `-`
+without one), verdict (`benign` in green, `malicious` in red, `ignore-exe` in grey, `unmarked` in yellow
 when writing to a terminal) and its title, named after the program's executable. Verdict sits before
 title so long titles never push verdicts off-screen. Paths, names and process names in the output come
 from the monitored programs, so control characters in them are shown as `?`.
@@ -218,7 +223,9 @@ Pass a single finding id, an inclusive `start..end` range, or comma-separated id
 `benign`, `malicious` or `ignore-exe`. Only `ignore-exe` changes what is raised: no more findings
 whose acting executable is that one (by inode: a replaced binary at the same path is not ignored),
 within the same dataset. `benign` and `malicious` are your assessment, stored with the finding; they
-suppress nothing.
+suppress nothing. On a finding only a model raised, `ignore-exe` ignores the program that
+touched the protected file or was denied (without one, the program behind the first reason), not
+every program it names.
 
 Verdicts are optional. The [models](#models) learn from the baseline and need no labels. A verdict
 does not keep an episode out of a training: `model train --exclude` does.
@@ -335,13 +342,13 @@ is refused, so a planted link cannot redirect the root write.
 
 The rules know a few attack shapes. The models know what is usual on this machine, so that something
 unusual can be raised even when no rule describes it. They learn from a dataset's baseline and need
-no labels. This build trains and stores them; scoring new activity with one comes in a later release,
-so for now a trained model raises no finding.
+no labels. A trained model does nothing until you load it.
 
 ```bash
 sudo app-listener forensics dataset ls                      # the HASH column names a snapshot
 sudo app-listener forensics model review 3fa9c1d2           # what stands out in its baseline?
 sudo app-listener forensics model train 3fa9c1d2 --name laptop --exclude 'EPISODE'
+sudo app-listener forensics model load laptop               # score new activity with it
 ```
 
 A **snapshot** is a dataset up to one sealed segment, named by that segment's hash (or at least its
@@ -380,14 +387,60 @@ learn. The first tenth of the baseline, when everything was new, doesn't train t
   [a jailed worker](daemon.md#the-model-workers). Ctrl-C stops it and stores nothing. One review or
   training runs at a time. A dataset can go on collecting meanwhile.
 - It needs at least 32 episodes to learn from and 20 to calibrate on. Under a day of baseline it
-  warns: whatever that day didn't show will look unusual, and the expected rate is a guess. A week
-  of normal use is a better start.
+  warns: whatever that day didn't show will look unusual, and the expected rate is a guess. With
+  the default budget of 3 findings a day it also warns under 1.7 days: the newest fifth is then too
+  short to allow a single finding, so the threshold ends up at the highest score seen there and little
+  is raised. A week of normal use is a better start.
 - Past 200000 episodes to learn from or 50000 to calibrate on, a random subset is used, and `train`
   says so.
 - Without `--name`, the model is named after the dataset and the snapshot. A name can't be reused.
 - A model is stored only after a scoring worker has scored an episode with it.
 - The same snapshot and exclusions give the same model on the same machine and version, as long as
   what the daemon knows about the programs (whitelist state, placement) hasn't changed.
+
+### Scoring new activity
+
+```bash
+sudo app-listener forensics model load laptop
+sudo app-listener forensics model ls
+```
+
+`MODEL` is a model's name, or at least the first 8 digits of its hash. One model is loaded at a time;
+loading another replaces it. It stays loaded across daemon restarts until `model unload`.
+
+- **What is scored.** Every episode of the collecting dataset's detection phase that starts after the
+  load. The baseline is never scored, and neither is what was recorded before the load.
+- **What it is judged against.** The baseline the model learned from, without the episodes you
+  excluded, whichever dataset is collecting. So the model's dataset must still exist, and
+  `dataset rm` refuses it while the model is loaded. After a load or a daemon start the daemon reads
+  and verifies that baseline in the background, which takes minutes for a week of activity;
+  episodes wait meanwhile.
+- **When.** Once an episode is over: about two minutes after a short command ends, and after its
+  10 minute window for a program that keeps running. `dataset stop` also scores what is still open.
+- **What it raises.** An episode above the threshold becomes a finding with source `model`, which
+  lists each model's percentile and the strongest reasons, with the records behind them. Its
+  severity is `medium` if the episode read a protected file or was denied something, else `low`:
+  unusual is not malicious. If a rule raised a finding for the same activity, the scores and reasons
+  are added to that one and its severity stays.
+- **Repeats.** One finding per program and hour, like the rules. Later ones are counted on it, unless
+  they are more severe: those raise their own. The program is the first one that touched the protected
+  file or was denied, skipping those already ignored or reported so that they can't hide another. If
+  none did, it is the one behind the first reason.
+- **Episodes that can't be scored.** An episode that crashes the scorer, or takes too long, becomes a
+  `low` finding that says so, since a program could try to hide that way.
+
+`model ls` shows how many episodes the model put above its threshold in the last 7 days, next to how
+many its calibration expects. Far more than expected means the baseline no longer matches how you use
+the machine: collect a new one and train again. STATUS is one of:
+
+| Status | Meaning |
+|---|---|
+| `not loaded` | Stored only. |
+| `reading its baseline` | Loaded; episodes wait until the baseline is read. |
+| `scoring` | Loaded and scoring. |
+| `idle` | Loaded, but no detection activity is coming in (no dataset collects, or one is in its baseline). |
+| `not scoring` | The scorer can't run now. The line below the table says why. The episodes are kept and tried again every minute; what is over 24 hours old by then is skipped, and `model ls` says so. |
+| `unusable` | The stored model or its baseline doesn't verify, or belongs to another feature version. Nothing is scored. Unload it and train again. |
 
 ## Features
 

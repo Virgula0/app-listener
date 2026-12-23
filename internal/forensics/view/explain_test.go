@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
 )
 
 func TestExplain_BlocksKeepEvidenceAndLabels(t *testing.T) {
@@ -47,5 +48,28 @@ func TestEvidence_LocalThenMissing(t *testing.T) {
 	found, missing := Evidence(f, []int64{8, 6, 999})
 	if len(found) != 2 || found[0].ID != 6 || found[1].ID != 8 || !slices.Equal(missing, []int64{999}) {
 		t.Fatalf("found %v missing %v", found, missing)
+	}
+}
+
+// A model's reasons stand apart from the rules', under the model and its scores.
+func TestExplain_ModelBlock(t *testing.T) {
+	f := &doc.Finding{Score: 0.997, Sources: []doc.Source{doc.SourceRule, doc.SourceModel},
+		Model: &doc.ModelScore{Name: "base", Hash: "abcdef0123456789", Threshold: 0.99, Scores: []doc.KindScore{
+			{Kind: "rarity", Raw: 12, Percentile: 0.997}, {Kind: "ae", Raw: 3, Percentile: 0.5}}},
+		Reasons: []doc.Reason{{Source: doc.SourceRule, Text: "a rule"}, {Source: doc.SourceModel, Text: "a model", Evidence: []int64{4}}}}
+	blocks := Explain(f)
+	if len(blocks) != 2 || blocks[0].Title != BlockReasons || len(blocks[0].Lines) != 1 || blocks[1].Title != BlockModel {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	got := blocks[1].Lines
+	if want := "model base (abcdef012345): rarity p99.7, ae p50, threshold p99"; len(got) != 2 || got[0].Text != want {
+		t.Errorf("lines = %+v, want %q first", got, want)
+	}
+	if got[1].Text != "a model" || !slices.Equal(got[1].Evidence, []int64{4}) {
+		t.Errorf("reason = %+v", got[1])
+	}
+	f.Model = &doc.ModelScore{Name: "base", Hash: "ab", Unscored: "it crashed"}
+	if got := Explain(f)[1].Lines[0].Text; got != "model base (ab): not scored" {
+		t.Errorf("unscored: %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 package forensics
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -70,4 +71,48 @@ func TestModel_RefusesBadTop(t *testing.T) {
 		require.Error(t, err, top)
 	}
 	require.Zero(t, d.prompts, "the password was asked before the flags were checked")
+}
+
+func TestModelLs_Output(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	card := model.Card{Dataset: "d1", Threshold: 0.99123, ExpectedPerDay: 2.96}
+	resp := wire.Response{Models: []wire.ModelRow{
+		{ModelInfo: store.ModelInfo{Name: "old", Hash: "00112233445566778899", Card: card, Created: at}},
+		{ModelInfo: store.ModelInfo{Name: "lap\x1btop", Hash: "aabbccddeeff00112233", Card: card, Created: at, Loaded: true},
+			State: wire.ModelStalled, Detail: "no\nLandlock", Alerts: 4},
+	}}
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &resp, "" })
+	out, _, err := runCmd("model", "ls")
+	require.NoError(t, err)
+	require.Equal(t, []*wire.Request{{Op: wire.OpModelLs}}, d.wait())
+	table, detail, _ := strings.Cut(out, "\n\n")
+	require.Equal(t, []string{
+		"NAME|HASH|DATASET|TRAINED|THRESHOLD|STATUS|FINDINGS 7D|EXPECTED 7D",
+		"old|001122334455|d1|2026-12-01 10:00:00|p99.123|not loaded|0|-",
+		"lap?top|aabbccddeeff|d1|2026-12-01 10:00:00|p99.123|not scoring|4|21",
+	}, columns(table))
+	require.Equal(t, "lap?top: no?Landlock\n", detail)
+
+	resp.Models = nil
+	out, _, err = runCmd("model", "ls")
+	require.NoError(t, err)
+	require.Equal(t, "no models\n", out)
+}
+
+func TestModel_OneModelVerbs(t *testing.T) {
+	info := &store.ModelInfo{Name: "m\x07", Hash: "aabbccddeeff00112233"}
+	for verb, want := range map[string]struct{ op, out string }{
+		"load":   {wire.OpModelLoad, "loaded model m? (aabbccddeeff): new activity is scored from now on\n"},
+		"unload": {wire.OpModelUnload, "unloaded model m? (aabbccddeeff): only the rules raise findings now\n"},
+		"rm":     {wire.OpModelRm, "removed model m? (aabbccddeeff)\n"},
+	} {
+		d := stubSystem(t, func(*wire.Request) (*wire.Response, string) {
+			return &wire.Response{Model: info, Notes: []string{"n\x07"}}, ""
+		})
+		out, errOut, err := runCmd("model", verb, "m")
+		require.NoError(t, err)
+		require.Equal(t, []*wire.Request{{Op: want.op, Model: "m"}}, d.wait())
+		require.Equal(t, want.out, out)
+		require.Equal(t, "note: n?\n", errOut)
+	}
 }

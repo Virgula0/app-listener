@@ -66,7 +66,8 @@ svg g.graph-edge.is-selected path.edge-line,svg g.graph-edge.is-connected path.e
 {{end}}</ul>{{if .FactsCollapsible}}</details>{{end}}
 
 <h2>Why unusual{{if .ReasonsCollapsible}}<span class="badge count">{{len .Reasons}}</span>{{end}}</h2>
-{{if .ReasonsCollapsible}}<details class="collapse"><summary>Show all {{len .Reasons}} reasons</summary>
+{{if .Model}}<p class="meta">{{.Model}} (percentiles among the episodes it was calibrated on)</p>
+{{end}}{{if .ReasonsCollapsible}}<details class="collapse"><summary>Show all {{len .Reasons}} reasons</summary>
 {{end}}<ul>
 {{range .Reasons}}<li><span class="meta">[{{.Source}}: {{.Detector}}]</span> {{.Text}}{{if .Window}} <span class="meta">({{.Window}})</span>{{end}}{{if .Evidence}} <span class="meta">evidence {{range .Evidence}}<a href="#r{{.}}">#{{.}}</a> {{end}}</span>{{end}}</li>
 {{end}}</ul>{{if .ReasonsCollapsible}}</details>{{end}}

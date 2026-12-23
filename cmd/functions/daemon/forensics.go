@@ -116,17 +116,18 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 		return nil, fmt.Errorf("forensics is disabled: %w", err)
 	}
 	f.st = st
+	scoring := models.New(&models.Config{Store: st, ExeContext: newExeContext, Scorer: f.scorer, Stop: f.scoring})
 	f.coll = collector.New(&collector.Config{
 		Store: st, Taps: daemonTaps, Engines: f.engines, BootID: bootID(), Resources: f.resourcePaths,
-		Analyze: analyzeRun, Tick: func() collector.Ticker { return analyzePulse.Subscribe() },
+		Analyze: analyzeRun, Score: scoring.Score, Tick: func() collector.Ticker { return analyzePulse.Subscribe() },
 		OnFinding: logFinding,
 	})
 	var analysis wire.Handler
 	if newAnalysis != nil {
 		analysis = newAnalysis(st)
 	}
-	f.h = newForensicsRouter(f.coll, analysis,
-		models.New(&models.Config{Store: st, ExeContext: newExeContext, Stop: f.scoring}))
+	scoring.Restore()
+	f.h = newForensicsRouter(f.coll, analysis, scoring)
 	return f.h, nil
 }
 
@@ -198,17 +199,18 @@ func bootID() string {
 	return strings.TrimSpace(string(b))
 }
 
-// forensicsRouter sends dataset_* ops to the collector, model_* ones to the trainer's handler and
+// forensicsRouter sends dataset_* ops to the collector, model_* ones to the models' handler and
 // every other op to the analysis service.
 type forensicsRouter struct {
-	dataset, analysis, training wire.Handler
+	dataset, analysis, scoring wire.Handler
 }
 
-func newForensicsRouter(dataset, analysis, training wire.Handler) wire.Handler {
-	return &forensicsRouter{dataset: dataset, analysis: analysis, training: training}
+func newForensicsRouter(dataset, analysis, scoring wire.Handler) wire.Handler {
+	return &forensicsRouter{dataset: dataset, analysis: analysis, scoring: scoring}
 }
 
-func isModelOp(op string) bool { return op == wire.OpModelReview || op == wire.OpModelTrain }
+// isFit: op takes minutes and changes nothing until it is done.
+func isFit(op string) bool { return op == wire.OpModelReview || op == wire.OpModelTrain }
 
 func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	switch req.Op {
@@ -217,8 +219,8 @@ func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.
 	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm,
 		wire.OpDatasetBaselineStop, wire.OpDatasetBaselineRestart, wire.OpDatasetStats:
 		return r.dataset.Handle(ctx, req)
-	case wire.OpModelReview, wire.OpModelTrain:
-		return r.training.Handle(ctx, req)
+	case wire.OpModelReview, wire.OpModelTrain, wire.OpModelLs, wire.OpModelLoad, wire.OpModelUnload, wire.OpModelRm:
+		return r.scoring.Handle(ctx, req)
 	}
 	if r.analysis == nil {
 		return nil, fmt.Errorf("%s: analysis is not available in this build", req.Op)
@@ -269,14 +271,14 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 	}
 }
 
-// handleForensics runs req. A model op ends once its client is gone (Ctrl-C); a dataset op finishes
+// handleForensics runs req. A review or training ends once its client is gone (Ctrl-C); a dataset op finishes
 // what it started.
 func handleForensics(conn net.Conn, h wire.Handler, req *wire.Request) (*wire.Response, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if req.Progress {
 		gone := func() {}
-		if isModelOp(req.Op) {
+		if isFit(req.Op) {
 			gone = cancel
 		}
 		ctx = forensics.WithProgress(ctx, progressWriter(conn, gone))

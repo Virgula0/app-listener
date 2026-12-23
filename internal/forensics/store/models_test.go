@@ -143,8 +143,8 @@ func TestModels_RemoveLoadedRefused(t *testing.T) {
 	if err := s.SetLoaded(ctx, m.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RemoveModel(ctx, m.ID); !errors.Is(err, ErrActive) {
-		t.Fatalf("remove loaded: %v, want ErrActive", err)
+	if err := s.RemoveModel(ctx, m.ID); !errors.Is(err, ErrLoaded) {
+		t.Fatalf("remove loaded: %v, want ErrLoaded", err)
 	}
 	if err := s.SetLoaded(ctx, m.ID, false); err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestMigrateV4_AddsModelsKeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE models`, `PRAGMA user_version = 3`} {
+	for _, q := range []string{`DROP TABLE models`, `DROP TABLE scoring`, `PRAGMA user_version = 3`} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			db.Close()
 			t.Fatalf("%s: %v", q, err)

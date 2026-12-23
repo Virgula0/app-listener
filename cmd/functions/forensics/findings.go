@@ -215,7 +215,7 @@ func renderFindingsTable(w io.Writer, findings []*doc.Finding, colored bool) err
 	tw := tabwriter.NewWriter(w, 0, 8, colGap, ' ', 0)
 	// Place VERDICT before TITLE (last column, un-tabbed after VERDICT) so long titles never push
 	// VERDICT off-screen and ANSI color codes never skew tabwriter alignment.
-	fmt.Fprintf(tw, "ID\tTIME\tSEVERITY\tSOURCE\tVERDICT%sTITLE\n",
+	fmt.Fprintf(tw, "ID\tTIME\tSEVERITY\tSOURCE\tSCORE\tVERDICT%sTITLE\n",
 		strings.Repeat(" ", verdictW-len("VERDICT")+colGap))
 	for _, r := range rows {
 		f := r.f
@@ -224,8 +224,8 @@ func renderFindingsTable(w io.Writer, findings []*doc.Finding, colored bool) err
 			srcs[i] = string(s)
 		}
 		pad := strings.Repeat(" ", verdictW-utf8.RuneCountInString(r.plain)+colGap)
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s%s%s\n", f.ID, time.Unix(0, f.Episode.Start).Local().Format(time.DateTime),
-			clean(string(f.Severity)), clean(strings.Join(srcs, ",")), r.styled, pad, clean(findingTitle(f)))
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s%s%s\n", f.ID, time.Unix(0, f.Episode.Start).Local().Format(time.DateTime),
+			clean(string(f.Severity)), clean(strings.Join(srcs, ",")), view.ListRowOf(f).Score, r.styled, pad, clean(findingTitle(f)))
 	}
 	return tw.Flush()
 }

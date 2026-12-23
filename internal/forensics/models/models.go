@@ -1,5 +1,6 @@
 // Package models serves the control socket's model ops: it streams a sealed snapshot's episodes to
-// the jailed trainer, and words, checks and stores what comes back.
+// the jailed trainer, and words, checks and stores what comes back. With a stored model loaded it
+// scores the collecting dataset's new episodes (live.go).
 package models
 
 import (
@@ -21,6 +22,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/analyze"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/episode"
 	"github.com/Virgula0/app-listener/internal/forensics/explain"
@@ -48,22 +50,32 @@ const (
 // others is what a rare episode's reasons compare it with.
 const others = "the snapshot's other episodes"
 
-// Store is what training reads and writes.
+// Store is what training and scoring read and write.
 type Store interface {
+	analyze.ModelStore
 	store.SnapshotStore
 	store.ModelStore
-	Records(ctx context.Context, q store.Query) ([]forensics.Record, error)
+}
+
+// Scorer runs a model in a jailed worker (*scorer.Client).
+type Scorer interface {
+	Score(ctx context.Context, m *model.Container, s []model.Sample) []scorer.Result
+	// Check is why m can't score on this host.
+	Check(ctx context.Context, m *model.Container) error
 }
 
 type Config struct {
 	Store Store
 	// ExeContext, one per run, may be nil (see features.Input.Context).
 	ExeContext func() features.ExeContext
-	// Stop ends the running op when done (the daemon shuts down); nil: never.
+	// Scorer scores live episodes; nil: a new client.
+	Scorer Scorer
+	// Stop ends the running op and live scoring when done (the daemon shuts down); nil: never.
 	Stop context.Context //nolint:containedctx // the service's lifetime, not a request's
 }
 
-// Handler serves OpModelReview and OpModelTrain, one at a time: each takes minutes and gigabytes.
+// Handler serves the model ops, a review or training one at a time: each takes minutes and
+// gigabytes.
 type Handler struct {
 	st      Store
 	exeCtx  func() features.ExeContext
@@ -72,8 +84,10 @@ type Handler struct {
 		Run(ctx context.Context, p *trainer.Params, feed trainer.Feed) (*trainer.Outcome, error)
 	}
 	score     func(ctx context.Context, m *model.Container, s []model.Sample) []scorer.Result
+	check     func(ctx context.Context, m *model.Container) error
 	heartbeat time.Duration
 	busy      sync.Mutex
+	live      *live
 }
 
 var _ wire.Handler = (*Handler)(nil)
@@ -84,13 +98,35 @@ func New(cfg *Config) *Handler {
 	if h.stop == nil {
 		h.stop = context.Background()
 	}
+	sc := cfg.Scorer
+	if sc == nil {
+		sc = scorer.New(nil)
+	}
+	h.check = sc.Check
+	h.live = &live{st: h.st, exeCtx: h.exeCtx, stop: h.stop, score: sc.Score,
+		now: func() int64 { return time.Now().UnixNano() }}
 	return h
 }
 
 func (h *Handler) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
-	if req.Op != wire.OpModelReview && req.Op != wire.OpModelTrain {
-		return nil, fmt.Errorf("unknown model op %q", req.Op)
+	switch req.Op {
+	case wire.OpModelReview, wire.OpModelTrain:
+		return h.fit(ctx, req)
+	case wire.OpModelLs:
+		return h.list(ctx)
 	}
+	op, ok := map[string]func(context.Context, string) (*wire.Response, error){
+		wire.OpModelLoad: h.load, wire.OpModelUnload: h.unload, wire.OpModelRm: h.remove}[req.Op]
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("unknown model op %q", req.Op)
+	case req.Model == "":
+		return nil, errors.New("which model? give its name or 8 or more digits of its hash")
+	}
+	return op(ctx, req.Model)
+}
+
+func (h *Handler) fit(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	if req.Top < 0 || req.Top > trainer.MaxTop {
 		return nil, fmt.Errorf("can't list %d episodes (at most %d)", req.Top, trainer.MaxTop)
 	}
@@ -101,7 +137,7 @@ func (h *Handler) Handle(ctx context.Context, req *wire.Request) (*wire.Response
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(h.stop, cancel)()
-	ctx, quiet := h.repeatProgress(ctx)
+	ctx, quiet := h.repeatProgress(ctx, "starting")
 	defer quiet()
 
 	r := &run{Handler: h, req: req}
@@ -127,9 +163,9 @@ func (h *Handler) Handle(ctx context.Context, req *wire.Request) (*wire.Response
 
 // repeatProgress repeats ctx's last progress report every heartbeat until quiet returns: a fit is
 // silent for minutes, and only a write shows that the client is still there.
-func (h *Handler) repeatProgress(outer context.Context) (ctx context.Context, quiet func()) {
+func (h *Handler) repeatProgress(outer context.Context, first string) (ctx context.Context, quiet func()) {
 	var mu sync.Mutex
-	last := forensics.Progress{Stage: "starting"}
+	last := forensics.Progress{Stage: first}
 	ctx = forensics.WithProgress(outer, func(p forensics.Progress) {
 		mu.Lock()
 		last = p
@@ -271,10 +307,12 @@ func (r *run) rare(ctx context.Context, list []trainer.Rare) ([]wire.Rare, error
 		}
 		w := wire.Rare{Episode: ep.Episode.ID, Start: ep.Episode.Start, End: ep.Episode.End, Score: list[i].Fused,
 			Lineage: explain.Lineage(&ep.Episode, ep.Around, episode.Opening(&ep.Episode))}
+		// Its vector was not judged against the baseline (model.Rebuilt), so no value is stated.
+		named := model.Sample{Names: ep.Sample.Names}
 		for j := range list[i].Scores {
 			if s := &list[i].Scores[j]; s.Percentile > 0 {
 				for k := range s.Why[:min(len(s.Why), maxReasons)] {
-					w.Reasons = append(w.Reasons, explain.ModelReason(&s.Why[k], ep.Sample.Names, others))
+					w.Reasons = append(w.Reasons, explain.ModelReason(&s.Why[k], &named, others))
 				}
 			}
 		}
@@ -329,6 +367,10 @@ func (r *run) notes(out *trainer.Outcome) []string {
 	if c := r.snap.Collected(); c < day {
 		add("the baseline covers %s, under a day: what it hasn't seen yet will look unusual, and the expected rate is a guess",
 			c.Round(time.Second))
+	}
+	if p := &r.params; !p.Review && p.PerDay*p.HeldOutDays < 1 {
+		add("the newest fifth of the baseline sets the threshold and is too short to allow even one of the %.0f findings a day: "+
+			"little will be raised; with this alert budget collect at least %.1f days", p.PerDay, 1/(p.PerDay*heldOutShare))
 	}
 	if kept := out.Fitted + out.HeldOut; !r.params.Review && kept < out.Sent {
 		add("only %d of the %d episodes were used (a random subset)", kept, out.Sent)

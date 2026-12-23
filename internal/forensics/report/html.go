@@ -52,9 +52,11 @@ type htmlView struct {
 	Edges                                        []edgeView
 	// FeatureSchema is 0 without features.
 	FeatureSchema int
-	Features      []featureView
-	ScriptCSP     string
-	Script        template.JS
+	// Model is "" when no model judged the episode.
+	Model     string
+	Features  []featureView
+	ScriptCSP string
+	Script    template.JS
 }
 
 type featureView struct{ Name, Group, Raw, Value string }
@@ -133,6 +135,9 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 			Hook: shown(e.Hook), Reason: shown(e.Reason), First: wallUTC(e.FirstTS),
 			Last: wallUTC(e.LastTS), Count: strconv.FormatUint(e.Count, 10),
 			Bytes: bytesText(e.Bytes, e.BytesKnown), Events: e.Events})
+	}
+	if f.Model != nil {
+		v.Model = shown(f.Model.String())
 	}
 	if f.Features != nil {
 		v.FeatureSchema = f.Features.Schema
@@ -240,6 +245,9 @@ func scoreText(sources []doc.Source, score float64) string {
 	if !slices.Contains(sources, doc.SourceModel) {
 		return "rule-only (no model score)"
 	}
+	if score == 0 {
+		return "none (the model could not score it)"
+	}
 	return strconv.FormatFloat(score, 'f', -1, 64) + " (percentile, not a verdict)"
 }
 
@@ -247,7 +255,7 @@ func repeatsText(n int, last int64) string {
 	if n == 0 {
 		return ""
 	}
-	return strconv.Itoa(n) + " similar hit(s) of the same rule and exe grouped here, the last at " + wallUTC(last)
+	return strconv.Itoa(n) + " similar hit(s) of the same detector and exe grouped here, the last at " + wallUTC(last)
 }
 
 func verdictText(v doc.Verdict) string {

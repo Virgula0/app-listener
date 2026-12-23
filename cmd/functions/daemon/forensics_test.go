@@ -442,12 +442,13 @@ func TestControl_ClientGoneCancelsTraining(t *testing.T) {
 func TestForensicsRouter_ModelOps(t *testing.T) {
 	models := &countingHandler{}
 	r := newForensicsRouter(nil, nil, models)
-	for _, op := range []string{wire.OpModelTrain, wire.OpModelReview} {
+	ops := []string{wire.OpModelTrain, wire.OpModelReview, wire.OpModelLs, wire.OpModelLoad, wire.OpModelUnload, wire.OpModelRm}
+	for _, op := range ops {
 		if _, err := r.Handle(context.Background(), &wire.Request{Op: op}); err != nil {
 			t.Error(err)
 		}
 	}
-	if models.calls.Load() != 2 {
+	if int(models.calls.Load()) != len(ops) {
 		t.Errorf("%d model ops reached the handler", models.calls.Load())
 	}
 }

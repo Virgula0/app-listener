@@ -249,6 +249,9 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 		if open > 0 && !dropOpen {
 			return fmt.Errorf("dataset %s: %w", id, ErrActive)
 		}
+		if err := refuseLoaded(ctx, tx, id); err != nil {
+			return err
+		}
 		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE `+inDataset, id).Scan(&total)
 	})
 	if err != nil {
@@ -276,6 +279,7 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 			`DELETE FROM strings WHERE ` + inDataset,
 			`DELETE FROM segments WHERE dataset = ?`,
 			`DELETE FROM active_dataset WHERE dataset = ?`,
+			`DELETE FROM scoring WHERE dataset = ?`,
 			`DELETE FROM datasets WHERE id = ?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, id); err != nil {
@@ -284,6 +288,20 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 		}
 		return nil
 	})
+}
+
+// refuseLoaded: the loaded model judges against its dataset's baseline.
+func refuseLoaded(ctx context.Context, tx *sql.Tx, dataset string) error {
+	var name string
+	err := tx.QueryRowContext(ctx, `SELECT name FROM models WHERE loaded = 1 AND json_extract(card, '$.dataset') = ?`,
+		dataset).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("dataset %s: the loaded model %s judges against its baseline: %w", dataset, name, ErrLoaded)
 }
 
 func (s *DB) removeRecordBatch(ctx context.Context, id string) (int64, error) {

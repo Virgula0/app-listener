@@ -36,13 +36,15 @@ type ModelStore interface {
 	// SaveModel stores blob under its card's name once it decodes on this binary's schema.
 	SaveModel(ctx context.Context, blob []byte) (ModelInfo, error)
 	Models(ctx context.Context) ([]ModelInfo, error)
+	// FindModel is ref's metadata (see OpenModel) without verifying the model.
+	FindModel(ctx context.Context, ref string) (ModelInfo, error)
 	// OpenModel verifies and decodes the model named ref, or whose hash starts with ref (>= 8 hex).
 	OpenModel(ctx context.Context, ref string) (ModelInfo, *model.Container, error)
 	// LoadedModel is the model the daemon scores with; ErrNotFound when none is loaded.
 	LoadedModel(ctx context.Context) (ModelInfo, *model.Container, error)
 	// SetLoaded marks id loaded (unloading any other: one model scores) or unloads it.
 	SetLoaded(ctx context.Context, id int64, loaded bool) error
-	// RemoveModel deletes id; ErrActive while it is loaded.
+	// RemoveModel deletes id; ErrLoaded while it is loaded.
 	RemoveModel(ctx context.Context, id int64) error
 }
 
@@ -121,6 +123,14 @@ func (s *DB) Models(ctx context.Context) ([]ModelInfo, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+func (s *DB) FindModel(ctx context.Context, ref string) (ModelInfo, error) {
+	id, err := s.modelID(ctx, ref)
+	if err != nil {
+		return ModelInfo{}, err
+	}
+	return scanModel(s.db.QueryRowContext(ctx, `SELECT `+modelCols+` FROM models WHERE id = ?`, id))
 }
 
 func (s *DB) OpenModel(ctx context.Context, ref string) (ModelInfo, *model.Container, error) {
@@ -204,6 +214,10 @@ func (s *DB) SetLoaded(ctx context.Context, id int64, loaded bool) error {
 		if n == 0 {
 			return fmt.Errorf("model %d: %w", id, ErrNotFound)
 		}
+		// The next model scores from its own load on.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM scoring`); err != nil {
+			return err
+		}
 		if !loaded {
 			_, err := tx.ExecContext(ctx, `UPDATE models SET loaded = 0 WHERE id = ?`, id)
 			return err
@@ -226,7 +240,7 @@ func (s *DB) RemoveModel(ctx context.Context, id int64) error {
 		case err != nil:
 			return err
 		case loaded == 1:
-			return fmt.Errorf("model %d is loaded: unload it first: %w", id, ErrActive)
+			return fmt.Errorf("model %d is loaded: %w", id, ErrLoaded)
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM models WHERE id = ?`, id)
 		return err

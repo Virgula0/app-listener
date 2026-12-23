@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/trainer"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
@@ -20,7 +23,7 @@ const flagExclude = "exclude"
 func newModelCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "model",
-		Short: "Learn what is normal from a dataset's baseline",
+		Short: "Learn what is normal from a dataset's baseline, and score new activity",
 		Args:  cobra.NoArgs,
 	}
 	review := &cobra.Command{
@@ -52,8 +55,87 @@ Review it first. Ctrl-C stops the training.`,
 	}
 	train.Flags().String(flagName, "", "Name of the model (default: the dataset's name and the snapshot's hash)")
 	train.Flags().StringArray(flagExclude, nil, "Leave this episode out (an id from model review; repeatable)")
-	c.AddCommand(review, train)
+	c.AddCommand(review, train, newModelLsCmd())
+	for _, v := range []struct{ use, short, long, op, done string }{
+		{"load MODEL", "Score new activity with a model",
+			`Have the daemon score new activity of the collecting dataset with MODEL, in
+place of any model loaded before. An episode it finds unusual becomes a
+finding. The model stays loaded across restarts of the daemon.`, wire.OpModelLoad,
+			"loaded model %s (%.12s): new activity is scored from now on\n"},
+		{"unload MODEL", "Stop scoring with a model", "Stop scoring with MODEL. It stays stored, and the rules go on.",
+			wire.OpModelUnload, "unloaded model %s (%.12s): only the rules raise findings now\n"},
+		{"rm MODEL", "Remove a stored model", "Remove a stored model. Its findings stay. A loaded one is refused.",
+			wire.OpModelRm, "removed model %s (%.12s)\n"},
+	} {
+		c.AddCommand(&cobra.Command{Use: v.use, Short: v.short, Args: oneModel,
+			Long: v.long + "\n\nMODEL is a name from model ls, or at least 8 digits of the hash.",
+			RunE: func(cmd *cobra.Command, args []string) error { return runOneModel(cmd, v.op, args[0], v.done) }})
+	}
 	return c
+}
+
+func newModelLsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ls",
+		Short: "List the stored models and what the loaded one is doing",
+		Args:  cobra.NoArgs,
+		RunE:  runModelLs,
+	}
+}
+
+func oneModel(cmd *cobra.Command, args []string) error {
+	if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+		return err
+	}
+	if args[0] == "" {
+		return errors.New("the model's name is empty")
+	}
+	return nil
+}
+
+func runOneModel(cmd *cobra.Command, op, ref, done string) error {
+	resp, err := exchange(cmd, &wire.Request{Op: op, Model: ref})
+	if err != nil {
+		return err
+	}
+	if resp.Model == nil {
+		return errors.New("the daemon answered without the model")
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), done, clean(resp.Model.Name), clean(resp.Model.Hash))
+	return nil
+}
+
+func runModelLs(cmd *cobra.Command, _ []string) error {
+	resp, err := exchange(cmd, &wire.Request{Op: wire.OpModelLs})
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if len(resp.Models) == 0 {
+		fmt.Fprintln(out, "no models")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 8, 2, ' ', 0)
+	fmt.Fprintf(tw, "NAME\tHASH\tDATASET\tTRAINED\tTHRESHOLD\tSTATUS\tFINDINGS %[1]dD\tEXPECTED %[1]dD\n", wire.AlertDays)
+	detail := ""
+	for i := range resp.Models {
+		m := &resp.Models[i]
+		status, expected := "not loaded", "-"
+		if m.Loaded {
+			status = clean(m.State)
+			expected = strconv.FormatFloat(m.Card.ExpectedPerDay*wire.AlertDays, 'f', 0, 64)
+			if m.Detail != "" {
+				detail = fmt.Sprintf("\n%s: %s\n", clean(m.Name), clean(m.Detail))
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%.12s\t%s\t%s\t%s\t%s\t%d\t%s\n", clean(m.Name), clean(m.Hash), clean(m.Card.Dataset),
+			m.Created.Local().Format(time.DateTime), doc.PercentileText(m.Card.Threshold), status, m.Alerts, expected)
+	}
+	if e := tw.Flush(); e != nil {
+		return e
+	}
+	_, err = fmt.Fprint(out, detail)
+	return err
 }
 
 func runModelReview(cmd *cobra.Command, args []string) error {

@@ -22,6 +22,9 @@ edge,proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000,file/259:52011,DE
 edge,file/259:52011,resource/ssh,READ,allowed,,,1797076987120000000,1797076987120000000,1,411,true,105
 edge,proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000,endpoint/1.2.3.4:443/6,CONNECT,allowed,,,1797076987390000000,1797076987390000000,1,0,false,109
 edge,proc/6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f/4102/9200000000,endpoint/1.2.3.4:443/6,SEND,allowed,,,1797076987402000000,1797076987402000000,1,4100,true,110
+table,name,hash,threshold,kind,raw,percentile,unscored
+model,base,5f0c1d2e3a4b5c6d,0.99,rarity,12.5,0.997,
+model,base,5f0c1d2e3a4b5c6d,0.99,ae,0.31,0.62,
 table,name,group,raw,value
 feature,secret_bytes_read,file,411,6.0210233
 feature,read_to_send_ms,causal,282,5.645447

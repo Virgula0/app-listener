@@ -35,7 +35,7 @@ func TestForensicsCmd_Tree(t *testing.T) {
 	require.Equal(t, []string{"restart", "stop"}, subNames(find(t, root, "dataset", "baseline")))
 	require.Equal(t, []string{"ls"}, subNames(find(t, root, "findings")))
 	require.Equal(t, []string{"dataset", "episode", "finding"}, subNames(find(t, root, "report")))
-	require.Equal(t, []string{"review", "train"}, subNames(find(t, root, "model")))
+	require.Equal(t, []string{"load", "ls", "review", "rm", "train", "unload"}, subNames(find(t, root, "model")))
 
 	args := []struct {
 		path []string
@@ -51,6 +51,10 @@ func TestForensicsCmd_Tree(t *testing.T) {
 		{[]string{"dataset", "rm"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"model", "review"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"model", "train"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
+		{[]string{"model", "ls"}, [][]string{nil}, [][]string{{"x"}}},
+		{[]string{"model", "load"}, [][]string{{"laptop"}}, [][]string{nil, {""}, {"a", "b"}}},
+		{[]string{"model", "unload"}, [][]string{{"laptop"}}, [][]string{nil, {""}, {"a", "b"}}},
+		{[]string{"model", "rm"}, [][]string{{"laptop"}}, [][]string{nil, {""}, {"a", "b"}}},
 		{[]string{"findings", "ls"}, [][]string{nil}, [][]string{{"x"}}},
 		{
 			[]string{"verdict"},

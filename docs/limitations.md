@@ -373,8 +373,15 @@ can and can't see is in [forensics limitations](forensics.md#limitations).
   short baseline misses what you do rarely, and calibrates poorly.
 - **Models need Landlock and seccomp.** [Their workers](daemon.md#the-model-workers) refuse to start
   without both, so a kernel whose `lsm=` list leaves out `landlock` gets no training and no model
-  scores. Another process running as uid 65534 (`nobody`) or root can kill the worker; the episodes
+  scores. `model load` then refuses and says why. Another process running as uid 65534 (`nobody`) or root can kill the worker; the episodes
   it was scoring are then reported as unscored.
+
+- **A loaded model scores what was recorded, minutes later.** An episode is judged once it is over, so
+  a model never stops anything. A slow attacker who spreads the work over many small, ordinary
+  episodes can stay below the threshold. One program raises at most one finding an hour from the
+  model; later episodes are counted on it, so read the count too.
+- **A restart within a minute of `model load`** can skip the activity in between: the position is
+  saved at the first scoring run after the load.
 
 ## Project status
 

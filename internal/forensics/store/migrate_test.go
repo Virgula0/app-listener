@@ -151,7 +151,7 @@ func TestMigrateV5_BackfillsActiveFromOpenSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE active_dataset`, `PRAGMA user_version = 4`} {
+	for _, q := range []string{`DROP TABLE active_dataset`, `DROP TABLE scoring`, `PRAGMA user_version = 4`} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			db.Close()
 			t.Fatal(err)

@@ -248,6 +248,9 @@ func TestTrain_StoresTheModelWithItsCard(t *testing.T) {
 	if p.Review || p.PerDay != 4 || p.Split <= p.Warm || p.Warm <= 0 || p.HeldOutDays <= 0 {
 		t.Errorf("params = %+v", p)
 	}
+	if !slices.ContainsFunc(resp.Notes, func(n string) bool { return strings.Contains(n, "little will be raised") }) {
+		t.Errorf("notes %q do not say that the budget allows nothing in the held-out time", resp.Notes)
+	}
 	if !slices.ContainsFunc(resp.Notes, func(n string) bool { return strings.Contains(n, "under a day") }) {
 		t.Errorf("no note on the short baseline: %q", resp.Notes)
 	}

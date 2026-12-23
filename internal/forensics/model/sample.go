@@ -141,13 +141,19 @@ func exeTag(k forensics.InodeKey) string { return "exe:" + k.String() }
 
 // SampleOf builds in's sample: the only builder, shared by the trainer and the scorer.
 func SampleOf(in *features.Input, h *Hasher) Sample {
+	s := sampleOf(in, h, nil)
+	s.Vector = features.Extract(in)
+	return s
+}
+
+// sampleOf is in's sample without its vector; c may be nil.
+func sampleOf(in *features.Input, h *Hasher, c *citer) Sample {
 	classify := in.Classify
 	if classify == nil {
 		classify = graph.DefaultClassify
 	}
-	s := Sample{Episode: in.Episode.ID, Start: in.Episode.Start, End: in.Episode.End,
-		Vector: features.Extract(in), Names: map[uint64]string{}}
-	b := sampler{s: &s, in: in, hash: h, classify: classify, exeOf: map[forensics.ProcKey]forensics.InodeKey{},
+	s := Sample{Episode: in.Episode.ID, Start: in.Episode.Start, End: in.Episode.End, Names: map[uint64]string{}}
+	b := sampler{s: &s, cite: c, in: in, hash: h, classify: classify, exeOf: map[forensics.ProcKey]forensics.InodeKey{},
 		pathOf: map[forensics.InodeKey]string{}, seq: map[procExe]int{}, tuples: map[Tuple]uint32{}}
 	for i := range in.Records {
 		if r := &in.Records[i]; r.ExePath != "" && b.pathOf[r.Exe] == "" {
@@ -169,6 +175,7 @@ func SampleOf(in *features.Input, h *Hasher) Sample {
 
 type sampler struct {
 	s        *Sample
+	cite     *citer
 	in       *features.Input
 	hash     *Hasher
 	classify graph.ClassifyFunc
@@ -223,6 +230,7 @@ func (b *sampler) add(r *forensics.Record) {
 		return
 	}
 	t := Tuple{Exe: exe, Edge: uint8(edgeIndex[edge]), Object: obj} //nolint:gosec // < len(edgeOrder)
+	b.cite.tuple(t, r.ID)
 	b.tuples[t] += max(1, r.Count)
 }
 
@@ -236,6 +244,7 @@ func (b *sampler) token(r *forensics.Record, p forensics.ProcKey, exe uint64) {
 		b.s.Seqs = append(b.s.Seqs, Seq{Exe: exe})
 	}
 	sq := &b.s.Seqs[i]
+	b.cite.token(i, sq, tok, r.ID)
 	if n := len(sq.Tokens); n == 0 || sq.Tokens[n-1] != tok {
 		sq.Tokens = append(sq.Tokens, tok)
 	}

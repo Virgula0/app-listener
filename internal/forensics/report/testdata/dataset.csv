@@ -24,7 +24,9 @@ fact,4822,"sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read",all
 table,finding,source,detector,text,window_from,window_to,evidence
 reason,4821,rule,secret-read-then-new-endpoint,secret read then a connection to an endpoint never seen for this exe,1793534586000000000,1797076986000000000,105 109
 reason,4821,rule,three-bypass-classes,3 distinct bypass-class hooks denied,0,0,106 107 108
+reason,4821,model,rarity,/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes,1793534586000000000,1797076986000000000,109
 reason,4822,rule,secret-read-then-new-endpoint,secret read then a connection to an endpoint never seen for this exe,1793534586000000000,1797076986000000000,105 109
 reason,4822,rule,three-bypass-classes,3 distinct bypass-class hooks denied,0,0,106 107 108
+reason,4822,model,rarity,/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes,1793534586000000000,1797076986000000000,109
 table,text
 note,truncated: showing the newest 2 findings

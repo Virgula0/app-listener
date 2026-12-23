@@ -135,6 +135,18 @@
             107,
             108
           ]
+        },
+        {
+          "source": "model",
+          "detector": "rarity",
+          "text": "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes",
+          "window": {
+            "from": 1793534586000000000,
+            "to": 1797076986000000000
+          },
+          "evidence": [
+            109
+          ]
         }
       ]
     },
@@ -206,6 +218,18 @@
             106,
             107,
             108
+          ]
+        },
+        {
+          "source": "model",
+          "detector": "rarity",
+          "text": "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes",
+          "window": {
+            "from": 1793534586000000000,
+            "to": 1797076986000000000
+          },
+          "evidence": [
+            109
           ]
         }
       ],

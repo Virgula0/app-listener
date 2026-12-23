@@ -64,6 +64,10 @@ app-listener
 │   ├── verdict FINDING benign|malicious|ignore-exe
 │   ├── model review SNAPSHOT [--top N] a baseline's rarest episodes
 │   ├── model train SNAPSHOT [--name N] [--exclude EPISODE]...
+│   ├── model ls                        stored models, with the loaded one's status
+│   ├── model load MODEL                score new activity with it
+│   ├── model unload MODEL
+│   ├── model rm MODEL
 │   ├── report finding ID --format F -o FILE
 │   ├── report episode ID --dataset D --format F -o FILE
 │   └── report dataset ID --format F -o FILE

@@ -14,7 +14,7 @@ import (
 )
 
 // SchemaVersion is the migration level Open brings the database to.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 var (
 	ErrNotFound = errors.New("forensics: not found")
@@ -24,6 +24,8 @@ var (
 	ErrIntegrity = errors.New("forensics: integrity check failed")
 	// ErrActive: an operation needing no open segment found one (or the reverse).
 	ErrActive = errors.New("forensics: a segment is already open")
+	// ErrLoaded: the model scoring needs what the operation would remove.
+	ErrLoaded = errors.New("unload it first (forensics model unload)")
 )
 
 // Phase is what a segment's records are for: the baseline (what normal looks like, assumed clean)
@@ -170,7 +172,7 @@ type Store interface {
 	Dataset(ctx context.Context, id string) (Dataset, error)
 	// RemoveDataset deletes the dataset with everything recorded in it. An open segment refuses
 	// (ErrActive) unless dropOpen: the collector's word that nothing writes to it (a killed
-	// daemon's leftover, never sealed).
+	// daemon's leftover, never sealed). ErrLoaded while the loaded model was fitted on it.
 	RemoveDataset(ctx context.Context, id string, dropOpen bool) error
 	// ActiveDataset returns the dataset collecting before exit ("" when none or explicitly stopped).
 	ActiveDataset(ctx context.Context) (string, error)

@@ -13,15 +13,11 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 )
 
-var severityRank = map[doc.Severity]int{
-	doc.SeverityLow: 1, doc.SeverityMedium: 2, doc.SeverityHigh: 3, doc.SeverityCritical: 4,
-}
-
 // SaveFinding stores f, setting f.ID. Its time is the episode start (the save time if unset); the
 // exes and resources findings ls filters on come from its timeline and episode records.
 func (s *DB) SaveFinding(ctx context.Context, f *doc.Finding) (int64, error) {
-	rank, ok := severityRank[f.Severity]
-	if !ok {
+	rank := f.Severity.Rank()
+	if rank == 0 {
 		return 0, fmt.Errorf("unknown severity %q", f.Severity)
 	}
 	if err := checkVerdict(f.Verdict); err != nil {
@@ -31,16 +27,12 @@ func (s *DB) SaveFinding(ctx context.Context, f *doc.Finding) (int64, error) {
 	if wall == 0 {
 		wall = s.now().UnixNano()
 	}
-	srcs := make([]string, len(f.Sources))
-	for i, src := range f.Sources {
-		srcs[i] = string(src)
-	}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := loadDataset(ctx, tx, f.Dataset); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO findings (dataset, severity, sources, wall, body) VALUES (?, ?, ?, ?, '')`,
-			f.Dataset, rank, ","+strings.Join(srcs, ",")+",", wall)
+			f.Dataset, rank, sourcesCol(f.Sources), wall)
 		if err != nil {
 			return err
 		}
@@ -67,6 +59,16 @@ func (s *DB) SaveFinding(ctx context.Context, f *doc.Finding) (int64, error) {
 		return 0, err
 	}
 	return f.ID, nil
+}
+
+// sourcesCol is the findings.sources value for srcs: ",rule,model,".
+func sourcesCol(srcs []doc.Source) string {
+	var b strings.Builder
+	b.WriteByte(',')
+	for _, src := range srcs {
+		b.WriteString(string(src) + ",")
+	}
+	return b.String()
 }
 
 func indexFinding(ctx context.Context, tx *sql.Tx, f *doc.Finding) error {
@@ -123,7 +125,7 @@ func episodeRecords(ctx context.Context, tx *sql.Tx, f *doc.Finding) ([]forensic
 }
 
 const findingSelect = `SELECT f.body, COALESCE(v.verdict, ''),
-	(SELECT COUNT(*) FROM finding_repeats r WHERE r.finding = f.id),
+	(SELECT COUNT(DISTINCT r.episode) FROM finding_repeats r WHERE r.finding = f.id),
 	(SELECT COALESCE(MAX(r.wall), 0) FROM finding_repeats r WHERE r.finding = f.id)
 	FROM findings f LEFT JOIN verdicts v ON v.finding = f.id`
 
@@ -165,7 +167,7 @@ func (s *DB) Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding
 		{filter.Dataset != "", `f.dataset = ?`, []any{filter.Dataset}},
 		{filter.Episode != "", `json_extract(f.body, '$.episode.id') = ?`, []any{filter.Episode}},
 		{!filter.Since.IsZero(), `f.wall >= ?`, []any{filter.Since.UnixNano()}},
-		{filter.Severity != "", `f.severity >= ?`, []any{severityRank[filter.Severity]}},
+		{filter.Severity != "", `f.severity >= ?`, []any{filter.Severity.Rank()}},
 		{filter.Source != "", `instr(f.sources, ?) > 0`, []any{"," + string(filter.Source) + ","}},
 		{!filter.Exe.IsZero(), `EXISTS (SELECT 1 FROM finding_exes x WHERE x.finding = f.id AND x.dev = ? AND x.ino = ?)`,
 			[]any{u64col(filter.Exe.Dev), u64col(filter.Exe.Ino)}},
@@ -173,7 +175,7 @@ func (s *DB) Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding
 			[]any{filter.Resource}},
 		{filter.Verdict != nil, `COALESCE(v.verdict, '') = ?`, []any{verdict}},
 	})
-	if _, ok := severityRank[filter.Severity]; filter.Severity != "" && !ok {
+	if filter.Severity != "" && filter.Severity.Rank() == 0 {
 		return nil, fmt.Errorf("unknown severity %q", filter.Severity)
 	}
 	stmt := findingSelect + where + ` ORDER BY f.wall DESC, f.id DESC` //nolint:gosec // see joinConds

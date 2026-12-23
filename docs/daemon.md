@@ -334,8 +334,9 @@ that adds some time to that start.
 [Anomaly models](forensics.md#models) parse data that attackers influence, so the daemon never runs
 them itself. It starts its own binary again as a jailed worker and talks to it over two pipes:
 `app-listener-worker:train` in `ps` for one `model review` or `model train`, and
-`app-listener-worker:score` for one batch of episodes. This build scores only one episode at the end
-of a training, to check that the new model works.
+`app-listener-worker:score` for one batch of episodes: every minute that has new ones while a model
+is [loaded](forensics.md#scoring-new-activity), once at `model load`, and once at the end of a training to
+check that the new model works.
 
 A worker has:
 
@@ -360,8 +361,9 @@ of the jail can't be set up, the worker exits before it reads anything. The daem
 answer describes the episodes it sent, and kills the worker otherwise. A training that fails stores
 nothing.
 
-An episode that can't be scored (the worker crashed, timed out or answered nonsense) is reported as
-unscored, and the daemon logs the change once:
+An episode that can't be scored (the worker crashed, timed out or answered nonsense) becomes a low
+severity finding. If no worker can start or load the model, the episodes wait and are tried again.
+The daemon logs either change once:
 
 ```
 forensics: model scoring degraded: scoring: EOF ...

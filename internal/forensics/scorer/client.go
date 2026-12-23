@@ -25,6 +25,9 @@ const (
 type Result struct {
 	Verdict
 	Unscored string
+	// Retry: the episode is not to blame. No worker had the model loaded to try it, or the batch
+	// ended first.
+	Retry bool
 }
 
 // Status is the last batch's health: zero when every sample was scored.
@@ -85,19 +88,16 @@ func (c *Client) Score(ctx context.Context, m *model.Container, samples []model.
 	b := &batch{c: c, kinds: KindsOf(m)}
 	defer b.close()
 	var st Status
-	// The card names the model and its dataset: the worker needs neither.
-	anon := *m
-	anon.Header.Card = nil
-	blob, err := model.Encode(&anon)
+	blob, err := anonymous(m)
 	for i := range samples {
 		switch {
 		case ctx.Err() != nil:
-			out[i].Unscored = "canceled"
+			out[i] = Result{Unscored: "canceled", Retry: true}
 			continue
 		case err != nil:
-			out[i].Unscored = "the model can't be sent: " + err.Error()
+			out[i] = Result{Unscored: "the model can't be sent: " + err.Error(), Retry: true}
 		case b.failures == maxFailures:
-			out[i].Unscored = fmt.Sprintf("the worker failed %d times in this batch", maxFailures)
+			out[i] = Result{Unscored: fmt.Sprintf("the worker failed %d times in this batch", maxFailures), Retry: true}
 		default:
 			out[i] = b.score(ctx, blob, &samples[i])
 		}
@@ -112,6 +112,29 @@ func (c *Client) Score(ctx context.Context, m *model.Container, samples []model.
 		c.setStatus(st)
 	}
 	return out
+}
+
+// Check starts a worker and loads m into it: an error is why m can't score on this host.
+func (c *Client) Check(ctx context.Context, m *model.Container) error {
+	blob, err := anonymous(m)
+	if err != nil {
+		return err
+	}
+	c.batch.Lock()
+	defer c.batch.Unlock()
+	b := &batch{c: c, kinds: KindsOf(m)}
+	if err = b.load(ctx, blob); err != nil {
+		return errors.New(WorkerText(errors.Join(err, b.close()).Error()))
+	}
+	_ = b.close() // killed: it answered
+	return nil
+}
+
+// anonymous is m as the worker gets it, without the card: that names the model and its dataset.
+func anonymous(m *model.Container) ([]byte, error) {
+	anon := *m
+	anon.Header.Card = nil
+	return model.Encode(&anon)
 }
 
 func (c *Client) setStatus(st Status) {
@@ -151,10 +174,14 @@ func (b *batch) score(ctx context.Context, blob []byte, s *model.Sample) Result 
 	case len(body) > maxSample:
 		return Result{Unscored: fmt.Sprintf("the episode is too large to score (%d bytes)", len(body))}
 	}
-	r, err := b.exchange(ctx, blob, body, s)
+	if err = b.load(ctx, blob); err != nil {
+		b.failures++
+		return Result{Unscored: WorkerText(errors.Join(err, b.close()).Error()), Retry: true}
+	}
+	r, err := b.exchange(ctx, body, s)
 	if err != nil {
 		b.failures++
-		return Result{Unscored: WorkerText(errors.Join(err, b.close()).Error())}
+		return Result{Unscored: WorkerText(errors.Join(err, b.close()).Error()), Retry: ctx.Err() != nil}
 	}
 	if r.Refused != "" {
 		return Result{Unscored: "the worker refused it: " + WorkerText(r.Refused)}
@@ -165,23 +192,29 @@ func (b *batch) score(ctx context.Context, blob []byte, s *model.Sample) Result 
 // WorkerText makes the worker's own words fit for a log line.
 func WorkerText(s string) string { return logging.SanitizeText(fmt.Sprintf("%.300s", s)) }
 
-// exchange sends body to the running worker, or to a new one loaded with blob. On an error the
-// caller closes the worker: its stream may be out of step.
-func (b *batch) exchange(ctx context.Context, blob, body []byte, s *model.Sample) (*reply, error) {
-	if b.w == nil {
-		w, err := b.c.start()
-		if err != nil {
-			return nil, err
-		}
-		b.w = w
-		hello, err := b.roundTrip(ctx, blob, model.MaxContainer, loadTimeout)
-		if err != nil {
-			return nil, fmt.Errorf("loading the model: %w", err)
-		}
-		if string(hello) != helloOK {
-			return nil, fmt.Errorf("the worker refused the model: %.200s", hello)
-		}
+// load starts a worker with blob unless one runs. On an error the caller closes it.
+func (b *batch) load(ctx context.Context, blob []byte) error {
+	if b.w != nil {
+		return nil
 	}
+	w, err := b.c.start()
+	if err != nil {
+		return err
+	}
+	b.w = w
+	hello, err := b.roundTrip(ctx, blob, model.MaxContainer, loadTimeout)
+	if err != nil {
+		return fmt.Errorf("loading the model: %w", err)
+	}
+	if string(hello) != helloOK {
+		return fmt.Errorf("the worker refused the model: %.200s", hello)
+	}
+	return nil
+}
+
+// exchange has the running worker score body. On an error the caller closes it: its stream may be
+// out of step.
+func (b *batch) exchange(ctx context.Context, body []byte, s *model.Sample) (*reply, error) {
 	ans, err := b.roundTrip(ctx, body, maxSample, b.c.sampleTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("scoring: %w", err)

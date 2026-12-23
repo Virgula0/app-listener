@@ -371,7 +371,7 @@ func (r *run) tick() {
 			return
 		case <-sub.C():
 			sub.Ack()
-			r.c.analyze(r.ctx, r)
+			r.c.analyze(r.ctx, r, false)
 			r.enforceBaselineCap()
 		}
 	}

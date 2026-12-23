@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -446,4 +447,72 @@ func FuzzParseReply(f *testing.F) {
 			t.Fatalf("accepted %+v", r)
 		}
 	})
+}
+
+// Only an episode the worker had a fair try at is blamed: any other must be scored later, or a dead
+// worker would turn every episode into a finding.
+func TestScorer_RetryUnlessTheEpisodeFailed(t *testing.T) {
+	_, _, c := fitAll(t)
+	retries := func(res []Result) (n int) {
+		for i := range res {
+			if res[i].Retry {
+				n++
+				if res[i].Unscored == "" {
+					t.Error("a scored episode is to be retried")
+				}
+			}
+		}
+		return n
+	}
+	samples := corpusOf(10, 9)
+	t.Run("one crash", func(t *testing.T) {
+		cl, _, _ := fakeClient(crashOn(samples[2].Episode, func() {}))
+		res := cl.Score(t.Context(), c, samples)
+		if n := retries(res); n != 0 || res[2].Unscored == "" {
+			t.Errorf("%d retries, episode 2: %+v", n, res[2])
+		}
+	})
+	t.Run("no worker", func(t *testing.T) {
+		cl, _, _ := fakeClient(nil)
+		cl.start = func() (*worker, error) { return nil, errors.New("no Landlock") }
+		if n := retries(cl.Score(t.Context(), c, samples)); n != 10 {
+			t.Errorf("%d retries of 10", n)
+		}
+	})
+	t.Run("the model does not load", func(t *testing.T) {
+		cl, _, _ := fakeClient(func(io.Reader, io.Writer) error { return errors.New("out of memory") })
+		if n := retries(cl.Score(t.Context(), c, samples)); n != 10 {
+			t.Errorf("%d retries of 10", n)
+		}
+	})
+	t.Run("canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		block := make(chan struct{})
+		defer close(block)
+		cl, _, _ := fakeClient(crashOn(samples[1].Episode, func() { cancel(); <-block }))
+		if n := retries(cl.Score(ctx, c, samples)); n != 9 {
+			t.Errorf("%d retries, want all but the first", n)
+		}
+	})
+}
+
+func TestScorer_CheckLoadsTheModel(t *testing.T) {
+	_, _, c := fitAll(t)
+	cl, starts, stops := fakeClient(serve)
+	if err := cl.Check(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if starts.Load() != 1 || stops.Load() != 1 {
+		t.Errorf("%d started, %d stopped", starts.Load(), stops.Load())
+	}
+	cl.start = func() (*worker, error) { return nil, errors.New("no Landlock") }
+	if err := cl.Check(t.Context(), c); err == nil || !strings.Contains(err.Error(), "no Landlock") {
+		t.Errorf("no worker: %v", err)
+	}
+	bad := *c
+	bad.Sections = bad.Sections[:1]
+	cl, _, _ = fakeClient(serve)
+	if err := cl.Check(t.Context(), &bad); err == nil {
+		t.Error("a model the worker refuses passed")
+	}
 }

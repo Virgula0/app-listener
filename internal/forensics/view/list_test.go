@@ -73,3 +73,11 @@ func TestFindingTitle_CountsGroupedRepeats(t *testing.T) {
 		t.Fatalf("title %q, want the repeat count first", got)
 	}
 }
+
+func TestListRow_ScoreNeverRoundsToCertainty(t *testing.T) {
+	for x, want := range map[float64]string{0.999997: "p99.9", 1 - 1e-12: "p99.9", 0.997: "p99.7", 0.95: "p95.0", 1: "p100.0"} {
+		if got := ListRowOf(&doc.Finding{Score: x, Sources: []doc.Source{doc.SourceModel}}).Score; got != want {
+			t.Errorf("%v: %s, want %s", x, got, want)
+		}
+	}
+}

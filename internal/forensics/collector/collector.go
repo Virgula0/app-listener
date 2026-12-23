@@ -113,7 +113,10 @@ type Config struct {
 	SelfPID int
 	// Analyze runs every Tick and once at stop; nil disables analysis.
 	Analyze AnalyzeFunc
-	Tick    func() Ticker
+	// Score runs after each Analyze and returns the loaded model's new findings; nil disables it.
+	// start is when the collection started (wall ns); last: nothing more will be collected.
+	Score func(ctx context.Context, dataset string, start int64, last bool) []*doc.Finding
+	Tick  func() Ticker
 	// OnFinding is told each finding analysis returns for the first time.
 	OnFinding func(*doc.Finding)
 	// FileKey overrides the stat-based inode lookup (tests).
@@ -486,7 +489,7 @@ func (c *Collector) stopLocked(ctx context.Context) (store.Segment, error) {
 	c.active = nil
 	forensics.ReportProgress(ctx, "stopping the probes", 0, 0)
 	r.end()
-	c.analyze(ctx, r)
+	c.analyze(ctx, r, true)
 	seg, err := c.cfg.Store.Seal(ctx, r.seg.Load())
 	if err != nil {
 		return store.Segment{}, err
@@ -531,12 +534,20 @@ func (c *Collector) remove(ctx context.Context, id string) error {
 // analyze runs the analysis over what r collected since the last run that completed (Analyze's
 // lookback rebuilds episodes open at that point) and reports each finding seen first now. Never
 // from the segment's start: that window grows without bound, and so does every tick.
-func (c *Collector) analyze(ctx context.Context, r *run) {
+func (c *Collector) analyze(ctx context.Context, r *run, last bool) {
+	c.runRules(ctx, r)
+	if c.cfg.Score != nil {
+		c.report(c.cfg.Score(ctx, r.ds, r.start, last))
+	}
+}
+
+func (c *Collector) runRules(ctx context.Context, r *run) {
 	if c.cfg.Analyze == nil {
 		return
 	}
 	to := time.Now().UnixNano()
 	found, err := c.cfg.Analyze(ctx, c.cfg.Store, r.ds, r.analyzed.Load(), to)
+	c.report(found)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warnf("forensics: analyzing dataset %s: %v", r.ds, err)
@@ -544,6 +555,9 @@ func (c *Collector) analyze(ctx context.Context, r *run) {
 		return
 	}
 	r.analyzed.Store(to)
+}
+
+func (c *Collector) report(found []*doc.Finding) {
 	for _, f := range found {
 		if f != nil && c.firstSight(f.ID) && c.cfg.OnFinding != nil {
 			c.cfg.OnFinding(f)

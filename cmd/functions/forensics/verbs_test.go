@@ -186,7 +186,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 				},
 				{
 					ID: 11, Severity: doc.SeverityHigh, Sources: []doc.Source{doc.SourceRule, doc.SourceModel},
-					Verdict: doc.VerdictMalicious,
+					Verdict: doc.VerdictMalicious, Score: 0.997,
 					Episode: graph.Episode{Start: episodeStart.UnixNano()},
 					Facts:   []doc.Fact{{Text: "npm opened ~/.npmrc"}},
 				},
@@ -196,11 +196,11 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 				},
 			}},
 			table: []string{
-				"ID|TIME|SEVERITY|SOURCE|VERDICT|TITLE",
-				"13|" + episodeStart.Format(time.DateTime) + "|high|rule|unmarked|node: read 411 B of /home/u/.ssh/id_ed25519",
-				"12|" + episodeStart.Format(time.DateTime) + "|critical|rule|benign|read ~/.ssh/id_ed25519?]0;x? then connected out",
-				"11|" + episodeStart.Format(time.DateTime) + "|high|rule,model|malicious|npm opened ~/.npmrc",
-				"10|" + episodeStart.Format(time.DateTime) + "|high|-|ignore-exe|-",
+				"ID|TIME|SEVERITY|SOURCE|SCORE|VERDICT|TITLE",
+				"13|" + episodeStart.Format(time.DateTime) + "|high|rule|-|unmarked|node: read 411 B of /home/u/.ssh/id_ed25519",
+				"12|" + episodeStart.Format(time.DateTime) + "|critical|rule|-|benign|read ~/.ssh/id_ed25519?]0;x? then connected out",
+				"11|" + episodeStart.Format(time.DateTime) + "|high|rule,model|p99.7|malicious|npm opened ~/.npmrc",
+				"10|" + episodeStart.Format(time.DateTime) + "|high|-|-|ignore-exe|-",
 			},
 		},
 		{
@@ -288,11 +288,11 @@ func TestFindingsLs_ColorsAndAlignment(t *testing.T) {
 
 func TestVerdict_MultipleIDs(t *testing.T) {
 	cases := []struct {
-		name   string
-		arg    string
+		name    string
+		arg     string
 		verdict string
-		want   []int64
-		stdout string
+		want    []int64
+		stdout  string
 	}{
 		{
 			name:    "inclusive range",

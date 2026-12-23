@@ -26,10 +26,9 @@ type Options struct {
 	FindingID int64
 	Dataset   string
 	Classify  graph.ClassifyFunc
-}
-
-var severityRank = map[doc.Severity]int{
-	doc.SeverityLow: 1, doc.SeverityMedium: 2, doc.SeverityHigh: 3, doc.SeverityCritical: 4,
+	// Known is whether the program of r is ignored or already has a finding: a model's finding is
+	// about another one if it can be. Nil: none is.
+	Known func(r *forensics.Record) bool
 }
 
 // Build is the finding for hits on ep; recs must hold ep's records (and may hold more, for
@@ -43,21 +42,13 @@ func BuildEvidence(ep *graph.Episode, ev []forensics.Record, hits []rules.Hit, o
 	if opts.Classify == nil {
 		opts.Classify = graph.DefaultClassify
 	}
-	byID := make(map[int64]*forensics.Record, len(ev))
-	for i := range ev {
-		byID[ev[i].ID] = &ev[i]
-	}
-	f := doc.Finding{Schema: doc.SchemaVersion, ID: opts.FindingID, Dataset: opts.Dataset, Episode: *ep,
-		Graph: *graph.Build(ev, opts.Classify)}
-	for i := range ev {
-		f.Timeline = append(f.Timeline, doc.TimelineEntry{Record: ev[i]})
-	}
+	f, byID := newFinding(ep, ev, &opts)
 	if len(hits) > 0 {
 		f.Sources = []doc.Source{doc.SourceRule}
 	}
 	for i := range hits {
 		h := &hits[i]
-		if severityRank[h.Severity] > severityRank[f.Severity] {
+		if h.Severity.Rank() > f.Severity.Rank() {
 			f.Severity = h.Severity
 		}
 		for _, tag := range h.Tags {
@@ -78,19 +69,34 @@ func BuildEvidence(ep *graph.Episode, ev []forensics.Record, hits []rules.Hit, o
 	return f
 }
 
+// newFinding is ep's finding without what raised it.
+func newFinding(ep *graph.Episode, ev []forensics.Record, opts *Options,
+) (f doc.Finding, byID map[int64]*forensics.Record) {
+	byID = make(map[int64]*forensics.Record, len(ev))
+	for i := range ev {
+		byID[ev[i].ID] = &ev[i]
+	}
+	f = doc.Finding{Schema: doc.SchemaVersion, ID: opts.FindingID, Dataset: opts.Dataset, Episode: *ep,
+		Graph: *graph.Build(ev, opts.Classify)}
+	for i := range ev {
+		f.Timeline = append(f.Timeline, doc.TimelineEntry{Record: ev[i]})
+	}
+	return f, byID
+}
+
 // title is the actor and the most severe hit's first and last evidence, each worded exactly as
 // its fact is (so a denied operation still reads "attempted ...: denied").
 func title(hits []rules.Hit, byID map[int64]*forensics.Record, labels map[forensics.ProcKey]string) string {
-	top := -1
+	var top *rules.Hit
 	for i := range hits {
-		if len(hits[i].Evidence) > 0 && (top < 0 || severityRank[hits[i].Severity] > severityRank[hits[top].Severity]) {
-			top = i
+		if h := &hits[i]; len(h.Evidence) > 0 && (top == nil || h.Severity.Rank() > top.Severity.Rank()) {
+			top = h
 		}
 	}
-	if top < 0 {
+	if top == nil {
 		return ""
 	}
-	ev := hits[top].Evidence
+	ev := top.Evidence
 	var clauses []string
 	var last *forensics.Record
 	for _, id := range []int64{ev[0], ev[len(ev)-1]} {

@@ -49,6 +49,11 @@ const (
 	// ends when its client stops taking PROGRESS frames.
 	OpModelReview = "model_review"
 	OpModelTrain  = "model_train"
+	// OpModelLoad has the daemon score new episodes with Request.Model, in place of any other.
+	OpModelLs     = "model_ls"
+	OpModelLoad   = "model_load"
+	OpModelUnload = "model_unload"
+	OpModelRm     = "model_rm"
 	// OpPing keeps a long-lived session (analyze, the GUI page) inside the per-frame deadline.
 	OpPing = "ping"
 )
@@ -87,6 +92,8 @@ type Request struct {
 	Snapshot string   `json:"snapshot,omitempty"`
 	Top      int      `json:"top,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"`
+	// Model is a stored model's name, or 8 or more digits of its hash.
+	Model string `json:"model,omitempty"`
 	// Progress asks for PROGRESS frames while a long op runs (each one also restarts the deadline).
 	Progress bool `json:"progress,omitempty"`
 }
@@ -128,6 +135,27 @@ type Rare struct {
 	Reasons []string `json:"reasons,omitempty"`
 }
 
+// ModelRow is a stored model in `model ls`. State and Detail are set for the loaded one.
+type ModelRow struct {
+	store.ModelInfo
+	State  string `json:"state,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Alerts is how many episodes it put above its threshold in the last AlertDays.
+	Alerts int `json:"alerts"`
+}
+
+const AlertDays = 7
+
+// Loaded model states.
+const (
+	ModelScoring = "scoring"
+	ModelIdle    = "idle"
+	ModelReading = "reading its baseline"
+	// ModelStalled: episodes wait, and are tried again; ModelFailed: the model is not used.
+	ModelStalled = "not scoring"
+	ModelFailed  = "unusable"
+)
+
 // Response is one server frame.
 type Response struct {
 	Dataset  *store.Dataset     `json:"dataset,omitempty"`
@@ -144,8 +172,10 @@ type Response struct {
 	Active *Activity `json:"active,omitempty"`
 	// Volume is OpDatasetStats's answer.
 	Volume *store.Volume `json:"volume,omitempty"`
-	// Snapshot and Rare (rarest first) answer the model ops, Model OpModelTrain.
+	// Snapshot and Rare (rarest first) answer the model ops, Model the ones about one
+	// stored model, Models OpModelLs.
 	Snapshot *Snapshot        `json:"snapshot,omitempty"`
 	Rare     []Rare           `json:"rare,omitempty"`
 	Model    *store.ModelInfo `json:"model,omitempty"`
+	Models   []ModelRow       `json:"models,omitempty"`
 }

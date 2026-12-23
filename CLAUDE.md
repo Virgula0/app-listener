@@ -386,7 +386,10 @@ gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client tr
 hostile. `models` (ops `model_*`) builds samples in the daemon, hashing each snapshot row as it is
 read, writes the model card itself and stores a model only once a scoring jail scored with it. An
 unscorable episode is `Result.Unscored`, never dropped (a crash must not hide one), and only
-degrades scoring. No cgo-free binary can import these packages.
+degrades scoring. `models/live.go` scores the collecting dataset's detection episodes on
+`model.Live`'s grid (the one training used) against the model's own snapshot: `Result.Retry` (the
+worker is to blame) keeps the episodes and the saved position, anything else unscored becomes a low
+finding. The position is saved only after a batch's findings are. No cgo-free binary can import these packages.
 
 ### Install / lifecycle packages
 

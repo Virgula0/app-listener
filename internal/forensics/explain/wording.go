@@ -1,6 +1,7 @@
 package explain
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,7 +72,7 @@ func action(r *forensics.Record) string {
 	case "RECV":
 		return sized("received", "from", o, r.Bytes)
 	case "CONNECT":
-		return "connected to " + o
+		return "connected to " + cmp.Or(o, "an unrecorded endpoint")
 	case "DELETE":
 		return "unlinked " + o
 	case "RENAME":

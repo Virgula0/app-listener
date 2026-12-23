@@ -29,6 +29,7 @@ var (
 		"resource", "endpoint", "proto", "domain", "bytes", colOutcome, "hook", "reason", "count")
 	csvEdgeHeader = csvHeader("src", "dst", "type", colOutcome, "hook", "reason",
 		"first_ts", "last_ts", "count", "bytes", "bytes_known", "events")
+	csvModelHeader   = csvHeader("name", "hash", "threshold", "kind", "raw", "percentile", "unscored")
 	csvFeatureHeader = csvHeader("name", "group", "raw", "value")
 )
 
@@ -49,6 +50,12 @@ func renderCSV(f *doc.Finding) ([]byte, error) {
 	for _, e := range f.Graph.Edges {
 		write(csvEdgeRow(e))
 	}
+	if f.Model != nil {
+		write(append([]string(nil), csvModelHeader...))
+		for _, row := range csvModelRows(f.Model) {
+			write(row)
+		}
+	}
 	if f.Features != nil {
 		write(append([]string(nil), csvFeatureHeader...))
 		for _, v := range f.Features.Values {
@@ -58,6 +65,22 @@ func renderCSV(f *doc.Finding) ([]byte, error) {
 	}
 	w.Flush()
 	return b.Bytes(), w.Error()
+}
+
+// csvModelRows is one row per model kind, one without a kind when the episode has no scores.
+func csvModelRows(m *doc.ModelScore) [][]string {
+	num := func(x float64) string { return strconv.FormatFloat(x, 'g', -1, 64) }
+	row := func(cells ...string) []string {
+		return append([]string{"model", m.Name, m.Hash, num(m.Threshold)}, append(cells, m.Unscored)...)
+	}
+	if len(m.Scores) == 0 {
+		return [][]string{row("", "", "")}
+	}
+	var out [][]string
+	for _, k := range m.Scores {
+		out = append(out, row(k.Kind, num(k.Raw), num(k.Percentile)))
+	}
+	return out
 }
 
 // csvCell neutralizes formula injection: a spreadsheet runs a cell starting with = + - @ (or a

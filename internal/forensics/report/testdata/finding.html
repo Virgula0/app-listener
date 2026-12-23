@@ -67,9 +67,11 @@ svg g.graph-edge.is-selected path.edge-line,svg g.graph-edge.is-connected path.e
 </ul>
 
 <h2>Why unusual</h2>
+<p class="meta">model base (5f0c1d2e3a4b): rarity p99.7, ae p62, threshold p99 (percentiles among the episodes it was calibrated on)</p>
 <ul>
 <li><span class="meta">[rule: secret-read-then-new-endpoint]</span> secret read then a connection to an endpoint never seen for this exe <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span> <span class="meta">evidence <a href="#r105">#105</a> <a href="#r109">#109</a> </span></li>
 <li><span class="meta">[rule: three-bypass-classes]</span> 3 distinct bypass-class hooks denied <span class="meta">evidence <a href="#r106">#106</a> <a href="#r107">#107</a> <a href="#r108">#108</a> </span></li>
+<li><span class="meta">[model: rarity]</span> /usr/bin/node CONNECT 1.2.3.0/24:443: never in the model&#39;s 1200 training episodes <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span> <span class="meta">evidence <a href="#r109">#109</a> </span></li>
 </ul>
 
 <h2>Assessment (inference)</h2>

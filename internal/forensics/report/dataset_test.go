@@ -132,7 +132,11 @@ func TestReport_DatasetHTMLEscapesHostileStrings(t *testing.T) {
 }
 
 func TestReport_DatasetHTMLDynamicCollapse(t *testing.T) {
-	small := string(renderDS(t, sampleDataset(), FormatHTML))
+	few := sampleDataset()
+	for i := range few.Findings {
+		few.Findings[i].Reasons = few.Findings[i].Reasons[:1]
+	}
+	small := string(renderDS(t, few, FormatHTML))
 	require.NotContains(t, small, `<details class="collapse">`)
 
 	big := sampleDataset()
@@ -147,7 +151,7 @@ func TestReport_DatasetHTMLDynamicCollapse(t *testing.T) {
 	}
 	out := string(renderDS(t, big, FormatHTML))
 	require.Contains(t, out, "Show all 7 findings")
-	require.Contains(t, out, "Show 10 observed facts and reasons")
+	require.Contains(t, out, "Show 11 observed facts and reasons")
 	// Dataset and Segments tables are rendered completely without collapsing.
 	segmentsIdx := strings.Index(out, "<h2>Segments</h2>")
 	findingsIdx := strings.Index(out, "<h2>Findings")

@@ -131,7 +131,10 @@ func sampleFinding() *doc.Finding {
 		Reasons: []doc.Reason{
 			{Source: doc.SourceRule, Detector: "secret-read-then-new-endpoint", Text: "secret read then a connection to an endpoint never seen for this exe", Window: doc.Window{From: t0 - 41*24*3600*1000*ms, To: t0}, Evidence: []int64{105, 109}},
 			{Source: doc.SourceRule, Detector: "three-bypass-classes", Text: "3 distinct bypass-class hooks denied", Evidence: []int64{106, 107, 108}},
+			{Source: doc.SourceModel, Detector: "rarity", Text: "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes", Window: doc.Window{From: t0 - 41*24*3600*1000*ms, To: t0}, Evidence: []int64{109}},
 		},
+		Model: &doc.ModelScore{Name: "base", Hash: "5f0c1d2e3a4b5c6d", Threshold: 0.99, Scores: []doc.KindScore{
+			{Kind: "rarity", Raw: 12.5, Percentile: 0.997}, {Kind: "ae", Raw: 0.31, Percentile: 0.62}}},
 		Inferences: []doc.Inference{
 			{Text: "likely credential exfiltration", Unverifiable: "payload content: TLS", Evidence: []int64{105, 110}},
 		},
@@ -176,6 +179,7 @@ func hostileFinding() *doc.Finding {
 	f.Tags = append(f.Tags, "</style><script>alert(1)</script>")
 	f.SuggestedRule = "deny resource ssh for " + hostilePath
 	f.Title = "node: read 411 B of " + hostilePath
+	f.Model.Name, f.Model.Unscored = "=<script>alert(1)</script>", "@"+hostileBidi
 	f.Facts[0].Text = "read 411 B of " + hostilePath
 	f.Reasons[0].Text = hostileBidi
 	f.Inferences[0].Unverifiable = "</textarea>" + hostileYAML
