@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// settle is how long after an episode closed a record of it may still be stored (the collector
-	// coalesces, and guard records carry their receive time).
+	// settle is how long after an episode closed a record of it may still be stored: the
+	// collector coalesces, and holds guard copies.
 	settle = int64(15 * time.Second)
 	// warmSteps before the first one tell a resumed Live which records earlier episodes had.
 	warmSteps = 2

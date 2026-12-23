@@ -25,7 +25,7 @@ func lineage(id int64, op string, wall int64, pid uint32, start uint64) forensic
 	}
 }
 
-// guardRead has no StartTime, like every guard event in phase 1.
+// guardRead has no StartTime, like every guard event, and no KTime, like those of older datasets.
 func guardRead(id, wall int64, pid uint32, outcome forensics.Outcome) forensics.Record {
 	return forensics.Record{
 		ID: id, Kind: forensics.KindGuard, Op: "READ", Wall: wall,
@@ -170,8 +170,8 @@ func TestGraph_CopyProbesMakeCopyEdges(t *testing.T) {
 	}
 }
 
-// A guard record is stamped when the daemon receives it, so it can trail its process's
-// kernel-stamped EXIT: within ReceiveLag it still resolves to that process, past it it stays
+// A guard record without KTime (an older dataset) has its receive time, so it can trail its
+// process's kernel-stamped EXIT: within ReceiveLag it still resolves to that process, past it it stays
 // unresolved.
 func TestResolve_GuardRecordTrailingExit(t *testing.T) {
 	const ms = int64(1_000_000)
@@ -185,6 +185,25 @@ func TestResolve_GuardRecordTrailingExit(t *testing.T) {
 	}
 	if rs[3].Proc.StartTime != 0 {
 		t.Fatalf("a guard record past ReceiveLag resolved to %+v, want it unresolved", rs[3].Proc)
+	}
+}
+
+// With a KTime the process is the one alive at that instant, whatever the wall times say.
+func TestResolve_GuardRecordByKTimeAcrossPidReuse(t *testing.T) {
+	const pid, startA, exitA, startB = 11, 200, 1000, 2000
+	exit := lineage(2, "EXIT", 20, pid, startA)
+	exit.KTime = exitA
+	recs := []forensics.Record{lineage(1, "EXEC", 10, pid, startA), exit, lineage(3, "EXEC", 30, pid, startB)}
+	cases := []struct{ ktime, start uint64 }{{exitA - 1, startA}, {exitA + 1, 0}, {startB + 1, startB}}
+	for i, c := range cases {
+		r := guardRead(int64(4+i), 40, pid, forensics.OutcomeDenied)
+		r.KTime = c.ktime
+		recs = append(recs, r)
+	}
+	for i, r := range ResolveProcs(recs)[3:] {
+		if r.Proc.StartTime != cases[i].start {
+			t.Errorf("KTime %d resolved to start %d, want %d", cases[i].ktime, r.Proc.StartTime, cases[i].start)
+		}
 	}
 }
 

@@ -6,8 +6,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 )
 
-// ReceiveLag bounds how late a record without KTime (a guard event, stamped when the daemon
-// receives it) may trail the kernel-stamped records of the same process.
+// ReceiveLag bounds how late the daemon may receive a guard event: how far one stored without a
+// KTime (older datasets) may trail the kernel-stamped records of the same process.
 const ReceiveLag = time.Second
 
 type bootPID struct {

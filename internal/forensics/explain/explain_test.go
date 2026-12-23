@@ -26,7 +26,7 @@ var (
 )
 
 // stealer: npm forks node, node reads the key, three bypass classes are denied, then it sends.
-// withKTime false drops the kernel clock, as guard events have none in phase 1.
+// withKTime false drops the kernel clock, as guard rows of older datasets have none.
 func stealer(withKTime bool) []forensics.Record {
 	r := func(id int64, kind forensics.Kind, op string, ms int64, p forensics.ProcKey) forensics.Record {
 		rec := forensics.Record{ID: id, Kind: kind, Op: op, Wall: t0 + ms*int64(time.Millisecond), Proc: p,

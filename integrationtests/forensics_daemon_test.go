@@ -590,6 +590,34 @@ func (s *IntegrationSuite) TestCollector_TaintedReaderFirstConnect() {
 		s.readDaemonLog(c))
 }
 
+// Every guard event carries the kernel's time, so a denied ls is stored before the error it then
+// prints, though the two come from rings drained at different speeds. The steal's helper adds a
+// process-gate denial, the guard's other emit site.
+func (s *IntegrationSuite) TestCollector_DenialStampedByKernel() {
+	const runs = 40
+	c, _ := s.startReplayDaemon("")
+	defer c.Terminate(s.ctx)
+	code, out := s.drive(c, "ls", "for i in $(seq "+strconv.Itoa(runs)+"); do ls /root/.ssh && return 1; sleep 0.05; done; true")
+	s.Require().Equalf(0, code, "a listing was allowed: %s", out)
+	code, out = s.drive(c, "steal", replayStealer+" steal "+replayKey+" /tmp/stage "+replayHelper+" 47001 47002")
+	s.Require().Equalf(0, code, "steal: %s", out)
+	time.Sleep(2 * time.Second)
+	s.stopForensicsDaemon(c)
+
+	s.Require().Equalf("0", s.forensicsCount(c, "select count(*) from record_text where kind=3 and ktime=0"),
+		"guard rows without a kernel time: %s", s.forensicsCount(c, "select op||' '||comm||' '||count(*) from record_text "+
+			"where kind=3 and ktime=0 group by op, comm"))
+	s.Require().NotEqual("0", s.forensicsCount(c, "select count(*) from record_text where kind=3 and op='PTRACE' and outcome=2"),
+		"no process-gate denial was recorded")
+	const firsts = "with d as (select pid, min(wall) wall, min(id) id from record_text where kind=3 and outcome=2 and comm='ls' " +
+		"group by pid), w as (select pid, min(wall) wall, min(id) id from record_text where kind=1 and op='WRITE' and comm='ls' " +
+		"group by pid) select count(*) from d join w using(pid)"
+	s.Require().Equal(strconv.Itoa(runs), s.forensicsCount(c, firsts), "each ls must leave its denial and its error's write")
+	s.Require().Equalf("0", s.forensicsCount(c, firsts+" where w.wall < d.wall or w.wall = d.wall and w.id < d.id"),
+		"an ls has its error's write before its denial:\n%s", s.forensicsCount(c, "select pid||' '||kind||' '||op||' out='||outcome||"+
+			"' w='||wall||' k='||ktime from record_text where comm='ls' order by pid, wall, id"))
+}
+
 // replays are what TestForensics_ModelCatchesReplays runs, each in a dataset of its own.
 var replays = []struct {
 	name, cmd string

@@ -93,7 +93,7 @@ func TestEpisode_WindowAndExit(t *testing.T) {
 	}
 }
 
-// The guard's denials of a short-lived process can be received after its EXIT: within
+// Without a KTime (an older dataset) a short-lived process's denials can trail its EXIT: within
 // graph.ReceiveLag they join the episode that exit closed, rather than opening one of their own.
 func TestEpisode_GuardRecordsTrailingExitJoinItsEpisode(t *testing.T) {
 	helper := proc(30, 300)

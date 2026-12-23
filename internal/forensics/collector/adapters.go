@@ -184,11 +184,12 @@ var typeHooks = map[ebpf.EventType]string{
 	ebpf.EventMkdir: "path_mkdir", ebpf.EventMknod: "path_mknod",
 }
 
-// FromGuardEvent maps an event from resource's guard tap. The guard reports no kernel time or
-// start time: Proc.StartTime stays 0 for graph.ResolveProcs to fill from lineage.
+// FromGuardEvent maps an event from resource's guard tap. The guard reports no start time:
+// Proc.StartTime stays 0 for graph.ResolveProcs to fill from lineage, by KTime.
 func FromGuardEvent(resource string, ev *guard.GuardEvent, env *Env) forensics.Record {
 	r := forensics.Record{
-		Kind: forensics.KindGuard, Op: ev.Op(), Wall: ev.Timestamp, Proc: env.proc(ev.PID, 0), UID: ev.UID,
+		Kind: forensics.KindGuard, Op: ev.Op(), Wall: env.wall(ev.KTime, ev.Timestamp), KTime: ev.KTime,
+		Proc: env.proc(ev.PID, 0), UID: ev.UID,
 		Exe: forensics.InodeKey{Dev: ev.Exe.Dev, Ino: ev.Exe.Ino}, ExePath: ev.FileEvent.Exe, Comm: ev.Comm,
 		Path: ev.Path, Dest: ev.Dest, Resource: ev.ResourceLabel(resource), Outcome: forensics.OutcomeAllowed,
 		Hook: typeHooks[ev.Type],

@@ -127,8 +127,8 @@ func (s *secretReads) cite(contact *forensics.Record, exe forensics.InodeKey, op
 	return best
 }
 
-// sameReadGap bounds how far apart two engines' records of one read are (the guard's copy has no
-// KTime, so wall clocks of different ring buffers are compared).
+// sameReadGap bounds how far apart two engines' records of one read are: the guard stamps its start,
+// the monitor its return, and a guard copy without KTime (older datasets) its receive time.
 const sameReadGap = 10 * time.Millisecond
 
 // latestRead is the read evidence should cite after r: r, unless r is an unsized copy (the guard's,

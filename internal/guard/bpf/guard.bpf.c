@@ -108,6 +108,7 @@ struct guard_event {
 	char comm[16];
 	char path[MAX_PATH];
 	char dest[MAX_PATH];
+	__u64 ktime;  // CLOCK_BOOTTIME, the monitor and lineage probes' clock; never a decision input
 };
 
 struct inode_key {
@@ -877,6 +878,7 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 		e->res_id = res_id;
 		e->exe_dev = 0;
 		e->exe_ino = 0;
+		e->ktime = bpf_ktime_get_boot_ns();
 		bpf_get_current_comm(e->comm, sizeof(e->comm));
 		e->path[0] = '\0';
 		if (other) {
@@ -1349,6 +1351,7 @@ static __noinline int check_and_emit_args(struct emit_args *a)
 		e->res_id = res_id;
 		e->exe_dev = exe_ik.ino.dev;
 		e->exe_ino = exe_ik.ino.ino;
+		e->ktime = bpf_ktime_get_boot_ns();
 		bpf_get_current_comm(e->comm, sizeof(e->comm));
 
 		fill_path(dentry, e->path);

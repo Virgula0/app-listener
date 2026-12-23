@@ -2836,11 +2836,12 @@ type bpfGuardEvent struct {
 	Comm    [16]byte
 	Path    [256]byte
 	Dest    [256]byte
+	KTime   uint64
 }
 
 // bpfGuardEventSize is struct guard_event's wire size (guard.bpf.c): 8 x u32, 2 x u64, comm, path,
-// dest. Keep in sync with the C layout.
-const bpfGuardEventSize = 8*4 + 2*8 + 16 + 256 + 256
+// dest, ktime. Keep in sync with the C layout.
+const bpfGuardEventSize = 8*4 + 2*8 + 16 + 256 + 256 + 8
 
 // decodeGuardEvent fills e from a ringbuf record at fixed offsets: binary.Read's reflection was the
 // reader's main cost. False for a short record.
@@ -2862,19 +2863,21 @@ func decodeGuardEvent(raw []byte, e *bpfGuardEvent) bool {
 	copy(e.Comm[:], raw[48:64])
 	copy(e.Path[:], raw[64:320])
 	copy(e.Dest[:], raw[320:576])
+	e.KTime = le.Uint64(raw[576:584])
 	return true
 }
 
 func (e *bpfGuardEvent) toFileEvent() ebpf.FileEvent {
 	return ebpf.FileEvent{
-		PID:  e.PID,
-		UID:  e.UID,
-		GID:  e.GID,
-		Type: ebpf.EventType(e.Type),
-		FD:   e.FD,
-		Comm: ebpf.Cstr(e.Comm[:]),
-		Path: ebpf.Cstr(e.Path[:]),
-		Dest: ebpf.Cstr(e.Dest[:]),
+		PID:   e.PID,
+		UID:   e.UID,
+		GID:   e.GID,
+		Type:  ebpf.EventType(e.Type),
+		FD:    e.FD,
+		Comm:  ebpf.Cstr(e.Comm[:]),
+		Path:  ebpf.Cstr(e.Path[:]),
+		Dest:  ebpf.Cstr(e.Dest[:]),
+		KTime: e.KTime,
 	}
 }
 

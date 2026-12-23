@@ -533,8 +533,9 @@ lists:
 - **Open by handle.** A denied `open_by_handle_at` is recorded as a plain denied open: no probe
   names that syscall, so it does not count as a bypass class. Inside a pid namespace, a denied
   open of `/proc/<pid>/mem` counts as `ptrace`, not as process memory.
-- **Event times.** Records the kernel stamps (file monitor, network, lineage) take their time from
-  that stamp, so their order holds across buffers the daemon drains at different speeds. Guard
-  events carry the time the daemon received them, so one can arrive after its process exited: up
-  to a second later it still counts toward that process. An interval between two stamped records
-  is exact; one involving a guard event is shown as "about".
+- **Event times.** Every record (guard, file monitor, network, lineage) takes its time from the
+  kernel's stamp, so their order holds across buffers the daemon drains at different speeds, and an
+  interval between two of them is exact. The guard stamps an access when it decides on it, the file
+  monitor when the call returns. In a dataset recorded by an older version, guard events carry the
+  time the daemon received them instead: one can appear up to a second after its process exited and
+  still count toward it, and an interval involving one is shown as "about".

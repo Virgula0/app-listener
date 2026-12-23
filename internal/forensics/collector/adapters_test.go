@@ -112,17 +112,17 @@ func TestFromNetEvent_DNSQueryIsDomain(t *testing.T) {
 
 func TestFromGuardEvent(t *testing.T) {
 	ev := guard.GuardEvent{FileEvent: ebpf.FileEvent{PID: 41, UID: 1000, Type: ebpf.EventOpen, Comm: "node",
-		Path: "/home/a/.ssh/id_ed25519", Timestamp: 3_000}, Blocked: true, Exe: guard.GuardInodeKey{Dev: 2049, Ino: 9}}
+		Path: "/home/a/.ssh/id_ed25519", Timestamp: 3_000, KTime: 2999}, Blocked: true, Exe: guard.GuardInodeKey{Dev: 2049, Ino: 9}}
 	r := FromGuardEvent("/home/a/.ssh", &ev, testEnv())
-	want := forensics.Record{Kind: forensics.KindGuard, Op: "OPEN", Wall: 3_000,
+	want := forensics.Record{Kind: forensics.KindGuard, Op: "OPEN", Wall: 3_000, KTime: 2999,
 		Proc: forensics.ProcKey{BootID: boot, PID: 41}, UID: 1000, Exe: forensics.InodeKey{Dev: 2049, Ino: 9},
 		Comm: "node", File: forensics.InodeKey{Dev: 2049, Ino: 77}, Path: "/home/a/.ssh/id_ed25519",
 		Resource: "/home/a/.ssh", Outcome: forensics.OutcomeDenied, Hook: "file_open"}
 	if r != want {
 		t.Fatalf("got  %+v\nwant %+v", r, want)
 	}
-	if r.KTime != 0 || r.Proc.StartTime != 0 {
-		t.Fatal("guard events carry no kernel time or start time: ResolveProcs fills StartTime")
+	if r.Proc.StartTime != 0 {
+		t.Fatal("guard events carry no start time: ResolveProcs fills it")
 	}
 	ev.Blocked, ev.Type = false, ebpf.EventRead
 	if r = FromGuardEvent("/home/a/.ssh", &ev, testEnv()); r.Outcome != forensics.OutcomeAllowed ||
@@ -238,8 +238,7 @@ func TestFromFileEvent_UnlinkedExeKeepsKernelKey(t *testing.T) {
 }
 
 // Each ring is drained with its own lag, so a receive time can put a read after the connect it
-// preceded: a kernel-stamped record's Wall is its KTime's age back from now. The guard reports no
-// KTime and keeps its receive time.
+// preceded: a kernel-stamped record's Wall is its KTime's age back from now.
 func TestAdapters_WallFromKernelTime(t *testing.T) {
 	env := testEnv()
 	const nowWall, nowBoot = int64(1_800_000_000_000_000_000), uint64(5_000_000_000)
@@ -258,10 +257,19 @@ func TestAdapters_WallFromKernelTime(t *testing.T) {
 	if got := FromFileEvent(&fe, env).Wall; got != nowWall {
 		t.Errorf("no KTime: Wall %d, want the receive time %d", got, nowWall)
 	}
-	ge := guard.GuardEvent{FileEvent: ebpf.FileEvent{PID: 41, Type: ebpf.EventRead, Path: "/home/a/.ssh/id_ed25519",
-		Timestamp: nowWall}}
-	if got := FromGuardEvent("/home/a/.ssh", &ge, env).Wall; got != nowWall {
-		t.Errorf("guard: Wall %d, want the receive time %d", got, nowWall)
+	for name, ge := range map[string]guard.GuardEvent{
+		"file":         {FileEvent: ebpf.FileEvent{PID: 41, Type: ebpf.EventRead, Path: "/home/a/.ssh/id_ed25519"}},
+		"process gate": {Process: "PTRACE", Blocked: true},
+		"fs gate":      {FsGate: guard.RawDeviceResourceLabel, Blocked: true},
+	} {
+		ge.Timestamp, ge.KTime = nowWall, kt
+		if r := FromGuardEvent("/home/a/.ssh", &ge, env); r.Wall != want || r.KTime != kt {
+			t.Errorf("guard %s: Wall %d KTime %d, want %d %d", name, r.Wall, r.KTime, want, kt)
+		}
+		ge.KTime = 0
+		if r := FromGuardEvent("/home/a/.ssh", &ge, env); r.Wall != nowWall || r.KTime != 0 {
+			t.Errorf("guard %s, no KTime: Wall %d KTime %d, want the receive time %d", name, r.Wall, r.KTime, nowWall)
+		}
 	}
 }
 

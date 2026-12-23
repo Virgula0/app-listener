@@ -104,9 +104,9 @@ type Record struct {
 	// Op is the event label: an ebpf.EventType / NetEventType / LineageType string, or a gate
 	// ("PTRACE", "PROC_MEM", "RAW_DEVICE", ...) or suspect mark ("PRELOADED", ...).
 	Op string `json:"op"`
-	// Wall (ns) is the event's wall time, from KTime where the kernel stamped one (else the receive
-	// time: guard events). KTime is the kernel CLOCK_BOOTTIME (ns), 0 when the source lacks it:
-	// only KTime deltas may be stated as exact intervals.
+	// Wall (ns) is the event's wall time, from KTime where the record has one (else the receive
+	// time). KTime is the kernel CLOCK_BOOTTIME (ns), 0 when the record lacks it (guard rows of
+	// older datasets): only KTime deltas may be stated as exact intervals.
 	Wall  int64  `json:"wall"`
 	KTime uint64 `json:"ktime,omitempty"`
 

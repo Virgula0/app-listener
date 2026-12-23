@@ -7,7 +7,8 @@ import (
 )
 
 const (
-	// mirrorSlack is how far apart two ring buffers stamp one call.
+	// mirrorSlack is how far apart the two engines stamp one call: the guard at its start, the
+	// monitor at its return.
 	mirrorSlack = int64(10 * time.Millisecond)
 	// mirrorGap ends a span: a pause this long in one key's records.
 	mirrorGap  = int64(time.Second)
