@@ -9,9 +9,19 @@ import (
 
 	"github.com/Virgula0/app-listener/cmd"
 	"github.com/Virgula0/app-listener/internal/constants"
+	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
+	"github.com/Virgula0/app-listener/internal/forensics/scorer"
 )
 
 func main() {
+	// Set only by a completed jail (internal/forensics/sandbox): this process is a worker, not the CLI.
+	switch sandbox.Role() {
+	case "":
+	case sandbox.RoleScore:
+		os.Exit(scorer.RunWorker())
+	default:
+		os.Exit(sandbox.FailedJail)
+	}
 	runtime.GOMAXPROCS(runtime.NumCPU())
 
 	if err := cmd.Execute(); err != nil {

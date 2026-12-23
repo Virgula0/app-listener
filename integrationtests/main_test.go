@@ -31,6 +31,7 @@ var (
 	recorderTestAmd64Bin string
 	secretProbeAmd64Bin  string
 	monitorTestAmd64Bin  string
+	sandboxTestAmd64Bin  string
 )
 
 // hostInfraBindPaths are host binaries the LSM network guard blocks in whitelist mode because its
@@ -80,6 +81,7 @@ func TestMain(m *testing.M) {
 	recorderTestAmd64Bin = absPath("../build/test/recorder-amd64")
 	secretProbeAmd64Bin = absPath("../build/test/secret_probe-amd64")
 	monitorTestAmd64Bin = absPath("../build/test/monitor-amd64")
+	sandboxTestAmd64Bin = absPath("../build/test/sandbox-amd64")
 
 	// Daemon mode links fscrypt, which needs cgo (mlock): CGO_ENABLED=0 no longer compiles. The
 	// binary must still be static: it runs in ubuntu:latest containers whose glibc (2.39) is older
@@ -127,13 +129,16 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	// The edit-protected editor's root-only checks (internal/tui/harness_test.go), built the same
-	// way: the package needs no cgo.
-	cmdTuiTest := exec.Command("go", "test", "-tags", "ci", "-c", "-o", tuiTestAmd64Bin, "../internal/tui/")
-	cmdTuiTest.Stderr = os.Stderr
-	cmdTuiTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+	// The edit-protected editor's root-only checks (internal/tui/harness_test.go): the forensics view
+	// links sqlite (cgo), so static like the main binary.
+	cmdTuiTest := exec.Command("go", "test", "-tags", "ci,osusergo,netgo", "-c",
+		"-ldflags", "-linkmode external -extldflags -static",
+		"-o", tuiTestAmd64Bin, "../internal/tui/")
+	var tuiBuildErr bytes.Buffer
+	cmdTuiTest.Stderr = &tuiBuildErr
+	cmdTuiTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
 	if err := cmdTuiTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build tui test binary: %v\n", err)
+		fmt.Fprintf(os.Stderr, "build tui test binary: %v\n%s\n", err, tuiBuildErr.String())
 		os.Exit(1)
 	}
 
@@ -182,6 +187,18 @@ func TestMain(m *testing.M) {
 	cmdRecorderTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
 	if err := cmdRecorderTest.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "build recorder test binary: %v\n%s\n", err, recorderBuildErr.String())
+		os.Exit(1)
+	}
+
+	// The forensics worker's jail (internal/forensics/sandbox/harness_test.go): cgo (jail.c) + static.
+	cmdSandboxTest := exec.Command("go", "test", "-tags", "ci,osusergo,netgo", "-c",
+		"-ldflags", "-linkmode external -extldflags -static",
+		"-o", sandboxTestAmd64Bin, "../internal/forensics/sandbox/")
+	var sandboxBuildErr bytes.Buffer
+	cmdSandboxTest.Stderr = &sandboxBuildErr
+	cmdSandboxTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
+	if err := cmdSandboxTest.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "build sandbox test binary: %v\n%s\n", err, sandboxBuildErr.String())
 		os.Exit(1)
 	}
 

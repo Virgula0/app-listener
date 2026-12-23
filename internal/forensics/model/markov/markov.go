@@ -14,12 +14,6 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model/counts"
 )
 
-// Start and End frame every sequence; the sampler's tokens stay below 1<<8.
-const (
-	Start model.Token = 0xFFFE
-	End   model.Token = 0xFFFF
-)
-
 const (
 	// MaxRows caps each table; past it the lowest counts are dropped and score as unseen (rare
 	// anyway: the cap fails noisy, never quiet).
@@ -88,12 +82,12 @@ func Fit(ctx context.Context, corpus []model.Sample, _ model.FitOptions) (model.
 }
 
 func forTransitions(toks []model.Token, f func(from, to model.Token)) {
-	prev := Start
+	prev := model.SeqStart
 	for _, t := range toks {
 		f(prev, t)
 		prev = t
 	}
-	f(prev, End)
+	f(prev, model.SeqEnd)
 }
 
 // derive sums each from-state's outgoing counts: rows sorted by (exe, from, to) group by

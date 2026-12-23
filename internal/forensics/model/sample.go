@@ -47,6 +47,12 @@ const deniedBit = 1 << 2
 // Token is one event as Markov sees it: edge type, outcome and object class, never an id.
 type Token uint16
 
+// SeqStart and SeqEnd frame a sequence in Markov's transitions; tokenOf's stay below 1<<8.
+const (
+	SeqStart Token = 0xFFFE
+	SeqEnd   Token = 0xFFFF
+)
+
 func tokenOf(r *forensics.Record, classify graph.ClassifyFunc) Token {
 	i, ok := edgeIndex[graph.EdgeTypeOf(r)]
 	if !ok {
@@ -79,6 +85,12 @@ func (t Token) Edge() graph.EdgeType {
 }
 
 func (t Token) String() string {
+	switch t {
+	case SeqStart:
+		return "start"
+	case SeqEnd:
+		return "end"
+	}
 	s := cmp.Or(string(t.Edge()), "OTHER")
 	if t&deniedBit != 0 && t.Edge() != graph.EdgeDenied && t.Edge() != graph.EdgeGate {
 		s += "(denied)"

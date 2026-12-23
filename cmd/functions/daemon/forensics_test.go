@@ -321,11 +321,12 @@ func TestForensicsService_AutoResumesAcrossRestart(t *testing.T) {
 
 	newSvc := func() *forensicsService {
 		return &forensicsService{
-			uc:       &fakeDaemon{},
-			dbPath:   dbPath,
-			guardDir: func() error { return nil },
-			openDB:   func() (*store.DB, error) { return store.Open(dbPath, bytes.NewReader(key)) },
-			engines:  noEngines{},
+			stopScoring: func() {},
+			uc:          &fakeDaemon{},
+			dbPath:      dbPath,
+			guardDir:    func() error { return nil },
+			openDB:      func() (*store.DB, error) { return store.Open(dbPath, bytes.NewReader(key)) },
+			engines:     noEngines{},
 		}
 	}
 

@@ -218,6 +218,45 @@ func (s *IntegrationSuite) TestCollector_TaintedWriteOutsideResources() {
 			"' hook='||hook||' file='||file_ino from record_text where comm='grep' order by id"))
 }
 
+// The jailed worker (internal/forensics/sandbox): what every thread holds, that each layer refuses
+// on its own, that a failed step never runs the worker, and that the models fit inside.
+func (s *IntegrationSuite) TestScorer_RunsUnprivileged() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, sandboxTestAmd64Bin)
+	defer c.Terminate(s.ctx)
+	code, out := s.exec(c, []string{"sh", "-c",
+		"APPLISTENER_SANDBOX_HARNESS=1 /app-listener -test.v -test.timeout 60s -test.run '^TestJailHarness$' 2>&1"})
+	s.Require().Equalf(0, code, "sandbox harness: %s", out)
+	for _, sub := range []string{"TestRunsUnprivileged", "TestLayersIndependent", "TestFailedStepNeverRuns",
+		"TestModelsFitInside", "TestX32CallKills", "TestRefusedOutsideNamespaces", "TestStopReportsCrash"} {
+		s.Require().Containsf(out, "--- PASS: TestJailHarness/"+sub, "%s did not run: %s", sub, out)
+	}
+}
+
+// The daemon scores in a jailed worker under its own guards. A sample that crashes the worker is
+// reported unscored and degrades scoring; the others are scored, and the guard keeps denying and
+// collecting.
+func (s *IntegrationSuite) TestScorer_CrashDegradesNotEnforcement() {
+	c := s.startForensicsDaemon("APPLISTENER_TEST_FORENSICS_SCORER=ok")
+	defer c.Terminate(s.ctx)
+	s.Require().Truef(s.awaitLog(c, "test: scorer results rarity,rarity,rarity", 20*time.Second),
+		"control: scoring failed, log:\n%s", s.readDaemonLog(c))
+	s.Require().NotContains(s.readDaemonLog(c), "scoring degraded")
+	s.stopForensicsDaemon(c)
+
+	s.exec(c, []string{"sh", "-c", "rm -f /run/app-listener-daemon.pid; : > /tmp/daemon.log"})
+	s.launchForensicsDaemon(c, forensicsConf, "APPLISTENER_TEST_FORENSICS_SCORER=crash")
+	s.Require().Truef(s.awaitLog(c, "test: scorer results rarity,unscored,rarity", 20*time.Second),
+		"the crash was not isolated to its sample, log:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(s.readDaemonLog(c), "injected scorer crash", "log:\n%s", s.readDaemonLog(c))
+	s.requireRead(c, unlistedRead, false, "sed after the scorer crashed")
+	s.requireRead(c, listedRead, true, "grep after the scorer crashed")
+	code, out := s.exec(c, []string{"sh", "-c", "ps -eo stat,args | grep '[a]pp-listener-worker:' | grep -v '^Z'"})
+	s.Require().NotEqualf(0, code, "a worker outlived its batch: %s", out)
+	time.Sleep(2 * time.Second)
+	sealed := s.stopForensicsDaemon(c)
+	s.Require().NotContainsf(sealed, "(0 rows", "collection stopped: %s", sealed)
+}
+
 // Stealer replay fixtures: the whitelisted copy of the exploit is the compromised tool, the
 // unwhitelisted original its helper. Ports are fixed: novelty is judged per endpoint string.
 const (

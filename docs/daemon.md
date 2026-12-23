@@ -329,6 +329,35 @@ daemon keeps running. The size cap counts a dataset's share of this file on disk
 an older build is upgraded once when the daemon opens it, in one transaction: on a big database
 that adds some time to that start.
 
+### The scoring worker
+
+Anomaly models parse data that attackers influence, so the daemon never runs them itself. It starts
+its own binary again as a jailed worker (`app-listener-worker:score` in `ps`), one per batch of
+episodes, and talks to it over two pipes. This build contains the worker, but no command trains or
+loads a model yet, so the daemon doesn't start it.
+
+The worker has:
+
+- its own network, mount, pid, ipc, uts and cgroup namespaces, and an empty read-only root;
+- uid and gid 65534, no groups, no capabilities, `no_new_privs`, and an empty environment;
+- a Landlock ruleset that refuses every file access, and a seccomp filter that allows only
+  memory, threads, clocks and I/O on its open pipes: no open, socket, exec, fork or ptrace;
+- 1 GiB of memory and 5 minutes of CPU time.
+
+It receives the model and hashed ids, never paths, domains or keys. If any part of the jail can't be
+set up, the worker exits before it reads anything. The daemon checks that every answer describes the
+episode it sent, and kills the worker otherwise.
+
+An episode that can't be scored (the worker crashed, timed out or answered nonsense) is reported as
+unscored, and the daemon logs the change once:
+
+```
+forensics: model scoring degraded: scoring: EOF ...
+forensics: model scoring recovered
+```
+
+Degraded scoring affects nothing else: the guards, the collection and the deterministic rules go on.
+
 ## Core dumps
 
 A core dump holds the whole memory of the process that crashed, and the kernel writes it past every

@@ -23,7 +23,7 @@ func (m *Model) Sections() []model.Section {
 }
 
 // Decode rebuilds a Model; beyond counts.Decode it refuses a pair that isn't two tokens, starts
-// at End or ends at Start.
+// at model.SeqEnd or ends at model.SeqStart.
 func Decode(secs []model.Section) (model.Model, error) {
 	k := model.KindMarkov
 	tabs, _, err := counts.Decode(k, secs, widths)
@@ -33,7 +33,7 @@ func Decode(secs []model.Section) (model.Model, error) {
 	m := &Model{exe: *tabs[tabExe], pool: *tabs[tabPool]}
 	for _, t := range []*counts.Table{&m.exe, &m.pool} {
 		for i := range t.Counts {
-			if p := t.Row(i)[t.Width-1]; p>>32 != 0 || model.Token(p>>16) == End || model.Token(p) == Start {
+			if p := t.Row(i)[t.Width-1]; p>>32 != 0 || model.Token(p>>16) == model.SeqEnd || model.Token(p) == model.SeqStart {
 				return nil, counts.Bad(k, "row %d: transition %#x", i, p)
 			}
 		}

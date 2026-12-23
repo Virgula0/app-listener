@@ -174,8 +174,8 @@ func TestDecode_RejectsInconsistentSections(t *testing.T) {
 			s.Shape = []int{len(s.U64)}
 		}),
 		"token out of range": edit(tabPool+".key", func(s *model.Section) { s.U64[len(s.U64)-1] = 1 << 40 }),
-		"from End":           edit(tabPool+".key", func(s *model.Section) { s.U64[len(s.U64)-1] = pair(End, connect) }),
-		"to Start":           edit(tabExe+".key", func(s *model.Section) { s.U64[len(s.U64)-1] = pair(Start, Start) }),
+		"from End":           edit(tabPool+".key", func(s *model.Section) { s.U64[len(s.U64)-1] = pair(model.SeqEnd, connect) }),
+		"to Start":           edit(tabExe+".key", func(s *model.Section) { s.U64[len(s.U64)-1] = pair(model.SeqStart, model.SeqStart) }),
 		"zero count":         edit(tabExe+".n", func(s *model.Section) { s.U64[0] = 0 }),
 		"huge count":         edit(tabExe+".n", func(s *model.Section) { s.U64[0] = 1 << 40 }),
 		"unsorted": edit(tabExe+".key", func(s *model.Section) {
@@ -202,7 +202,7 @@ func TestMarkov_EmptyAndTinyCorpus(t *testing.T) {
 	}
 	m := fit(t, []model.Sample{sample(model.Seq{Exe: exeA, Tokens: []model.Token{readSecret}})}, 0)
 	for _, s := range []model.Sample{sample(), sample(model.Seq{Exe: 9}), randomCorpus(1, 1)[0],
-		sample(model.Seq{Exe: exeA, Tokens: []model.Token{Start, End, 0x1234}})} {
+		sample(model.Seq{Exe: exeA, Tokens: []model.Token{model.SeqStart, model.SeqEnd, 0x1234}})} {
 		if raw, _ := m.Score(&s); math.IsNaN(raw) || math.IsInf(raw, 0) || raw < 0 {
 			t.Fatalf("tiny model scores %v", raw)
 		}

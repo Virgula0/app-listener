@@ -17,6 +17,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/analyze"
 	"github.com/Virgula0/app-listener/internal/forensics/collector"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/scorer"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
@@ -53,6 +54,10 @@ type forensicsService struct {
 	guardDir func() error
 	openDB   func() (*store.DB, error)
 	engines  collector.Engines
+	// scorer runs in jailed workers; scoring (canceled by stopScoring at close) kills them.
+	scorer      *scorer.Client
+	scoring     context.Context
+	stopScoring context.CancelFunc
 
 	mu     sync.Mutex
 	h      wire.Handler
@@ -62,14 +67,27 @@ type forensicsService struct {
 }
 
 func newForensicsService(uc usecase.DaemonUseCase, sg *selfGuards) *forensicsService {
-	return &forensicsService{
+	f := &forensicsService{
 		uc:       uc,
 		sg:       sg,
 		dbPath:   forensics.DBPath,
 		guardDir: func() error { return sg.ensureGuarded(forensics.Dir) },
 		openDB:   openForensicsStore,
 		engines:  daemonEngines{},
+		scorer:   scorer.New(logScoring),
 	}
+	f.scoring, f.stopScoring = context.WithCancel(context.Background())
+	return f
+}
+
+// logScoring reports that model scoring degraded (enforcement, collection and the rules go on) or
+// recovered (degraded is "").
+func logScoring(degraded string) {
+	if degraded == "" {
+		log.Info("forensics: model scoring recovered")
+		return
+	}
+	log.Warnf("forensics: model scoring degraded: %s", degraded)
 }
 
 // handlerFunc is nil for a nil service: the control server then refuses FORENSICS.
@@ -145,6 +163,7 @@ func (f *forensicsService) close() {
 	if f == nil {
 		return
 	}
+	f.stopScoring() // before the lock and the collector's final run: neither may wait for a worker
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = true

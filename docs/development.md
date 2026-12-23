@@ -36,6 +36,10 @@ with RAM.
 ## Tests
 
 - `make test` runs the unit tests. They never need root.
+- The forensics worker's jail is C (`internal/forensics/sandbox/jail.c`): a constructor that runs
+  before the Go runtime, only when `argv[0]` starts with `app-listener-worker:`. Its tests need root
+  and run in a container through `TestScorer_RunsUnprivileged`. A Go or glibc upgrade can need a new
+  syscall in its seccomp list: run that test after one.
 - `make test-integration` builds the C exploit corpus in
   [`integrationtests/exploits`](../integrationtests/exploits/README.md) (deliberate bypass attempts:
   io_uring, `open_by_handle_at`, `copy_file_range`, `process_vm_readv`, raw block device, mount,

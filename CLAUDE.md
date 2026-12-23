@@ -372,6 +372,18 @@ grant. The `GuardRepository` port has daemon-specific methods (`PopulateInodes`,
 reuse another guard's fresh binary resolution (`internal/guard/sweepshare.go`), and only to skip
 an unchanged binary, never to admit one; every other re-sync opens fresh.
 
+### Forensics worker jail (`internal/forensics/sandbox`, `internal/forensics/scorer`)
+
+Models never run in the root daemon: `sandbox.Start` re-execs `/proc/self/exe` with
+`argv[0]=app-listener-worker:<role>` in new namespaces, and `jail.c`'s constructor confines it before
+the Go runtime starts (single thread; `AllThreadsSyscall` is ENOTSUP in cgo builds). Keep the order
+namespaces check → rlimits → mounts → uid drop → caps → no_new_privs → Landlock → seccomp; any failing
+step `_exit`s, and only a complete jail sets `sandbox.Role()`, which `main.go` dispatches on. Never
+allow a syscall that takes a path or an address. The worker gets no key and no `Sample.Names`;
+`scorer.parseReply` treats its answers as hostile. An unscorable episode is `Result.Unscored`, never
+dropped (a crash must not hide one), and only degrades scoring. No cgo-free binary can import these
+packages.
+
 ### Install / lifecycle packages
 
 - `internal/install` — the TUI install wizard and the built-in **catalog** (`catalog.go`)

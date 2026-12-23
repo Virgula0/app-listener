@@ -368,6 +368,10 @@ can and can't see is in [forensics limitations](forensics.md#limitations).
 - **Two denials counted under the wrong class.** A denied `open_by_handle_at` is not counted as a
   bypass class, and inside a pid namespace a denied `/proc/<pid>/mem` open counts as `ptrace`
   ([details](forensics.md#limitations)). Both are still denied.
+- **Model scoring needs Landlock and seccomp.** [The scoring worker](daemon.md#the-scoring-worker)
+  refuses to start without both, so a kernel whose `lsm=` list leaves out `landlock` gets no model
+  scores. Another process running as uid 65534 (`nobody`) or root can kill the worker; the episodes
+  it was scoring are then reported as unscored.
 
 ## Project status
 
