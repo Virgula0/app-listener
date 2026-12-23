@@ -122,6 +122,9 @@ type Tuple struct {
 	Count  uint32 `json:"count"`
 }
 
+// Op names t's edge.
+func (t Tuple) Op() string { return Token(uint16(t.Edge) << 3).String() }
+
 // Sample is one episode as every model sees it. Names maps the hashes back to display strings;
 // it never reaches a model or the scorer helper.
 type Sample struct {

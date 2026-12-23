@@ -285,8 +285,10 @@ type rowDigest struct {
 const digestBatch = 20_000
 
 // digestRows is sha256 over the segment's rows as stored, chained to g.prev (git-style). stage
-// names the walk in progress reports (rows done of the segment's row count).
-func digestRows(ctx context.Context, q querier, g *segmentRow, stage string) (rowDigest, error) {
+// names the walk in progress reports (rows done of the segment's row count). each, when set, gets
+// every chunk after its query is closed.
+func digestRows(ctx context.Context, q querier, g *segmentRow, stage string, each func([]forensics.Record) error,
+) (rowDigest, error) {
 	var d rowDigest
 	h := sha256.New()
 	e := integrity.NewEncoder(h)
@@ -295,9 +297,14 @@ func digestRows(ctx context.Context, q querier, g *segmentRow, stage string) (ro
 	e.String(g.dataset)
 	e.Int(g.id)
 	for {
-		n, err := digestChunk(ctx, q, g.id, e, &d)
+		n, recs, err := digestChunk(ctx, q, g.id, e, &d, each != nil)
 		if err != nil {
 			return d, err
+		}
+		if len(recs) > 0 {
+			if err := each(recs); err != nil {
+				return d, err
+			}
 		}
 		forensics.ReportProgress(ctx, stage, d.n, max(g.rows, d.n))
 		if n < digestBatch {
@@ -309,19 +316,19 @@ func digestRows(ctx context.Context, q querier, g *segmentRow, stage string) (ro
 	return d, nil
 }
 
-// digestChunk encodes the next chunk of segment's rows after d.last into e.
-func digestChunk(ctx context.Context, q querier, segment int64, e *integrity.Encoder, d *rowDigest) (int, error) {
+// digestChunk encodes the next chunk of segment's rows after d.last into e, and returns them if keep.
+func digestChunk(ctx context.Context, q querier, segment int64, e *integrity.Encoder, d *rowDigest, keep bool,
+) (n int, recs []forensics.Record, err error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+recordCols+` FROM record_text WHERE segment = ? AND id > ? ORDER BY id
 		LIMIT ?`, segment, d.last, digestBatch)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer rows.Close()
-	n := 0
 	for rows.Next() {
 		r, err := scanRecord(rows)
 		if err != nil {
-			return n, err
+			return n, nil, err
 		}
 		if d.first == 0 {
 			d.first = r.ID
@@ -332,8 +339,11 @@ func digestChunk(ctx context.Context, q querier, segment int64, e *integrity.Enc
 		d.size += e.Len() - before
 		d.n++
 		n++
+		if keep {
+			recs = append(recs, r)
+		}
 	}
-	return n, rows.Err()
+	return n, recs, rows.Err()
 }
 
 // Seal closes the open segment: its hash chains to the dataset's verified head, the MAC binds
@@ -352,7 +362,7 @@ func (s *DB) Seal(ctx context.Context, segment int64) (Segment, error) {
 	}
 	pre.prev = d.head
 	stage := fmt.Sprintf("sealing segment %d", segment)
-	dg, err := digestRows(ctx, s.db, &pre, stage)
+	dg, err := digestRows(ctx, s.db, &pre, stage, nil)
 	if err != nil {
 		return Segment{}, err
 	}
@@ -384,7 +394,7 @@ func (s *DB) sealTx(ctx context.Context, tx *sql.Tx, segment int64, prev []byte,
 		return Segment{}, err
 	}
 	if !bytes.Equal(g.prev, prev) || n != dg.n || last != dg.last {
-		if *dg, err = digestRows(ctx, tx, &g, stage); err != nil {
+		if *dg, err = digestRows(ctx, tx, &g, stage, nil); err != nil {
 			return Segment{}, err
 		}
 	}
@@ -465,11 +475,12 @@ func (s *DB) checkSegment(ctx context.Context, q querier, g *segmentRow, expecte
 	if g.prunedMAC != nil {
 		return nil
 	}
-	return checkRows(ctx, q, g)
+	return checkRows(ctx, q, g, fmt.Sprintf("verifying segment %d", g.id), nil)
 }
 
-func checkRows(ctx context.Context, q querier, g *segmentRow) error {
-	dg, err := digestRows(ctx, q, g, fmt.Sprintf("verifying segment %d", g.id))
+// checkRows hashes g's rows (each: see digestRows) and compares them with what was sealed.
+func checkRows(ctx context.Context, q querier, g *segmentRow, stage string, each func([]forensics.Record) error) error {
+	dg, err := digestRows(ctx, q, g, stage, each)
 	if err != nil {
 		return err
 	}

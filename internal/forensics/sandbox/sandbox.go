@@ -25,8 +25,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// RoleScore is the scorer's role: a finite CPU budget, data-only input.
-const RoleScore = "score"
+// Roles: RoleScore scores a batch of episodes; RoleTrain fits models, niced, with more memory and
+// CPU time.
+const (
+	RoleScore = "score"
+	RoleTrain = "train"
+)
 
 const (
 	// argv0Prefix + role is the worker's argv[0], the only thing jail.c acts on.
@@ -58,7 +62,13 @@ type Worker struct {
 }
 
 // Start runs role in a new jail. The caller must Stop it.
-func Start(role string) (*Worker, error) { return start(role, nil) }
+func Start(role string) (*Worker, error) {
+	err := checkOOMPolicy()
+	if err != nil {
+		return nil, err
+	}
+	return start(role, nil)
+}
 
 func start(role string, env []string) (*Worker, error) {
 	inR, inW, err := os.Pipe()

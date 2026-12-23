@@ -329,24 +329,36 @@ daemon keeps running. The size cap counts a dataset's share of this file on disk
 an older build is upgraded once when the daemon opens it, in one transaction: on a big database
 that adds some time to that start.
 
-### The scoring worker
+### The model workers
 
-Anomaly models parse data that attackers influence, so the daemon never runs them itself. It starts
-its own binary again as a jailed worker (`app-listener-worker:score` in `ps`), one per batch of
-episodes, and talks to it over two pipes. This build contains the worker, but no command trains or
-loads a model yet, so the daemon doesn't start it.
+[Anomaly models](forensics.md#models) parse data that attackers influence, so the daemon never runs
+them itself. It starts its own binary again as a jailed worker and talks to it over two pipes:
+`app-listener-worker:train` in `ps` for one `model review` or `model train`, and
+`app-listener-worker:score` for one batch of episodes. This build scores only one episode at the end
+of a training, to check that the new model works.
 
-The worker has:
+A worker has:
 
 - its own network, mount, pid, ipc, uts and cgroup namespaces, and an empty read-only root;
 - uid and gid 65534, no groups, no capabilities, `no_new_privs`, and an empty environment;
 - a Landlock ruleset that refuses every file access, and a seccomp filter that allows only
   memory, threads, clocks and I/O on its open pipes: no open, socket, exec, fork or ptrace;
-- 1 GiB of memory and 5 minutes of CPU time.
+- 1 GiB of memory and 5 minutes of CPU time to score, 3 GiB and 1 hour (over all its threads, at
+  nice 19) to train;
+- the highest OOM score: when the machine runs out of memory, the kernel ends the worker, not the
+  daemon.
 
-It receives the model and hashed ids, never paths, domains or keys. If any part of the jail can't be
-set up, the worker exits before it reads anything. The daemon checks that every answer describes the
-episode it sent, and kills the worker otherwise.
+By default systemd stops a whole service when the kernel ends one of its processes for memory, which
+would stop the daemon and its guards too. `install` and `update` therefore add a drop-in,
+`/etc/systemd/system/app-listener-daemon.service.d/app-listener.conf`, that sets
+`OOMPolicy=continue`. If the policy in effect is another one, no worker starts and the command says
+so: `sudo app-listener install binary` adds the drop-in. This is needed once after updating from a
+version that didn't have it.
+
+It receives numbers, hashed ids and (to score) the model, never paths, domains or keys. If any part
+of the jail can't be set up, the worker exits before it reads anything. The daemon checks that every
+answer describes the episodes it sent, and kills the worker otherwise. A training that fails stores
+nothing.
 
 An episode that can't be scored (the worker crashed, timed out or answered nonsense) is reported as
 unscored, and the daemon logs the change once:

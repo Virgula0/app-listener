@@ -30,11 +30,12 @@ func find(t *testing.T, root *cobra.Command, path ...string) *cobra.Command {
 func TestForensicsCmd_Tree(t *testing.T) {
 	root := newForensicsCmd()
 	require.Equal(t, "forensics", root.Name())
-	require.Equal(t, []string{"analyze", "dataset", "findings", "report", "verdict"}, subNames(root))
+	require.Equal(t, []string{"analyze", "dataset", "findings", "model", "report", "verdict"}, subNames(root))
 	require.Equal(t, []string{"baseline", "ls", "resume", "rm", "start", "stats", "stop"}, subNames(find(t, root, "dataset")))
 	require.Equal(t, []string{"restart", "stop"}, subNames(find(t, root, "dataset", "baseline")))
 	require.Equal(t, []string{"ls"}, subNames(find(t, root, "findings")))
 	require.Equal(t, []string{"dataset", "episode", "finding"}, subNames(find(t, root, "report")))
+	require.Equal(t, []string{"review", "train"}, subNames(find(t, root, "model")))
 
 	args := []struct {
 		path []string
@@ -48,6 +49,8 @@ func TestForensicsCmd_Tree(t *testing.T) {
 		{[]string{"dataset", "resume"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"dataset", "ls"}, [][]string{nil}, [][]string{{"x"}}},
 		{[]string{"dataset", "rm"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
+		{[]string{"model", "review"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
+		{[]string{"model", "train"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"findings", "ls"}, [][]string{nil}, [][]string{{"x"}}},
 		{
 			[]string{"verdict"},
@@ -77,6 +80,8 @@ func TestForensicsCmd_Tree(t *testing.T) {
 	flags := map[string][]string{
 		"dataset start":  {"name", "retention"},
 		"findings ls":    {"since", "severity"},
+		"model review":   {"top"},
+		"model train":    {"name", "exclude"},
 		"report finding": {"format", "output"},
 		"report episode": {"format", "output", "dataset"},
 		"report dataset": {"format", "output"},

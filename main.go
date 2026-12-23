@@ -11,6 +11,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
+	"github.com/Virgula0/app-listener/internal/forensics/trainer"
 )
 
 func main() {
@@ -19,6 +20,8 @@ func main() {
 	case "":
 	case sandbox.RoleScore:
 		os.Exit(scorer.RunWorker())
+	case sandbox.RoleTrain:
+		os.Exit(trainer.RunWorker())
 	default:
 		os.Exit(sandbox.FailedJail)
 	}

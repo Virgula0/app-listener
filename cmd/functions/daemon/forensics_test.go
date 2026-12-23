@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -179,7 +180,7 @@ func TestDataset_ResumeAppendsNeverRewrites(t *testing.T) {
 		Resources: func() []string { return []string{"/res"} }})
 	defer coll.Close()
 	cs := &controlServer{uc: &fakeDaemon{}, verify: func(string) error { return nil },
-		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil), nil }}
+		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil, nil), nil }}
 
 	c, r := serveAuthed(t, cs)
 	send(t, c, "AUTH\nx\n")
@@ -232,7 +233,7 @@ func TestDataset_ResumeAppendsNeverRewrites(t *testing.T) {
 
 func TestForensicsRouter_PingAnswersEmpty(t *testing.T) {
 	// Neither handler is reached: a ping only refreshes the frame deadline.
-	resp, err := newForensicsRouter(nil, nil).Handle(context.Background(), &wire.Request{Op: wire.OpPing})
+	resp, err := newForensicsRouter(nil, nil, nil).Handle(context.Background(), &wire.Request{Op: wire.OpPing})
 	if err != nil || resp == nil || !reflect.DeepEqual(*resp, wire.Response{}) {
 		t.Fatalf("ping: %+v, %v", resp, err)
 	}
@@ -247,7 +248,7 @@ func TestForensicsRouter_BaselineVerbsSwitchPhase(t *testing.T) {
 		Resources: func() []string { return []string{"/res"} }})
 	defer coll.Close()
 	cs := &controlServer{uc: &fakeDaemon{}, verify: func(string) error { return nil },
-		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil), nil }}
+		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil, nil), nil }}
 	c, r := serveAuthed(t, cs)
 	send(t, c, "AUTH\nx\n")
 	if line, _ := r.ReadString('\n'); line != "OK 0\n" {
@@ -386,4 +387,67 @@ func TestForensicsService_AutoResumesAcrossRestart(t *testing.T) {
 		t.Fatalf("after explicit stop + restart: active=%+v datasets=%+v err=%v", ls3.Active, ls3.Datasets, err)
 	}
 	svc3.close()
+}
+
+// longHandler works until its request is canceled, reporting progress like a fit does.
+type longHandler struct{ ended chan error }
+
+func (h longHandler) Handle(ctx context.Context, _ *wire.Request) (*wire.Response, error) {
+	for i := range 200 {
+		select {
+		case <-ctx.Done():
+			h.ended <- ctx.Err()
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+			forensics.ReportProgress(ctx, fmt.Sprintf("stage %d", i), 0, 0)
+		}
+	}
+	h.ended <- nil
+	return &wire.Response{}, nil
+}
+
+// Ctrl-C on a training ends it; a dataset op must finish what it started without its client.
+func TestControl_ClientGoneCancelsTraining(t *testing.T) {
+	for op, want := range map[string]error{wire.OpModelTrain: context.Canceled, wire.OpModelReview: context.Canceled,
+		wire.OpDatasetStop: nil} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			h := longHandler{make(chan error, 1)}
+			c, r := serveAuthed(t, forensicsCS(h))
+			send(t, c, "AUTH\nright\n")
+			if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "OK") {
+				t.Fatalf("AUTH: %q", line)
+			}
+			var b bytes.Buffer
+			if err := wire.WriteRequest(&b, &wire.Request{Op: op, Progress: true}); err != nil {
+				t.Fatal(err)
+			}
+			send(t, c, b.String())
+			if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "PROGRESS") {
+				t.Fatalf("no progress: %q", line)
+			}
+			_ = c.Close()
+			select {
+			case err := <-h.ended:
+				if !errors.Is(err, want) {
+					t.Errorf("ended with %v, want %v", err, want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("still running")
+			}
+		})
+	}
+}
+
+func TestForensicsRouter_ModelOps(t *testing.T) {
+	models := &countingHandler{}
+	r := newForensicsRouter(nil, nil, models)
+	for _, op := range []string{wire.OpModelTrain, wire.OpModelReview} {
+		if _, err := r.Handle(context.Background(), &wire.Request{Op: op}); err != nil {
+			t.Error(err)
+		}
+	}
+	if models.calls.Load() != 2 {
+		t.Errorf("%d model ops reached the handler", models.calls.Load())
+	}
 }

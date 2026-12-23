@@ -8,6 +8,7 @@ package episode
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -205,6 +206,13 @@ func addProc(ep *graph.Episode, p forensics.ProcKey) {
 	if !slices.Contains(ep.Procs, p) {
 		ep.Procs = append(ep.Procs, p)
 	}
+}
+
+// Opening is the id of the record that opened ep (its Records may start with carried reads).
+func Opening(ep *graph.Episode) int64 {
+	_, id, _ := strings.Cut(ep.ID, "#")
+	n, _ := strconv.ParseInt(id, 10, 64)
+	return n
 }
 
 // episodeID is stable across rebuilds: the root and the episode's first record.

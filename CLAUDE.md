@@ -372,17 +372,21 @@ grant. The `GuardRepository` port has daemon-specific methods (`PopulateInodes`,
 reuse another guard's fresh binary resolution (`internal/guard/sweepshare.go`), and only to skip
 an unchanged binary, never to admit one; every other re-sync opens fresh.
 
-### Forensics worker jail (`internal/forensics/sandbox`, `internal/forensics/scorer`)
+### Forensics worker jail (`internal/forensics/{sandbox,scorer,trainer,models}`)
 
 Models never run in the root daemon: `sandbox.Start` re-execs `/proc/self/exe` with
 `argv[0]=app-listener-worker:<role>` in new namespaces, and `jail.c`'s constructor confines it before
 the Go runtime starts (single thread; `AllThreadsSyscall` is ENOTSUP in cgo builds). Keep the order
-namespaces check → rlimits → mounts → uid drop → caps → no_new_privs → Landlock → seccomp; any failing
+namespaces check → priority → rlimits → mounts → uid drop → caps → no_new_privs → Landlock → seccomp; any failing
 step `_exit`s, and only a complete jail sets `sandbox.Role()`, which `main.go` dispatches on. Never
-allow a syscall that takes a path or an address. The worker gets no key and no `Sample.Names`;
-`scorer.parseReply` treats its answers as hostile. An unscorable episode is `Result.Unscored`, never
-dropped (a crash must not hide one), and only degrades scoring. No cgo-free binary can import these
-packages.
+allow a syscall that takes a path or an address. The worker shares the daemon's cgroup with OOM
+score 1000, so `Start` refuses unless the unit's effective `OOMPolicy` is `continue` (drop-in,
+`internal/systemd/oomdropin.go`): with the default, losing a worker stops the daemon. The worker
+gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client treat its answers as
+hostile. `models` (ops `model_*`) builds samples in the daemon, hashing each snapshot row as it is
+read, writes the model card itself and stores a model only once a scoring jail scored with it. An
+unscorable episode is `Result.Unscored`, never dropped (a crash must not hide one), and only
+degrades scoring. No cgo-free binary can import these packages.
 
 ### Install / lifecycle packages
 

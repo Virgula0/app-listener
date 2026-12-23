@@ -107,10 +107,22 @@ func reasonKey(a, b *model.Reason) int {
 
 // Score is the decayed sum of the sample's topK tuple weights (counts.Reasons.TopSum): bounded
 // by twice the rarest, so a long episode of common tuples can't outscore one unseen pair.
-func (m *Model) Score(s *model.Sample) (float64, []model.Reason) {
+func (m *Model) Score(s *model.Sample) (float64, []model.Reason) { return m.score(s, 0) }
+
+// others scores a training episode as if it had not been fitted: counting itself, an exe that ran
+// in one episode only would find all it did there normal.
+type others struct{ *Model }
+
+func (o others) Score(s *model.Sample) (float64, []model.Reason) { return o.score(s, 1) }
+
+// LeaveOneOut is m for ranking its own training episodes; Seen counts the other episodes.
+func (m *Model) LeaveOneOut() model.Model { return others{m} }
+
+// score leaves own (0 or 1) episodes with all of s's tuples out of the counts.
+func (m *Model) score(s *model.Sample, own uint64) (float64, []model.Reason) {
 	top := counts.Reasons{Key: reasonKey}
 	for _, t := range s.Tuples {
-		w, seen := m.weight(t)
+		w, seen := m.weight(t, own)
 		top.Add(&model.Reason{Kind: model.ReasonTuple, Weight: w, Tuple: t, Exe: t.Exe, Seen: seen})
 	}
 	return top.TopSum(topK), top.List()
@@ -119,11 +131,12 @@ func (m *Model) Score(s *model.Sample) (float64, []model.Reason) {
 // weight is -log P(t | exe), P = (df + alpha*Ppool) / (exeDF + alpha) with the Laplace-smoothed
 // pooled presence Ppool = (poolDF + 1) / (n + 2): never 0, and an exe unseen in training gets
 // Ppool. Decode guarantees df <= exeDF, so P <= 1.
-func (m *Model) weight(t model.Tuple) (w float64, df uint64) {
-	pdf := m.pool.Get(uint64(t.Edge), t.Object)
-	edf := m.exe.Get(t.Exe)
-	df = m.tup.Get(t.Exe, uint64(t.Edge), t.Object)
-	pp := (float64(pdf) + 1) / (float64(m.n) + 2)
+func (m *Model) weight(t model.Tuple, own uint64) (w float64, df uint64) {
+	less := func(n uint64) uint64 { return n - min(n, own) } // a capped table may have lost the row
+	pdf := less(m.pool.Get(uint64(t.Edge), t.Object))
+	edf := less(m.exe.Get(t.Exe))
+	df = less(m.tup.Get(t.Exe, uint64(t.Edge), t.Object))
+	pp := (float64(pdf) + 1) / (float64(less(m.n)) + 2)
 	p := (float64(df) + alpha*pp) / (float64(edf) + alpha)
 	return max(0, -math.Log(p)), df
 }

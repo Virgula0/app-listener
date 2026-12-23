@@ -1,9 +1,11 @@
 package model
 
 import (
-	"context"
 	"encoding/binary"
 	"testing"
+
+	"github.com/Virgula0/app-listener/internal/forensics/episode"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
 )
 
 func TestHasher_IDsDependOnTheKey(t *testing.T) {
@@ -33,11 +35,13 @@ func TestSample_IDsAreKeyed(t *testing.T) {
 	var f fixture
 	f.tree(10*sec, 100, "1.2.3.4:443")
 	ids := func(fill byte) map[uint64]string {
-		out, err := Corpus(context.Background(), f.recs, nil, NewHasher(testKey(t, fill)))
-		if err != nil || len(out) == 0 || len(out[0].Names) == 0 {
-			t.Fatalf("no named sample: %v", err)
+		b := NewBuilder(graph.ResolveProcs(f.recs), nil, nil)
+		eps := episode.Build(f.recs, episode.Options{})
+		s := b.Sample(&eps[0], NewHasher(testKey(t, fill)))
+		if len(s.Names) == 0 {
+			t.Fatal("no named sample")
 		}
-		return out[0].Names
+		return s.Names
 	}
 	other := ids(2)
 	for id, name := range ids(1) {

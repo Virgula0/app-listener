@@ -48,7 +48,7 @@ type ModelStore interface {
 
 var _ ModelStore = (*DB)(nil)
 
-// minHashRef is the shortest hash prefix a model ref may be.
+// minHashRef is the shortest hash prefix a model or snapshot ref may be.
 const minHashRef = 8
 
 const (
@@ -131,6 +131,11 @@ func (s *DB) OpenModel(ctx context.Context, ref string) (ModelInfo, *model.Conta
 	return s.openModel(ctx, openByID, id)
 }
 
+// isHashRef: ref can only be a hash or a usable prefix of one.
+func isHashRef(ref string) bool {
+	return len(ref) >= minHashRef && strings.Trim(strings.ToLower(ref), "0123456789abcdef") == ""
+}
+
 // modelID resolves ref: an exact name, else a unique hash prefix of at least minHashRef chars.
 func (s *DB) modelID(ctx context.Context, ref string) (int64, error) {
 	var id int64
@@ -138,7 +143,7 @@ func (s *DB) modelID(ctx context.Context, ref string) (int64, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return id, err
 	}
-	if len(ref) < minHashRef || strings.Trim(strings.ToLower(ref), "0123456789abcdef") != "" {
+	if !isHashRef(ref) {
 		return 0, fmt.Errorf("model %q: %w", ref, ErrNotFound)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM models WHERE substr(hash, 1, ?) = ?`, len(ref), strings.ToLower(ref))

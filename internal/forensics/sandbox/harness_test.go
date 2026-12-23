@@ -152,7 +152,11 @@ func (s *jailHarness) SetupTest() {
 
 // ask starts a jailed probe worker with env and decodes its reply to cmd into v.
 func (s *jailHarness) ask(cmd string, v any, env ...string) *Worker {
-	w, err := start(RoleScore, env)
+	return s.askRole(RoleScore, cmd, v, env...)
+}
+
+func (s *jailHarness) askRole(role, cmd string, v any, env ...string) *Worker {
+	w, err := start(role, env)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = w.Stop() })
 	_, _ = io.WriteString(w.In, cmd+"\n")
@@ -180,8 +184,14 @@ func statusOf(path string) (map[string]string, error) {
 // Every thread, seen from outside: no identity, no capability, no_new_privs, a seccomp filter; and
 // the process holds only its pipes, in an empty root and its own namespaces.
 func (s *jailHarness) TestRunsUnprivileged() {
+	for _, role := range []string{RoleScore, RoleTrain} {
+		s.Run(role, func() { s.unprivileged(role) })
+	}
+}
+
+func (s *jailHarness) unprivileged(role string) {
 	var errnos map[string]syscall.Errno
-	w := s.ask("probe", &errnos)
+	w := s.askRole(role, "probe", &errnos)
 	dir := fmt.Sprintf("/proc/%d", w.cmd.Process.Pid)
 
 	tasks, err := filepath.Glob(dir + "/task/*/status")
@@ -237,6 +247,40 @@ func (s *jailHarness) TestRunsUnprivileged() {
 
 const zeroCaps = "0000000000000000"
 
+// Out of memory or CPU, the worker goes before the daemon that enforces the guards.
+func (s *jailHarness) TestYieldsToTheDaemon() {
+	for role, want := range map[string]struct{ data, cpu, nice string }{
+		RoleScore: {"1073741824", "300", "0"},
+		RoleTrain: {"3221225472", "3600", "19"},
+	} {
+		var errnos map[string]syscall.Errno
+		w := s.askRole(role, "probe", &errnos)
+		dir := fmt.Sprintf("/proc/%d", w.cmd.Process.Pid)
+		read := func(name string) string {
+			b, err := os.ReadFile(dir + "/" + name)
+			s.Require().NoError(err)
+			return string(b)
+		}
+		s.Equalf("1000", strings.TrimSpace(read("oom_score_adj")), "%s: oom_score_adj", role)
+		limits := map[string][]string{}
+		for line := range strings.Lines(read("limits")) {
+			if f := strings.Fields(line); len(f) > 4 && f[0] == "Max" {
+				limits[f[1]] = f
+			}
+		}
+		s.Equalf([]string{want.data, want.data}, limits["data"][3:5], "%s: RLIMIT_DATA", role)
+		s.Equalf([]string{want.cpu, want.cpu}, limits["cpu"][3:5], "%s: RLIMIT_CPU", role)
+		tasks, err := filepath.Glob(dir + "/task/*/stat")
+		s.Require().NoError(err)
+		for _, p := range tasks {
+			b, err := os.ReadFile(p)
+			s.Require().NoError(err)
+			_, rest, _ := strings.Cut(string(b), ") ")
+			s.Equalf(want.nice, strings.Fields(rest)[16], "%s: nice of %s", role, p)
+		}
+	}
+}
+
 // Each layer refuses on its own: with the filter off Landlock still refuses every open, and with
 // both off the root is still empty and read-only.
 func (s *jailHarness) TestLayersIndependent() {
@@ -258,7 +302,7 @@ func (s *jailHarness) TestLayersIndependent() {
 
 // A step that fails ends the process before any Go code: no reply, status FailedJail, its name.
 func (s *jailHarness) TestFailedStepNeverRuns() {
-	for _, step := range []string{"namespaces", "pdeathsig", "rlimits", "fds", "mounts", "identity", "capabilities",
+	for _, step := range []string{"namespaces", "pdeathsig", "priority", "rlimits", "fds", "mounts", "identity", "capabilities",
 		"no_new_privs", "landlock", "seccomp"} {
 		w, err := start(RoleScore, []string{"AL_JAIL_FAIL=" + step})
 		s.Require().NoError(err)
@@ -307,7 +351,7 @@ func (s *jailHarness) TestX32CallKills() {
 // The trainer runs in the same jail: every model fits without files, /proc or /sys.
 func (s *jailHarness) TestModelsFitInside() {
 	var res trainResult
-	w := s.ask("train", &res)
+	w := s.askRole(RoleTrain, "train", &res)
 	s.Empty(res.Err)
 	s.Equal([]string{"rarity", "markov", "iforest", "ae"}, res.Fitted)
 	st, err := statusOf(fmt.Sprintf("/proc/%d/status", w.cmd.Process.Pid))

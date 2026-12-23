@@ -20,10 +20,16 @@ type Card struct {
 	Binary    string            `json:"binary"`
 	Libraries map[string]string `json:"libraries,omitempty"`
 	Kinds     []Kind            `json:"kinds"`
-	Episodes  int               `json:"episodes"`
+	// Episodes were in the snapshot (Excluded left out). Fitted of them trained the models and
+	// HeldOut calibrated them; fewer than Episodes when only a random subset was used.
+	Episodes int `json:"episodes"`
+	Fitted   int `json:"fitted"`
+	HeldOut  int `json:"held_out"`
 	// Excluded are the episode ids train was told to leave out (poisoning review).
 	Excluded []string `json:"excluded,omitempty"`
-	HeldOut  int      `json:"held_out"`
+	// Seed and Workers make a training repeatable: the same ones on the same host give the same model.
+	Seed    uint64 `json:"seed"`
+	Workers int    `json:"workers"`
 	// Threshold is the fused score a finding needs; ExpectedPerDay the held-out rate above it.
 	Threshold      float64            `json:"threshold"`
 	ExpectedPerDay float64            `json:"expected_per_day"`

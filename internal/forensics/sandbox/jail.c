@@ -6,6 +6,7 @@
 // drop clears PDEATHSIG, Landlock and seccomp need no_new_privs, seccomp refuses all of the above.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <linux/audit.h>
 #include <linux/capability.h>
@@ -37,10 +38,12 @@ const char *al_jail_role = "";
 struct role {
 	const char *name;
 	rlim_t data, cpu;
+	int nice;
 };
 
 static const struct role roles[] = {
-	{"score", 1ULL << 30, 300},
+	{"score", 1ULL << 30, 300, 0},
+	{"train", 3ULL << 30, 3600, 19},
 };
 
 #ifdef AL_JAIL_CI
@@ -92,6 +95,18 @@ static int pdeathsig(const struct role *r)
 {
 	(void)r;
 	return prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+}
+
+// priority: out of memory, the kernel must pick the worker before the daemon enforcing the guards
+// (whose unit must survive that: checkOOMPolicy).
+// /proc is still the host's here, and needs no privilege to raise the score.
+static int priority(const struct role *r)
+{
+	int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0 || write(fd, "1000", 4) != 4 || close(fd))
+		return -1;
+	return setpriority(PRIO_PROCESS, 0, r->nice);
 }
 
 static int limit(int what, rlim_t v)
@@ -274,6 +289,7 @@ __attribute__((constructor)) static void al_jail(int argc, char **argv)
 		_exit(FAILED_JAIL);
 	run("namespaces", namespaces, r);
 	run("pdeathsig", pdeathsig, r);
+	run("priority", priority, r);
 	run("rlimits", rlimits, r);
 	run("fds", fds, r);
 	run("mounts", mounts, r);

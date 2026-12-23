@@ -62,6 +62,8 @@ app-listener
 │   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
 │   ├── findings ls [--since T] [--severity S]
 │   ├── verdict FINDING benign|malicious|ignore-exe
+│   ├── model review SNAPSHOT [--top N] a baseline's rarest episodes
+│   ├── model train SNAPSHOT [--name N] [--exclude EPISODE]...
 │   ├── report finding ID --format F -o FILE
 │   ├── report episode ID --dataset D --format F -o FILE
 │   └── report dataset ID --format F -o FILE
@@ -92,7 +94,7 @@ The desktop window is the separate `app-listener-gui` binary: `sudo app-listener
   how apps like Discord or VS Code keep updating while guarded.
 - [edit-protected](edit-protected.md): changing protected files and the daemon config safely.
 - [Forensics](forensics.md): recording activity around the protected directories into datasets,
-  findings, verdicts and reports (detection only).
+  findings, verdicts, reports and trained models (detection only).
 - [Limitations](limitations.md): what the daemon cannot stop, and side effects to expect.
 
 ## Operating

@@ -270,7 +270,7 @@ func ReloadDaemonIfActive() error {
 // EnableAndVerify brings the daemon to enabled-and-running from any state: a changed config on a
 // running daemon is delivered via SIGHUP (restart fallback); both states verified.
 func EnableAndVerify(configChanged bool) error {
-	if err := WriteLoginDropIn(); err != nil {
+	if err := writeDropIns(); err != nil {
 		return err
 	}
 	if err := RunCmd("systemctl", "daemon-reload"); err != nil {
@@ -506,7 +506,7 @@ func DeployInstalledBinaryNoRestart(srcPath string, unit []byte) error {
 		}
 	}
 	if DaemonUnitInstalled() {
-		if err := WriteLoginDropIn(); err != nil {
+		if err := writeDropIns(); err != nil {
 			return err
 		}
 	}

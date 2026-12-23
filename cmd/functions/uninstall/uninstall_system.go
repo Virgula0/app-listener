@@ -84,14 +84,16 @@ func revertSystemFiles(keepGUI bool) error {
 	return nil
 }
 
-// removeSessionHooks removes the login drop-in and the Secret Service gate's bus policy and keyring
-// drop-in, counting what it removed.
+// removeSessionHooks removes the login and OOM drop-ins and the Secret Service gate's bus policy and
+// keyring drop-in, counting what it removed.
 func removeSessionHooks() (int, error) {
 	removed := 0
-	if dropped, err := systemd.RemoveLoginDropIn(); err != nil {
-		return removed, err
-	} else if dropped {
-		removed++
+	for _, remove := range []func() (bool, error){systemd.RemoveLoginDropIn, systemd.RemoveOOMDropIn} {
+		if dropped, err := remove(); err != nil {
+			return removed, err
+		} else if dropped {
+			removed++
+		}
 	}
 	if dropped, err := systemd.SyncSecretServiceFiles(false); err != nil {
 		return removed, err

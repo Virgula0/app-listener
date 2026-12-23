@@ -222,3 +222,25 @@ func TestRarity_CancelledFit(t *testing.T) {
 		t.Fatalf("err = %v, want Canceled", err)
 	}
 }
+
+// Ranking the training episodes themselves: one whose exe ran nowhere else must stand out, though
+// that exe did nothing but what it was counted doing.
+func TestRarity_LeaveOneOutFindsTheOneOff(t *testing.T) {
+	var corpus []model.Sample
+	for range 50 {
+		corpus = append(corpus, model.Sample{Tuples: []model.Tuple{{Exe: 1, Edge: 2, Object: 3, Count: 1}}})
+	}
+	odd := model.Sample{Tuples: []model.Tuple{{Exe: 9, Edge: 8, Object: 7, Count: 1}}}
+	corpus = append(corpus, odd)
+	fitted, err := Fit(t.Context(), corpus, model.FitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loo := fitted.(*Model).LeaveOneOut()
+	got, why := loo.Score(&odd)
+	common, _ := loo.Score(&corpus[0])
+	unseen, _ := fitted.Score(&model.Sample{Tuples: []model.Tuple{{Exe: 10, Edge: 8, Object: 6, Count: 1}}})
+	if got <= 2*common || got < unseen*0.9 || why[0].Seen != 0 {
+		t.Errorf("one-off scores %v (seen %d), a common pair %v, an unseen one %v", got, why[0].Seen, common, unseen)
+	}
+}

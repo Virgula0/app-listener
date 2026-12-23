@@ -2,11 +2,9 @@ package model
 
 import (
 	"cmp"
-	"context"
 	"slices"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
-	"github.com/Virgula0/app-listener/internal/forensics/episode"
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
@@ -18,7 +16,7 @@ type exeAt struct {
 }
 
 // Builder assembles episodes' feature inputs and samples from resolved records: the analysis
-// service (scorer side) and Corpus (trainer side) both use it, so they cannot disagree.
+// service (scorer side) and Stream (trainer side) both use it, so they cannot disagree.
 type Builder struct {
 	sel  *graph.Selector
 	exes map[forensics.ProcKey][]exeAt
@@ -74,23 +72,4 @@ func (b *Builder) Input(ep *graph.Episode) features.Input {
 func (b *Builder) Sample(ep *graph.Episode, h *Hasher) Sample {
 	in := b.Input(ep)
 	return SampleOf(&in, h)
-}
-
-// Corpus is every episode of a snapshot's records (its baseline segments, store order), each
-// judged against the snapshot's records before it. ctx cancels between episodes.
-func Corpus(ctx context.Context, recs []forensics.Record, exeCtx features.ExeContext, h *Hasher) ([]Sample, error) {
-	hist := rules.NewHistoryIndex()
-	hist.Add(recs)
-	resolved := graph.ResolveProcs(recs)
-	b := NewBuilder(resolved, hist, exeCtx)
-	eps := episode.Build(resolved, episode.Options{})
-	out := make([]Sample, 0, len(eps))
-	for i := range eps {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		forensics.ReportProgress(ctx, "building episodes", int64(i), int64(len(eps)))
-		out = append(out, b.Sample(&eps[i], h))
-	}
-	return out, nil
 }

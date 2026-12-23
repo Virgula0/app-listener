@@ -23,6 +23,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
 	"github.com/Virgula0/app-listener/internal/forensics/model/rarity"
+	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
 )
 
 var allKinds = []model.Kind{model.KindRarity, model.KindMarkov, model.KindIForest, model.KindAE}
@@ -329,7 +330,7 @@ func TestScorer_WorkerTextBounded(t *testing.T) {
 // goodReply is a valid reply to s from the four models.
 func goodReply(s *model.Sample) reply {
 	exe := s.Seqs[0].Exe
-	return reply{Fused: 0.9, By: model.KindMarkov, Scores: []Score{
+	return reply{Verdict: Verdict{Fused: 0.9, By: model.KindMarkov, Scores: []Score{
 		{Kind: model.KindRarity, Raw: 1, Percentile: 0.5, Why: []model.Reason{
 			{Kind: model.ReasonTuple, Weight: 2, Tuple: s.Tuples[0], Exe: exe}}},
 		{Kind: model.KindMarkov, Raw: 1, Percentile: 0.9, Why: []model.Reason{
@@ -337,7 +338,7 @@ func goodReply(s *model.Sample) reply {
 			{Kind: model.ReasonTransition, Weight: 1, Exe: exe, From: 8, To: model.SeqEnd}}},
 		{Kind: model.KindIForest, Raw: 1, Percentile: 0.1, Why: []model.Reason{{Kind: model.ReasonFeature, Weight: 1, Feature: 3}}},
 		{Kind: model.KindAE, Raw: 1, Percentile: 0},
-	}}
+	}}}
 }
 
 // The worker may be compromised: a reply is only accepted when it says something about the
@@ -411,14 +412,14 @@ func TestScorer_RejectsMalformedReply(t *testing.T) {
 
 // hostile loads like a real worker, then answers every sample with body.
 func hostile(in io.Reader, out io.Writer, body []byte) error {
-	if _, err := readFrame(in, model.MaxContainer); err != nil {
+	if _, err := sandbox.ReadFrame(in, model.MaxContainer); err != nil {
 		return err
 	}
-	if err := writeFrame(out, []byte(helloOK), maxReply); err != nil {
+	if err := sandbox.WriteFrame(out, []byte(helloOK), maxReply); err != nil {
 		return err
 	}
 	for {
-		if _, err := readFrame(in, maxSample); err != nil {
+		if _, err := sandbox.ReadFrame(in, maxSample); err != nil {
 			return err
 		}
 		hdr := binary.BigEndian.AppendUint32(nil, uint32(len(body)))

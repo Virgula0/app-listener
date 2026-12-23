@@ -5,11 +5,9 @@
 package scorer
 
 import (
-	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 
@@ -17,8 +15,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 )
 
-// A frame is a big-endian uint32 length and that many bytes. The session is: the model container,
-// answered by helloOK or a refusal, then one JSON sample per reply.
+// The session, in sandbox frames: the model container, answered by helloOK or a refusal, then one
+// JSON sample per reply.
 const (
 	maxSample  = 4 << 20
 	maxReply   = 256 << 10
@@ -26,39 +24,7 @@ const (
 	helloOK    = "ok"
 )
 
-var (
-	errFrame = errors.New("malformed frame")
-	errReply = errors.New("malformed reply")
-)
-
-func writeFrame(w io.Writer, body []byte, limit int) error {
-	if len(body) > limit {
-		return fmt.Errorf("%w: %d bytes exceed %d", errFrame, len(body), limit)
-	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(body))) //nolint:gosec // <= limit, far below 2^32
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err := w.Write(body)
-	return err
-}
-
-func readFrame(r io.Reader, limit int) ([]byte, error) {
-	var hdr [4]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err
-	}
-	n := binary.BigEndian.Uint32(hdr[:])
-	if uint64(n) > uint64(limit) { //nolint:gosec // limits are positive constants
-		return nil, fmt.Errorf("%w: %d bytes exceed %d", errFrame, n, limit)
-	}
-	body := make([]byte, n)
-	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, fmt.Errorf("%w: truncated: %w", errFrame, err)
-	}
-	return body, nil
-}
+var errReply = errors.New("malformed reply")
 
 // Score is one model's opinion of a sample.
 type Score struct {
@@ -68,12 +34,18 @@ type Score struct {
 	Why        []model.Reason `json:"why,omitempty"`
 }
 
+// Verdict is every model's score of a sample, ascending kinds. Fused is the highest percentile and
+// By the model that gave it.
+type Verdict struct {
+	Scores []Score    `json:"scores,omitempty"`
+	Fused  float64    `json:"fused"`
+	By     model.Kind `json:"by,omitzero"`
+}
+
 type reply struct {
 	// Refused is why the worker won't score this sample; the rest is then empty.
-	Refused string     `json:"refused,omitempty"`
-	Scores  []Score    `json:"scores,omitempty"`
-	Fused   float64    `json:"fused"`
-	By      model.Kind `json:"by,omitzero"`
+	Refused string `json:"refused,omitempty"`
+	Verdict `json:",inline"`
 }
 
 // parseReply decodes and checks the answer to s from a model holding kinds (ascending).
@@ -85,25 +57,34 @@ func parseReply(body []byte, s *model.Sample, kinds []model.Kind) (*reply, error
 	if r.Refused != "" {
 		return &reply{Refused: r.Refused}, nil
 	}
-	if len(r.Scores) != len(kinds) {
-		return nil, fmt.Errorf("%w: %d scores for %d models", errReply, len(r.Scores), len(kinds))
-	}
-	best, byBest := 0.0, false
-	for i := range r.Scores {
-		sc := &r.Scores[i]
-		if sc.Kind != kinds[i] {
-			return nil, fmt.Errorf("%w: score %d is for %v, want %v", errReply, i, sc.Kind, kinds[i])
-		}
-		if err := checkScore(sc, s); err != nil {
-			return nil, fmt.Errorf("%w: %v: %w", errReply, sc.Kind, err)
-		}
-		best = max(best, sc.Percentile)
-		byBest = byBest || sc.Kind == r.By && sc.Percentile == r.Fused
-	}
-	if r.Fused != best || !byBest {
-		return nil, fmt.Errorf("%w: fused %v by %v, the highest percentile is %v", errReply, r.Fused, r.By, best)
+	if err := r.Check(s, kinds); err != nil {
+		return nil, err
 	}
 	return &r, nil
+}
+
+// Check refuses a jailed worker's verdict on s from models of kinds (ascending) unless it is well
+// formed and every reason names something in s.
+func (v *Verdict) Check(s *model.Sample, kinds []model.Kind) error {
+	if len(v.Scores) != len(kinds) {
+		return fmt.Errorf("%w: %d scores for %d models", errReply, len(v.Scores), len(kinds))
+	}
+	best, byBest := 0.0, false
+	for i := range v.Scores {
+		sc := &v.Scores[i]
+		if sc.Kind != kinds[i] {
+			return fmt.Errorf("%w: score %d is for %v, want %v", errReply, i, sc.Kind, kinds[i])
+		}
+		if err := checkScore(sc, s); err != nil {
+			return fmt.Errorf("%w: %v: %w", errReply, sc.Kind, err)
+		}
+		best = max(best, sc.Percentile)
+		byBest = byBest || sc.Kind == v.By && sc.Percentile == v.Fused
+	}
+	if v.Fused != best || !byBest {
+		return fmt.Errorf("%w: fused %v by %v, the highest percentile is %v", errReply, v.Fused, v.By, best)
+	}
+	return nil
 }
 
 func checkScore(sc *Score, s *model.Sample) error {

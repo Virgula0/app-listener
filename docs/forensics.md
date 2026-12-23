@@ -8,8 +8,8 @@ suggest a `daemon.conf` change for you to review.
 
 This is phase 1 of [issue #139](https://github.com/Virgula0/app-listener/issues/139): collection,
 deterministic rules, findings, verdicts, reports and the interactive `forensics analyze` view
-(with a read-only browser mirror). The GUI page comes later in phase 1; trained models
-(`forensics model`) are phase 3.
+(with a read-only browser mirror). The GUI page comes later in phase 1. Of phase 3, this build can
+[train models](#models) but not yet score new activity with them.
 
 ## Requirements
 
@@ -44,6 +44,10 @@ app-listener forensics
 │     [--serve[=host:port] --user U --password P [--tls-cert F --tls-key F]]
 ├── findings ls [--since T] [--severity S] list findings, newest first
 ├── verdict FINDING benign|malicious|ignore-exe
+├── model
+│   ├── review SNAPSHOT [--top N]          list a baseline's rarest episodes
+│   └── train SNAPSHOT [--name N] [--exclude EPISODE]...
+│                                          learn what is normal from a baseline
 └── report
     ├── finding ID --format F -o FILE
     ├── episode ID --dataset D --format F -o FILE
@@ -216,9 +220,8 @@ whose acting executable is that one (by inode: a replaced binary at the same pat
 within the same dataset. `benign` and `malicious` are your assessment, stored with the finding; they
 suppress nothing.
 
-Verdicts are optional. The models planned for later phases learn from the baseline and need no
-labels; a verdict can only help them, by keeping an episode you marked `malicious` out of training
-or telling a threshold where false positives sit.
+Verdicts are optional. The [models](#models) learn from the baseline and need no labels. A verdict
+does not keep an episode out of a training: `model train --exclude` does.
 
 ## Analyze
 
@@ -328,9 +331,67 @@ The file is written with mode `0600` and owned by root, since a report discloses
 an existing regular file is replaced atomically. A symlink at `FILE` or at any folder on its path
 is refused, so a planted link cannot redirect the root write.
 
+## Models
+
+The rules know a few attack shapes. The models know what is usual on this machine, so that something
+unusual can be raised even when no rule describes it. They learn from a dataset's baseline and need
+no labels. This build trains and stores them; scoring new activity with one comes in a later release,
+so for now a trained model raises no finding.
+
+```bash
+sudo app-listener forensics dataset ls                      # the HASH column names a snapshot
+sudo app-listener forensics model review 3fa9c1d2           # what stands out in its baseline?
+sudo app-listener forensics model train 3fa9c1d2 --name laptop --exclude 'EPISODE'
+```
+
+A **snapshot** is a dataset up to one sealed segment, named by that segment's hash (or at least its
+first 8 digits). Only its baseline segments are used. End the baseline or stop the dataset first: a
+segment still being written has no hash. Each row is checked against the sealed hash while it is
+read, and if one doesn't match, the training fails and nothing is stored.
+
+### Review before training
+
+Whatever ran during the baseline is learned as normal, malware included. `model review` lists the
+episodes that stand out most among the others (10, or `--top N`, at most 100): the id, the time, the
+programs from the root of the process tree down, and why. It stores nothing.
+
+```
+0.9988  2026-12-01 10:02:11  EPISODE
+        bash > node
+        - /usr/bin/node CONNECT 203.0.113.0/24:443: never in the snapshot's other episodes
+```
+
+Rare is not malicious: a monthly backup is rare too. Look for what you don't recognize and pass its id
+to `--exclude` (repeatable). The models then don't learn that episode, and its events don't count as
+"seen before" for later ones. An id the snapshot doesn't have is an error. One command can span
+several episodes, so exclude each one listed. If the rules raised a finding on an episode,
+`report episode` shows it in full.
+
+### What training does
+
+Four models are fitted: how rare each program, operation and object combination is; how likely each
+sequence of operations is; and two (an isolation forest and a small autoencoder) on the
+[features](#features) of an episode. The newest fifth of the collected time is not learned. It sets
+the threshold, so that at most the dataset's alert budget (3 findings a day) would have been raised
+over that time. `train` prints the threshold and that expected rate, then the rarest episodes it did
+learn. The first tenth of the baseline, when everything was new, doesn't train the last two models.
+
+- It takes from seconds to a few minutes and up to about 2 GiB of memory, at low priority, in
+  [a jailed worker](daemon.md#the-model-workers). Ctrl-C stops it and stores nothing. One review or
+  training runs at a time. A dataset can go on collecting meanwhile.
+- It needs at least 32 episodes to learn from and 20 to calibrate on. Under a day of baseline it
+  warns: whatever that day didn't show will look unusual, and the expected rate is a guess. A week
+  of normal use is a better start.
+- Past 200000 episodes to learn from or 50000 to calibrate on, a random subset is used, and `train`
+  says so.
+- Without `--name`, the model is named after the dataset and the snapshot. A name can't be reused.
+- A model is stored only after a scoring worker has scored an episode with it.
+- The same snapshot and exclusions give the same model on the same machine and version, as long as
+  what the daemon knows about the programs (whitelist state, placement) hasn't changed.
+
 ## Features
 
-The models of a later release score episodes, not raw events, so each episode is also described
+The models score episodes, not raw events, so each episode is also described
 as a fixed list of numbers: its **features**. A finding or episode report shows them, each with
 its raw value (a count, bytes, milliseconds, a share) and the value a model reads (the log of a
 count, so a burst does not dwarf everything else). The list is versioned (schema v1, 78 values);
@@ -361,7 +422,7 @@ How they are computed:
   inode root installed, never by name.
 
 Schema v1 leaves out what a later version will add: the terminal and cgroup a process ran in
-(not recorded yet), and the sequence likelihoods of the phase 3 Markov model.
+(not recorded yet), and the sequence likelihoods of the Markov model.
 
 ## Limitations
 

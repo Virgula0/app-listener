@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"testing"
@@ -60,10 +59,7 @@ func (f *fixture) tree(at int64, pid uint32, ep string) {
 
 func corpusOf(t *testing.T, recs []forensics.Record) []Sample {
 	t.Helper()
-	out, err := Corpus(context.Background(), recs, nil, NewHasher(testKey(t, 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, out, _ := streamOf(t, recs, len(recs))
 	return out
 }
 

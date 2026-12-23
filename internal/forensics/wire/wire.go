@@ -45,6 +45,10 @@ const (
 	OpRecords = "records"
 	OpVerdict = "verdict"
 	OpReport  = "report"
+	// OpModelReview lists a snapshot's rarest episodes; OpModelTrain fits and stores a model. Either
+	// ends when its client stops taking PROGRESS frames.
+	OpModelReview = "model_review"
+	OpModelTrain  = "model_train"
 	// OpPing keeps a long-lived session (analyze, the GUI page) inside the per-frame deadline.
 	OpPing = "ping"
 )
@@ -78,6 +82,11 @@ type Request struct {
 	Limit         int                `json:"limit,omitempty"`
 	// Format is OpReport's html | csv | json | yaml; the client writes the bytes (safeio).
 	Format string `json:"format,omitempty"`
+	// Snapshot is a sealed segment's hash, or 8 or more digits of it, for the model ops; Top how many
+	// rare episodes to list (0 = 10); Exclude the episode ids OpModelTrain must not learn. Its model is Name.
+	Snapshot string   `json:"snapshot,omitempty"`
+	Top      int      `json:"top,omitempty"`
+	Exclude  []string `json:"exclude,omitempty"`
 	// Progress asks for PROGRESS frames while a long op runs (each one also restarts the deadline).
 	Progress bool `json:"progress,omitempty"`
 }
@@ -99,6 +108,26 @@ const (
 	StateRemoving   = "removing"
 )
 
+// Snapshot is what a model op read.
+type Snapshot struct {
+	Hash    string `json:"hash"`
+	Dataset string `json:"dataset"`
+	// Window spans the baseline; CollectedSec leaves out the gaps in it.
+	Window       doc.Window `json:"window"`
+	CollectedSec int64      `json:"collected_sec"`
+	Episodes     int        `json:"episodes"`
+}
+
+// Rare is an episode that stands out in a snapshot; Score is its rank among the others (0..1).
+type Rare struct {
+	Episode string   `json:"episode"`
+	Start   int64    `json:"start"`
+	End     int64    `json:"end"`
+	Score   float64  `json:"score"`
+	Lineage []string `json:"lineage,omitempty"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
 // Response is one server frame.
 type Response struct {
 	Dataset  *store.Dataset     `json:"dataset,omitempty"`
@@ -115,4 +144,8 @@ type Response struct {
 	Active *Activity `json:"active,omitempty"`
 	// Volume is OpDatasetStats's answer.
 	Volume *store.Volume `json:"volume,omitempty"`
+	// Snapshot and Rare (rarest first) answer the model ops, Model OpModelTrain.
+	Snapshot *Snapshot        `json:"snapshot,omitempty"`
+	Rare     []Rare           `json:"rare,omitempty"`
+	Model    *store.ModelInfo `json:"model,omitempty"`
 }

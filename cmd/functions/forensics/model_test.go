@@ -1,0 +1,73 @@
+package forensics
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
+)
+
+func modelResponse(at time.Time) wire.Response {
+	return wire.Response{
+		Snapshot: &wire.Snapshot{Hash: "0123456789abcdef", Dataset: "d1", Episodes: 900, CollectedSec: 86400,
+			Window: doc.Window{From: at.UnixNano(), To: at.Add(30 * time.Hour).UnixNano()}},
+		Rare: []wire.Rare{{Episode: "b:1:2#3", Start: at.UnixNano(), Score: 0.99876, Lineage: []string{"sh", "no\x1b[2Jde"},
+			Reasons: []string{"/bin/x\n CONNECT 6.6.6.0/24:443: never in the snapshot's other episodes"}}},
+	}
+}
+
+func TestModelReview_Output(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	resp := modelResponse(at)
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &resp, "" })
+	out, _, err := runCmd("model", "review", "01234567", "--top", "7")
+	require.NoError(t, err)
+	require.Equal(t, []*wire.Request{{Op: wire.OpModelReview, Snapshot: "01234567", Top: 7, Progress: true}}, d.wait())
+	require.Equal(t, `snapshot 0123456789abcdef of dataset d1: 900 episodes in 1d of collection, 2026-12-01 10:00:00 to 2026-12-02 16:00:00
+
+rarest episodes:
+0.9988  2026-12-01 10:00:00  b:1:2#3
+        sh > no?[2Jde
+        - /bin/x? CONNECT 6.6.6.0/24:443: never in the snapshot's other episodes
+
+Leave out what should not count as normal: forensics model train 0123456789abcdef --exclude EPISODE
+`, out)
+}
+
+func TestModelTrain_Output(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	resp := modelResponse(at)
+	resp.Model = &store.ModelInfo{ID: 4, Name: "m\x07", Hash: "feed", Card: model.Card{Episodes: 900, Fitted: 700, HeldOut: 180,
+		Threshold: 0.9912345, ExpectedPerDay: 2.96, Excluded: []string{"a", "b"}}}
+	resp.Notes = []string{"short baseline"}
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &resp, "" })
+	out, errOut, err := runCmd("model", "train", "01234567", "--name", "m", "--exclude", "a", "--exclude", "b")
+	require.NoError(t, err)
+	require.Equal(t, []*wire.Request{{Op: wire.OpModelTrain, Snapshot: "01234567", Name: "m", Exclude: []string{"a", "b"},
+		Progress: true}}, d.wait())
+	require.Equal(t, `trained model m? (hash feed)
+snapshot 0123456789abcdef of dataset d1: 900 episodes in 1d of collection, 2026-12-01 10:00:00 to 2026-12-02 16:00:00
+fitted on 700 episodes, calibrated on the newest 180, 2 excluded
+threshold 0.99123: about 3.0 findings a day expected
+
+rarest episodes it learned as normal:
+0.9988  2026-12-01 10:00:00  b:1:2#3
+        sh > no?[2Jde
+        - /bin/x? CONNECT 6.6.6.0/24:443: never in the snapshot's other episodes
+`, out)
+	require.Equal(t, "note: short baseline\n", errOut)
+}
+
+func TestModel_RefusesBadTop(t *testing.T) {
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &wire.Response{}, "" })
+	for _, top := range []string{"0", "-1", "101"} {
+		_, _, err := runCmd("model", "review", "01234567", "--top", top)
+		require.Error(t, err, top)
+	}
+	require.Zero(t, d.prompts, "the password was asked before the flags were checked")
+}

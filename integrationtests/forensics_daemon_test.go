@@ -227,7 +227,7 @@ func (s *IntegrationSuite) TestScorer_RunsUnprivileged() {
 		"APPLISTENER_SANDBOX_HARNESS=1 /app-listener -test.v -test.timeout 60s -test.run '^TestJailHarness$' 2>&1"})
 	s.Require().Equalf(0, code, "sandbox harness: %s", out)
 	for _, sub := range []string{"TestRunsUnprivileged", "TestLayersIndependent", "TestFailedStepNeverRuns",
-		"TestModelsFitInside", "TestX32CallKills", "TestRefusedOutsideNamespaces", "TestStopReportsCrash"} {
+		"TestModelsFitInside", "TestYieldsToTheDaemon", "TestX32CallKills", "TestRefusedOutsideNamespaces", "TestStopReportsCrash"} {
 		s.Require().Containsf(out, "--- PASS: TestJailHarness/"+sub, "%s did not run: %s", sub, out)
 	}
 }
@@ -317,6 +317,52 @@ func (s *IntegrationSuite) forensicsCLI(c testcontainers.Container, args string)
 		" /app-listener forensics " + args + " 2>/tmp/cli.err; rc=$?; cat /tmp/cli.err >&2; exit $rc"})
 	s.Require().Equalf(0, code, "forensics %s: %s\ndaemon:\n%s", args, out, s.readDaemonLog(c))
 	return out
+}
+
+var (
+	snapshotHash = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
+	rareEpisode  = regexp.MustCompile(`(?m)^0\.\d{4}  \S+ \S+  (\S+)$`)
+)
+
+// `forensics model review` and `train` through the real CLI, daemon and jail, while the dataset goes
+// on collecting: the model is stored without the excluded episode, the guard denies all along, and no
+// worker is left.
+func (s *IntegrationSuite) TestTrain_ModelFittedInJail() {
+	c, _ := s.startReplayDaemon("")
+	defer c.Terminate(s.ctx)
+	// Spread out: the newest fifth of the time calibrates, so it needs episodes too.
+	code, out := s.exec(c, []string{"sh", "-c", "for i in $(seq 120); do " + replayStealer + " contact " + replayKey +
+		" 47001 || exit 1; sleep 0.15; done 2>&1 | tail -5"})
+	s.Require().Equalf(0, code, "baseline: %s", out)
+	time.Sleep(time.Second)
+	s.forensicsCLI(c, "dataset baseline stop")
+	hash := snapshotHash.FindString(s.forensicsCLI(c, "dataset ls"))
+	s.Require().NotEmpty(hash, "no snapshot hash in dataset ls")
+
+	review := s.forensicsCLI(c, "model review "+hash[:12]+" --top 3")
+	rare := rareEpisode.FindAllStringSubmatch(review, -1)
+	s.Require().Lenf(rare, 3, "review: %s", review)
+	// Which ones they are is the host's: its processes are recorded too.
+	s.Require().Containsf(review, "the snapshot's other episodes", "no reasons: %s", review)
+
+	code, out = s.exec(c, []string{"sh", "-c", "APPLISTENER_TEST_FORENSICS_PASSWORD=" + forwardPassword +
+		" /app-listener forensics model train " + hash + " --name jailed --exclude " + shQuote(rare[0][1]) + " >/tmp/train 2>&1 & p=$!; " +
+		"n=0; while kill -0 $p 2>/dev/null; do cat " + replayKey + " 2>/dev/null && echo LEAKED; n=$((n+1)); sleep 0.05; done; " +
+		"wait $p; rc=$?; cat /tmp/train; echo reads=$n; exit $rc"})
+	s.Require().Equalf(0, code, "model train: %s\ndaemon:\n%s", out, s.readDaemonLog(c))
+	s.Require().NotContainsf(out, "LEAKED", "an unlisted read got through during the training: %s", out)
+	s.Require().NotContainsf(out, "reads=0", "nothing was read during the training: %s", out)
+	s.Require().Containsf(out, "trained model jailed", "%s", out)
+	s.Require().Containsf(out, "1 excluded", "%s", out)
+	s.T().Logf("%s\n%s", review, out)
+
+	code, out = s.exec(c, []string{"sh", "-c", "ps -eo stat,args | grep '[a]pp-listener-worker:' | grep -v '^Z'"})
+	s.Require().NotEqualf(0, code, "a worker outlived the training: %s", out)
+	code, _ = s.exec(c, []string{"sh", "-c", "cat " + replayKey})
+	s.Require().NotEqual(0, code, "an unlisted read got through after the training")
+	s.Require().Contains(s.forensicsCLI(c, "dataset ls"), "collecting", "collection stopped")
+	s.stopForensicsDaemon(c) // the database is self-guarded until then
+	s.Require().Equalf("jailed|0", s.forensicsCount(c, "select name, loaded from models"), "only the training stores a model")
 }
 
 func replayFinding(r *doc.DatasetReport, detector string) *doc.FindingSummary {

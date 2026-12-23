@@ -23,10 +23,7 @@ const (
 
 // Result is one sample's outcome. Unscored, when set, is why there are no scores.
 type Result struct {
-	Scores []Score
-	// Fused is the highest percentile and By the model that gave it.
-	Fused    float64
-	By       model.Kind
+	Verdict
 	Unscored string
 }
 
@@ -85,7 +82,7 @@ func (c *Client) Score(ctx context.Context, m *model.Container, samples []model.
 	c.batch.Lock()
 	defer c.batch.Unlock()
 	out := make([]Result, len(samples))
-	b := &batch{c: c, kinds: kindsOf(m)}
+	b := &batch{c: c, kinds: KindsOf(m)}
 	defer b.close()
 	var st Status
 	// The card names the model and its dataset: the worker needs neither.
@@ -157,16 +154,16 @@ func (b *batch) score(ctx context.Context, blob []byte, s *model.Sample) Result 
 	r, err := b.exchange(ctx, blob, body, s)
 	if err != nil {
 		b.failures++
-		return Result{Unscored: workerText(errors.Join(err, b.close()).Error())}
+		return Result{Unscored: WorkerText(errors.Join(err, b.close()).Error())}
 	}
 	if r.Refused != "" {
-		return Result{Unscored: "the worker refused it: " + workerText(r.Refused)}
+		return Result{Unscored: "the worker refused it: " + WorkerText(r.Refused)}
 	}
-	return Result{Scores: r.Scores, Fused: r.Fused, By: r.By}
+	return Result{Verdict: r.Verdict}
 }
 
-// workerText makes the worker's own words fit for a log line.
-func workerText(s string) string { return logging.SanitizeText(fmt.Sprintf("%.300s", s)) }
+// WorkerText makes the worker's own words fit for a log line.
+func WorkerText(s string) string { return logging.SanitizeText(fmt.Sprintf("%.300s", s)) }
 
 // exchange sends body to the running worker, or to a new one loaded with blob. On an error the
 // caller closes the worker: its stream may be out of step.
@@ -205,8 +202,8 @@ func (b *batch) roundTrip(ctx context.Context, body []byte, limit int, d time.Du
 		_ = w.in.SetWriteDeadline(past)
 		_ = w.out.SetReadDeadline(past)
 	})()
-	if err := writeFrame(w.in, body, limit); err != nil {
+	if err := sandbox.WriteFrame(w.in, body, limit); err != nil {
 		return nil, err
 	}
-	return readFrame(w.out, maxReply)
+	return sandbox.ReadFrame(w.out, maxReply)
 }

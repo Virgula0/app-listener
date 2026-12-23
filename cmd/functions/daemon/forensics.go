@@ -17,6 +17,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/analyze"
 	"github.com/Virgula0/app-listener/internal/forensics/collector"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/models"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
@@ -124,7 +125,8 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 	if newAnalysis != nil {
 		analysis = newAnalysis(st)
 	}
-	f.h = newForensicsRouter(f.coll, analysis)
+	f.h = newForensicsRouter(f.coll, analysis,
+		models.New(&models.Config{Store: st, ExeContext: newExeContext, Stop: f.scoring}))
 	return f.h, nil
 }
 
@@ -196,15 +198,17 @@ func bootID() string {
 	return strings.TrimSpace(string(b))
 }
 
-// forensicsRouter sends dataset_* ops to the collector and every other op to the analysis service.
+// forensicsRouter sends dataset_* ops to the collector, model_* ones to the trainer's handler and
+// every other op to the analysis service.
 type forensicsRouter struct {
-	dataset  wire.Handler
-	analysis wire.Handler
+	dataset, analysis, training wire.Handler
 }
 
-func newForensicsRouter(dataset, analysis wire.Handler) wire.Handler {
-	return &forensicsRouter{dataset: dataset, analysis: analysis}
+func newForensicsRouter(dataset, analysis, training wire.Handler) wire.Handler {
+	return &forensicsRouter{dataset: dataset, analysis: analysis, training: training}
 }
+
+func isModelOp(op string) bool { return op == wire.OpModelReview || op == wire.OpModelTrain }
 
 func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	switch req.Op {
@@ -213,6 +217,8 @@ func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.
 	case wire.OpDatasetStart, wire.OpDatasetStop, wire.OpDatasetResume, wire.OpDatasetLs, wire.OpDatasetRm,
 		wire.OpDatasetBaselineStop, wire.OpDatasetBaselineRestart, wire.OpDatasetStats:
 		return r.dataset.Handle(ctx, req)
+	case wire.OpModelReview, wire.OpModelTrain:
+		return r.training.Handle(ctx, req)
 	}
 	if r.analysis == nil {
 		return nil, fmt.Errorf("%s: analysis is not available in this build", req.Op)
@@ -233,7 +239,6 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 		log.Warnf("daemon: control: forensics refused: %v", err)
 		return
 	}
-	ctx := context.Background()
 	for {
 		_ = conn.SetDeadline(time.Now().Add(controlSelectTimeout))
 		req, err := wire.RequestAfterHeader(reader, header)
@@ -248,11 +253,7 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 		if req.Op != wire.OpPing {
 			log.Infof("daemon: control: forensics %s", logging.SanitizeText(req.Op))
 		}
-		hctx := ctx
-		if req.Progress {
-			hctx = forensics.WithProgress(ctx, progressWriter(conn))
-		}
-		resp, herr := h.Handle(hctx, req)
+		resp, herr := handleForensics(conn, h, req)
 		_ = conn.SetDeadline(time.Now().Add(controlSelectTimeout))
 		if herr != nil {
 			err = wire.WriteError(conn, herr.Error())
@@ -268,13 +269,29 @@ func (cs *controlServer) serveForensics(conn net.Conn, reader *bufio.Reader, hea
 	}
 }
 
+// handleForensics runs req. A model op ends once its client is gone (Ctrl-C); a dataset op finishes
+// what it started.
+func handleForensics(conn net.Conn, h wire.Handler, req *wire.Request) (*wire.Response, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if req.Progress {
+		gone := func() {}
+		if isModelOp(req.Op) {
+			gone = cancel
+		}
+		ctx = forensics.WithProgress(ctx, progressWriter(conn, gone))
+	}
+	return h.Handle(ctx, req)
+}
+
 // progressInterval spaces PROGRESS frames; a new stage is always sent.
 const progressInterval = 250 * time.Millisecond
 
 // progressWriter sends PROGRESS frames on conn, each restarting the deadline: a long stop keeps
 // its connection for as long as it reports. Called only from the request's handler (rotations
 // run on the writer goroutine while the handler waits), but locked all the same.
-func progressWriter(conn net.Conn) func(forensics.Progress) {
+// gone is called when the client no longer takes them.
+func progressWriter(conn net.Conn, gone func()) func(forensics.Progress) {
 	var mu sync.Mutex
 	var last time.Time
 	var stage string
@@ -289,6 +306,7 @@ func progressWriter(conn net.Conn) func(forensics.Progress) {
 		_ = conn.SetDeadline(last.Add(controlSelectTimeout))
 		if err := wire.WriteProgress(conn, p); err != nil {
 			failed = true
+			gone()
 		}
 	}
 }

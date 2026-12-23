@@ -368,8 +368,11 @@ can and can't see is in [forensics limitations](forensics.md#limitations).
 - **Two denials counted under the wrong class.** A denied `open_by_handle_at` is not counted as a
   bypass class, and inside a pid namespace a denied `/proc/<pid>/mem` open counts as `ptrace`
   ([details](forensics.md#limitations)). Both are still denied.
-- **Model scoring needs Landlock and seccomp.** [The scoring worker](daemon.md#the-scoring-worker)
-  refuses to start without both, so a kernel whose `lsm=` list leaves out `landlock` gets no model
+- **A model learns its baseline, malware included.** `model review` lists what stands out, but an
+  attacker who acts like your usual programs, or often enough to look usual, doesn't stand out. A
+  short baseline misses what you do rarely, and calibrates poorly.
+- **Models need Landlock and seccomp.** [Their workers](daemon.md#the-model-workers) refuse to start
+  without both, so a kernel whose `lsm=` list leaves out `landlock` gets no training and no model
   scores. Another process running as uid 65534 (`nobody`) or root can kill the worker; the episodes
   it was scoring are then reported as unscored.
 

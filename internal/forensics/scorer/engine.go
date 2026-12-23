@@ -31,8 +31,8 @@ var decoders = []struct {
 	{model.KindAE, ae.Decode},
 }
 
-// kindsOf are the scoring models c holds, ascending.
-func kindsOf(c *model.Container) []model.Kind {
+// KindsOf are the scoring models c holds, ascending.
+func KindsOf(c *model.Container) []model.Kind {
 	var out []model.Kind
 	for _, d := range decoders {
 		if len(c.Of(d.kind)) > 0 {
@@ -66,20 +66,20 @@ func serve(in io.Reader, out io.Writer) error { return serveWith(in, out, inject
 
 // serveWith answers samples until in ends; before sees each one first (test faults).
 func serveWith(in io.Reader, out io.Writer, before func(*model.Sample) error) error {
-	blob, err := readFrame(in, model.MaxContainer)
+	blob, err := sandbox.ReadFrame(in, model.MaxContainer)
 	if err != nil {
 		return err
 	}
 	e, err := newEngine(blob)
 	if err != nil {
-		return errors.Join(err, writeFrame(out, []byte(err.Error()), maxReply))
+		return errors.Join(err, sandbox.WriteFrame(out, []byte(err.Error()), maxReply))
 	}
-	if err := writeFrame(out, []byte(helloOK), maxReply); err != nil {
+	if err := sandbox.WriteFrame(out, []byte(helloOK), maxReply); err != nil {
 		return err
 	}
 	for {
-		body, err := readFrame(in, maxSample)
-		if errors.Is(err, io.EOF) && !errors.Is(err, errFrame) {
+		body, err := sandbox.ReadFrame(in, maxSample)
+		if errors.Is(err, io.EOF) && !errors.Is(err, sandbox.ErrFrame) {
 			return nil
 		}
 		if err != nil {
@@ -88,7 +88,7 @@ func serveWith(in io.Reader, out io.Writer, before func(*model.Sample) error) er
 		if body, err = e.answer(body, before); err != nil {
 			return err
 		}
-		if err := writeFrame(out, body, maxReply); err != nil {
+		if err := sandbox.WriteFrame(out, body, maxReply); err != nil {
 			return err
 		}
 	}
@@ -145,19 +145,24 @@ func (e *engine) score(s *model.Sample) *reply {
 	if n := len(s.Vector.Values); n != len(features.Schema) {
 		return &reply{Refused: fmt.Sprintf("%d features, want %d", n, len(features.Schema))}
 	}
-	r := &reply{}
+	return &reply{Verdict: Judge(e.models, e.fusion, s)}
+}
+
+// Judge scores s with models (ascending kinds, each with a table in f).
+func Judge(models []model.Model, f *fusion.Fusion, s *model.Sample) Verdict {
+	var v Verdict
 	raws := map[model.Kind]float64{}
-	for _, m := range e.models {
+	for _, m := range models {
 		raw, why := m.Score(s)
 		raws[m.Kind()] = raw
-		p, _ := e.fusion.Percentile(m.Kind(), raw)
+		p, _ := f.Percentile(m.Kind(), raw)
 		for i := range why {
 			why[i].Weight = finite(why[i].Weight)
 		}
-		r.Scores = append(r.Scores, Score{Kind: m.Kind(), Raw: finite(raw), Percentile: p, Why: why})
+		v.Scores = append(v.Scores, Score{Kind: m.Kind(), Raw: finite(raw), Percentile: p, Why: why})
 	}
-	r.Fused, r.By = e.fusion.Fuse(raws)
-	return r
+	v.Fused, v.By = f.Fuse(raws)
+	return v
 }
 
 // finite makes x encodable. Percentile already ranked a non-finite score 1 (it hides nothing).
