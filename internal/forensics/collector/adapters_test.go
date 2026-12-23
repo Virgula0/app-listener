@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -242,7 +243,7 @@ func TestFromFileEvent_UnlinkedExeKeepsKernelKey(t *testing.T) {
 func TestAdapters_WallFromKernelTime(t *testing.T) {
 	env := testEnv()
 	const nowWall, nowBoot = int64(1_800_000_000_000_000_000), uint64(5_000_000_000)
-	env.Clock = func() (int64, uint64) { return nowWall, nowBoot }
+	env.Clock = func() ClockSample { return ClockSample{Wall: nowWall, Before: nowBoot, After: nowBoot} }
 	const kt, want = uint64(4_990_000_000), nowWall - 10_000_000
 	fe := ebpf.FileEvent{PID: 41, Type: ebpf.EventRead, Path: "/home/a/.ssh/id_ed25519", Timestamp: nowWall, KTime: kt}
 	ne := ebpf.NetEvent{PID: 41, Type: ebpf.NetConnect, Timestamp: nowWall, KTime: kt}
@@ -261,5 +262,47 @@ func TestAdapters_WallFromKernelTime(t *testing.T) {
 		Timestamp: nowWall}}
 	if got := FromGuardEvent("/home/a/.ssh", &ge, env).Wall; got != nowWall {
 		t.Errorf("guard: Wall %d, want the receive time %d", got, nowWall)
+	}
+}
+
+// A reader preempted between its clock reads must not move that one event: records of one process
+// are sorted by Wall and lie only microseconds apart.
+func TestAdapters_WallKeepsKernelOrder(t *testing.T) {
+	env := testEnv()
+	const offset = int64(1_800_000_000_000_000_000)
+	now := uint64(5_000_000_000)
+	delays := []uint64{92_000, 0, 5_000_000, 0}
+	var calls int
+	env.Clock = func() ClockSample {
+		d := delays[calls%len(delays)]
+		calls++
+		s := ClockSample{Wall: offset + int64(now+d), Before: now, After: now + d + 100} //nolint:gosec // test
+		now += d + 1000
+		return s
+	}
+	var last int64
+	for i := range 40 {
+		kt := uint64(4_000_000_000 + i*20_000) //nolint:gosec // test
+		got := env.wall(kt, 0)
+		if i > 0 && got-last != 20_000 {
+			t.Fatalf("event %d: Wall %d ns after the previous one, want the 20000 between their KTimes", i, got-last)
+		}
+		last = got
+	}
+}
+
+// A stepped wall clock is followed at the next event.
+func TestAdapters_WallFollowsClockStep(t *testing.T) {
+	env := testEnv()
+	offset, boot := int64(1_800_000_000_000_000_000), uint64(5_000_000_000)
+	env.Clock = func() ClockSample {
+		return ClockSample{Wall: offset + int64(boot), Before: boot, After: boot + 100} //nolint:gosec // test
+	}
+	const kt = uint64(4_000_000_000)
+	for _, step := range []int64{0, int64(time.Hour), -2 * int64(time.Hour), 5 * ms} {
+		offset += step
+		if got, want := env.wall(kt, 0), offset+int64(kt); got > want || got < want-100 {
+			t.Errorf("after a %v step: Wall %d, want %d", time.Duration(step), got, want)
+		}
 	}
 }

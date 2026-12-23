@@ -7,12 +7,16 @@ import (
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
 )
 
 const (
-	// coalesceAge bounds how long a run stays open (and how late its row is written).
+	// coalesceAge bounds how long a run stays open. Its row is written that late, and a guard run's
+	// up to holdLag later still.
 	coalesceAge = 5 * time.Second
-	// maxRuns bounds open runs; past it every run is flushed.
+	// holdLag is how long the monitor's ring has to deliver the records a closed guard run copies.
+	holdLag = graph.ReceiveLag
+	// maxRuns bounds open runs, past it every run is flushed; and held ones, past it the oldest is.
 	maxRuns = 4096
 	// The nested probes of one splice(2) (rules' spliceTwins).
 	hookDoSplice       = "do_splice"
@@ -34,6 +38,9 @@ type coalescer struct {
 	runs   map[uint32]map[forensics.Record]*pending
 	open   int
 	seq    uint64
+	// held are closed guard runs nothing of the monitor's matches yet, in closing order. Nothing
+	// merges into them.
+	held   []*pending
 	mirror *mirror
 }
 
@@ -41,6 +48,7 @@ type pending struct {
 	rec    forensics.Record
 	n      uint32
 	opened time.Time
+	closed time.Time
 	seq    uint64
 	// spans and unmirrorable are a guard run's, for mirror.mirrored.
 	spans        spanSet
@@ -65,7 +73,7 @@ func (c *coalescer) add(r *forensics.Record, now time.Time, out func(*forensics.
 	pid := r.Proc.PID
 	switch {
 	case r.Kind == forensics.KindLineage:
-		c.closeIf(pid, out, func(*pending) bool { return true })
+		c.closeIf(pid, now, out, func(*pending) bool { return true })
 		out(r)
 		return
 	case r.Hook == hookDoSplice || r.Hook == hookDunderDoSplice:
@@ -74,7 +82,7 @@ func (c *coalescer) add(r *forensics.Record, now time.Time, out func(*forensics.
 		out(r)
 		return
 	case r.Op == "WRITE":
-		c.closeIf(pid, out, func(p *pending) bool { return p.rec.Op == "READ" })
+		c.closeIf(pid, now, out, func(p *pending) bool { return p.rec.Op == "READ" })
 	}
 	id := identity(r)
 	n := max(r.Count, 1)
@@ -86,7 +94,7 @@ func (c *coalescer) add(r *forensics.Record, now time.Time, out func(*forensics.
 			c.mirror.track(p, r.Wall)
 			return
 		}
-		c.emit(p, out)
+		c.close(p, now, out)
 		delete(runs, id)
 		c.open--
 	}
@@ -104,8 +112,32 @@ func (c *coalescer) add(r *forensics.Record, now time.Time, out func(*forensics.
 	c.open++
 }
 
-// emit writes p's row, unless it is the guard's copy of what the monitor recorded: a guard run is
-// emitted only once it closes, by when the monitor's records of the same calls have arrived.
+// close emits a run that takes no more records. A possible guard copy the monitor's records don't
+// cover yet is held instead: the rings drain separately, so they may still be on their way.
+func (c *coalescer) close(p *pending, now time.Time, out func(*forensics.Record)) {
+	if !candidate(&p.rec) || c.mirror.mirrored(p) {
+		c.emit(p, out)
+		return
+	}
+	if len(c.held) >= maxRuns {
+		c.emit(c.held[0], out)
+		c.held = c.held[1:]
+	}
+	p.closed = now
+	c.held = append(c.held, p)
+}
+
+// release judges the held runs that are due, oldest first.
+func (c *coalescer) release(out func(*forensics.Record), due func(*pending) bool) {
+	n := 0
+	for n < len(c.held) && due(c.held[n]) {
+		c.emit(c.held[n], out)
+		n++
+	}
+	c.held = slices.Delete(c.held, 0, n)
+}
+
+// emit writes p's row, unless it is the guard's copy of what the monitor recorded.
 func (c *coalescer) emit(p *pending, out func(*forensics.Record)) {
 	if c.mirror.mirrored(p) {
 		c.mirror.dropped += int64(p.n)
@@ -117,8 +149,8 @@ func (c *coalescer) emit(p *pending, out func(*forensics.Record)) {
 	out(&p.rec)
 }
 
-// closeIf emits pid's runs that match, oldest first.
-func (c *coalescer) closeIf(pid uint32, out func(*forensics.Record), match func(*pending) bool) {
+// closeIf closes pid's runs that match, oldest first.
+func (c *coalescer) closeIf(pid uint32, now time.Time, out func(*forensics.Record), match func(*pending) bool) {
 	runs := c.runs[pid]
 	var done []*pending
 	for id, p := range runs {
@@ -130,29 +162,35 @@ func (c *coalescer) closeIf(pid uint32, out func(*forensics.Record), match func(
 	if len(runs) == 0 {
 		delete(c.runs, pid)
 	}
-	c.emitSorted(done, out)
+	c.sorted(done, func(p *pending) { c.close(p, now, out) })
 }
 
-func (c *coalescer) emitSorted(done []*pending, out func(*forensics.Record)) {
+func (c *coalescer) sorted(done []*pending, fn func(*pending)) {
 	c.open -= len(done)
 	slices.SortFunc(done, func(a, b *pending) int { return cmp.Compare(a.seq, b.seq) })
 	for _, p := range done {
-		c.emit(p, out)
+		fn(p)
 	}
 }
 
-// expire flushes the runs opened at least maxAge before now, oldest first.
+// expire closes the runs opened at least maxAge before now and judges the held ones that are due,
+// oldest first.
 func (c *coalescer) expire(now time.Time, out func(*forensics.Record)) {
-	c.flushIf(out, func(p *pending) bool { return now.Sub(p.opened) >= c.maxAge })
+	c.release(out, func(p *pending) bool { return now.Sub(p.closed) >= holdLag })
+	c.takeIf(func(p *pending) bool { return now.Sub(p.opened) >= c.maxAge },
+		func(p *pending) { c.close(p, now, out) })
 	c.mirror.prune(now.UnixNano())
 }
 
 // flushAll empties the coalescer: before a rotation, so no row lands in the wrong segment.
 func (c *coalescer) flushAll(out func(*forensics.Record)) {
-	c.flushIf(out, func(*pending) bool { return true })
+	all := func(*pending) bool { return true }
+	c.release(out, all)
+	c.takeIf(all, func(p *pending) { c.emit(p, out) })
 }
 
-func (c *coalescer) flushIf(out func(*forensics.Record), due func(*pending) bool) {
+// takeIf runs fn on every open run that is due, oldest first, and forgets it.
+func (c *coalescer) takeIf(due func(*pending) bool, fn func(*pending)) {
 	var done []*pending
 	for pid, runs := range c.runs {
 		for id, p := range runs {
@@ -165,5 +203,5 @@ func (c *coalescer) flushIf(out func(*forensics.Record), due func(*pending) bool
 			delete(c.runs, pid)
 		}
 	}
-	c.emitSorted(done, out)
+	c.sorted(done, fn)
 }

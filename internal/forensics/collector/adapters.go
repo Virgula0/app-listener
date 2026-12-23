@@ -7,6 +7,8 @@ package collector
 import (
 	"path/filepath"
 	"strconv"
+	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -25,26 +27,77 @@ type Env struct {
 	FileKey func(path string) (key forensics.InodeKey, dir bool)
 	// ResourceOf is the resource a path belongs to, "" outside every one.
 	ResourceOf func(path string) string
-	// Clock reads now as (wall ns, CLOCK_BOOTTIME ns); nil keeps every receive time.
-	Clock func() (wall int64, boot uint64)
+	// Clock reads now; nil keeps every receive time.
+	Clock func() ClockSample
+
+	offset wallOffset
+}
+
+// ClockSample is the wall clock (ns) read between two CLOCK_BOOTTIME reads (ns): the wall-boot
+// offset lies within [Wall-After, Wall-Before], however long the reader was preempted. Zero when
+// the clock can't be read.
+type ClockSample struct {
+	Wall          int64
+	Before, After uint64
 }
 
 func (e *Env) proc(pid uint32, start uint64) forensics.ProcKey {
 	return forensics.ProcKey{BootID: e.BootID, PID: pid, StartTime: start}
 }
 
-// wall is a kernel-stamped event's wall time: its KTime's age back from now. Each ring is drained
-// with its own lag, so receive times misorder records across rings (a read after the connect it
-// preceded). Without a KTime or a clock it is the receive time.
+const (
+	// stepSlack is how far the wall clock may move before its offset is measured again: slewing moves
+	// CLOCK_BOOTTIME alike, so only a step (or a suspend's rounding) changes the offset at all.
+	stepSlack = int64(time.Millisecond)
+	// offsetTries bounds the samples a new offset is taken from, the narrowest wins.
+	offsetTries = 5
+)
+
+// wallOffset is the one wall-boot offset every event is stamped with. Measuring it per event would
+// move a single event by however long that reader was preempted, past its process's neighbors.
+type wallOffset struct {
+	mu    sync.Mutex
+	known bool
+	ns    int64
+}
+
+func (s *ClockSample) width() uint64 { return s.After - s.Before }
+
+// at is the offset, measured anew only when now's sample rules the held one out; false when the
+// clock can't be read or ktime is ahead of it.
+func (o *wallOffset) at(ktime uint64, clock func() ClockSample) (int64, bool) {
+	// The sample is taken under the lock: one from before a step must not undo a newer offset.
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := clock()
+	if s.Before == 0 || s.After < ktime {
+		return 0, false
+	}
+	lo, hi := s.Wall-int64(s.After), s.Wall-int64(s.Before) //nolint:gosec // boottime fits int64
+	if o.known && o.ns >= lo-stepSlack && o.ns <= hi+stepSlack {
+		return o.ns, true
+	}
+	for range offsetTries - 1 {
+		if n := clock(); n.Before != 0 && n.width() < s.width() {
+			s = n
+		}
+	}
+	o.known, o.ns = true, s.Wall-int64(s.Before+s.width()/2) //nolint:gosec // boottime fits int64
+	return o.ns, true
+}
+
+// wall is a kernel-stamped event's wall time, from its KTime. Each ring is drained with its own
+// lag, so receive times misorder records across rings (a read after the connect it preceded).
+// Without a KTime or a clock it is the receive time.
 func (e *Env) wall(ktime uint64, received int64) int64 {
 	if ktime == 0 || e.Clock == nil {
 		return received
 	}
-	wall, boot := e.Clock()
-	if boot < ktime {
+	offset, ok := e.offset.at(ktime, e.Clock)
+	if !ok {
 		return received
 	}
-	return wall - int64(boot-ktime) //nolint:gosec // an event's age fits int64
+	return offset + int64(ktime) //nolint:gosec // boottime fits int64
 }
 
 func (e *Env) file(path string) (forensics.InodeKey, bool) {

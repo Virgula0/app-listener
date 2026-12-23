@@ -508,12 +508,15 @@ func (c *statCache) key(path string) (forensics.InodeKey, bool) {
 	return e.key, e.dir
 }
 
-// wallBootNow is Env.Clock: CLOCK_BOOTTIME is the clock the probes stamp KTime with. A failed
-// read returns boot 0, which keeps receive times.
-func wallBootNow() (wall int64, boot uint64) {
-	var ts unix.Timespec
-	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts) != nil {
-		return time.Now().UnixNano(), 0
+// wallBootNow is Env.Clock: CLOCK_BOOTTIME is the clock the probes stamp KTime with.
+func wallBootNow() ClockSample {
+	var before, after unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &before) != nil {
+		return ClockSample{}
 	}
-	return time.Now().UnixNano(), uint64(ts.Nano()) //nolint:gosec // boottime is non-negative
+	wall := time.Now().UnixNano()
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &after) != nil {
+		return ClockSample{}
+	}
+	return ClockSample{Wall: wall, Before: uint64(before.Nano()), After: uint64(after.Nano())} //nolint:gosec // boottime is non-negative
 }

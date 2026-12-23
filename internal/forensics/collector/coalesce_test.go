@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -108,8 +109,8 @@ func TestCoalesce_LineageClosesPidRuns(t *testing.T) {
 	c.add(&forensics.Record{Kind: forensics.KindLineage, Op: "EXIT", Proc: forensics.ProcKey{BootID: "b", PID: 10, StartTime: 7}, Wall: 2}, t0, out.put)
 	c.add(&g, t0, out.put)
 	c.flushAll(out.put)
-	if len(out) != 3 || out[0].Kind != forensics.KindGuard || out[1].Kind != forensics.KindLineage || out[2].Count > 1 {
-		t.Fatalf("rows %+v: want guard, exit, guard (not merged across the exit)", out)
+	if len(out) != 3 || out[0].Kind != forensics.KindLineage || out[1].Count > 1 || out[2].Count > 1 {
+		t.Fatalf("rows %+v: want the exit and both guard rows (not merged across the exit)", out)
 	}
 }
 
@@ -208,7 +209,14 @@ func TestCoalesce_WriteClosesReadRuns(t *testing.T) {
 	c.add(ptr(rec(forensics.KindGuard, "READ", 10, 0, 1)), t0, out.put)
 	c.add(ptr(rec(forensics.KindNet, "SEND", 10, 5, 1)), t0, out.put)
 	c.add(ptr(rec(forensics.KindFile, "WRITE", 10, 9, 2)), t0, out.put)
-	if len(out) != 1 || out[0].Kind != forensics.KindGuard || out[0].Op != "READ" {
-		t.Fatalf("rows %+v: want only the guard READ closed by the write", out)
+	c.add(ptr(rec(forensics.KindGuard, "READ", 10, 0, 3)), t0, out.put)
+	c.add(ptr(rec(forensics.KindNet, "SEND", 10, 5, 3)), t0, out.put)
+	c.flushAll(out.put)
+	got := map[string][]int64{}
+	for _, r := range out {
+		got[r.Op] = append(got[r.Op], r.Wall)
+	}
+	if len(out) != 4 || !slices.Equal(got["READ"], []int64{1, 3}) || !slices.Equal(got["SEND"], []int64{1}) {
+		t.Fatalf("rows %+v: want the guard READs apart (closed by the write) and one SEND run", out)
 	}
 }

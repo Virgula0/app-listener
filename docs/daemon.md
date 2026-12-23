@@ -264,7 +264,8 @@ outcome, hook and reason) within five seconds become a row that keeps the first 
 carries their count and summed bytes. A process may have several such rows open at once (its sends
 and receives each merge), but a write ends its open read rows, so reads after a write are never
 counted before it. A denied event never shares a row with an allowed one, and an event of unknown
-size never with sized ones. Rows are written up to five seconds late meanwhile.
+size never with sized ones. Rows are written up to five seconds late meanwhile, and a guard row up
+to a second later still, while the file monitor may yet report the same access.
 
 Two kinds of events are left out by design, and counted in the daemon log when the segment is
 sealed (`not stored: ...`):
