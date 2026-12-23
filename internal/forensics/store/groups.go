@@ -55,6 +55,10 @@ func findingIDs(ctx context.Context, tx *sql.Tx) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanIDs(rows)
+}
+
+func scanIDs(rows *sql.Rows) ([]int64, error) {
 	defer rows.Close()
 	var ids []int64
 	for rows.Next() {

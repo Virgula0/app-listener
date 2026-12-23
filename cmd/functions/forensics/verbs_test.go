@@ -221,6 +221,12 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			want:   wire.Request{Op: wire.OpVerdict, Finding: 7, Verdict: doc.VerdictIgnoreExe},
 			stdout: "finding 7 marked ignore-exe\n",
 		},
+		{
+			name:   "clear a verdict",
+			args:   []string{"verdict", "7", "unmarked"},
+			want:   wire.Request{Op: wire.OpVerdict, Finding: 7},
+			stdout: "finding 7 marked unmarked\n",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

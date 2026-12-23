@@ -62,7 +62,7 @@ app-listener
 │   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
 │   ├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
 │   │     [--limit N | --all] [--before ID | --group]
-│   ├── verdict FINDING benign|malicious|ignore-exe
+│   ├── verdict FINDING benign|malicious|ignore-exe|unmarked
 │   ├── model review DATASET|SNAPSHOT [--top N]
 │   │                                   a baseline's rarest episodes
 │   ├── model train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...

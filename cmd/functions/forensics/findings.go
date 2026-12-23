@@ -56,8 +56,14 @@ func newFindingsCmd() *cobra.Command {
 
 func newVerdictCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "verdict FINDING[,FINDING|START..END] benign|malicious|ignore-exe",
+		Use:   "verdict FINDING[,FINDING|START..END] benign|malicious|ignore-exe|unmarked",
 		Short: "Mark findings (single id, start..end range, or comma-separated ids) benign, malicious, or ignore-exe",
+		Long: "Mark findings, or clear the mark (unmarked).\n\n" +
+			"benign: when the same rule or model finds the same program doing the same again, and nothing more,\n" +
+			"it is counted on this finding instead of raised.\n" +
+			"malicious: your assessment; it changes nothing that is raised.\n" +
+			"ignore-exe: nothing more is raised about this program (by inode).\n\n" +
+			"Each counts within the finding's dataset, until the mark is cleared.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 2 {
 				return fmt.Errorf("accepts 2 arg(s), received %d", len(args))
@@ -76,8 +82,10 @@ func parseVerdict(s string) (doc.Verdict, error) {
 	switch v := doc.Verdict(s); v {
 	case doc.VerdictBenign, doc.VerdictMalicious, doc.VerdictIgnoreExe:
 		return v, nil
+	case verdictUnmarked:
+		return doc.VerdictNone, nil
 	}
-	return "", fmt.Errorf("unknown verdict %q (benign, malicious, ignore-exe)", s)
+	return "", fmt.Errorf("unknown verdict %q (benign, malicious, ignore-exe, unmarked)", s)
 }
 
 const maxVerdictIDs = 10_000
@@ -457,7 +465,7 @@ func runVerdict(cmd *cobra.Command, args []string) error {
 		if _, err := doNoted(cmd, s, &wire.Request{Op: wire.OpVerdict, Finding: id, Verdict: v}); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "finding %d marked %s\n", id, v)
+		fmt.Fprintf(cmd.OutOrStdout(), "finding %d marked %s\n", id, args[1])
 	}
 	return nil
 }

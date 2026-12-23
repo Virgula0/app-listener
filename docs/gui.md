@@ -282,7 +282,7 @@ over its full width: a tab, the finding you open, a pivot, or the training of a 
 | The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S --dataset D --source S --verdict V` |
 | **Group repeats**: one row per rule and program. Open a group for its findings, **All groups** goes back, **Ungroup** lists every finding again | `forensics findings ls --group` |
 | Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
-| **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
+| **Benign**, **Malicious**, **Ignore exe**, **Unmark** ([what each does](forensics.md#verdicts)) | `forensics verdict N benign\|malicious\|ignore-exe\|unmarked` |
 | **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
 | **Export dataset** beside the tabs: the dataset filtered on, else the first listed finding's (editable) | `forensics report dataset ID --format F -o FILE` |
 

@@ -43,6 +43,7 @@ type findingView struct {
 	meta       *widget.Label
 	verdict    *pill
 	verdicts   []*handButton
+	unmark     *handButton
 	export     *handButton
 }
 
@@ -63,6 +64,8 @@ func (p *forensicsPage) buildFinding() {
 		p.verdicts = append(p.verdicts, b)
 		bar.Add(b)
 	}
+	p.unmark = newTextButton("Unmark", func() { p.setVerdict(doc.VerdictNone) })
+	bar.Add(p.unmark)
 	p.export = newButton("Export", icon("export"), p.exportDialog)
 	bar.Add(p.export)
 
@@ -142,6 +145,7 @@ func (p *forensicsPage) renderHeader() {
 	for _, b := range append(slices.Clone(p.verdicts), p.export) {
 		enable(b, p.sess != nil && !p.sess.ReadOnly())
 	}
+	enable(p.unmark, p.sess != nil && !p.sess.ReadOnly() && f.Verdict != doc.VerdictNone)
 }
 
 func enable(b *handButton, on bool) {
@@ -167,6 +171,9 @@ func (p *forensicsPage) renderOverview() {
 		plural(len(f.Episode.Records), "event") + ", " + plural(len(f.Graph.Nodes), "graph item")}
 	if f.Episode.Start != 0 {
 		details = append(details, "episode "+f.Episode.ID+" "+span(f.Episode.Start, f.Episode.End))
+	}
+	if note := view.VerdictNote(f.Verdict); note != "" {
+		details = append(details, "marked "+string(f.Verdict)+": "+note)
 	}
 	p.overview.Add(sectionTitle("DETAILS"))
 	p.overview.Add(mutedText(sanitizeLines(strings.Join(details, "\n"))))
@@ -229,6 +236,7 @@ func (p *forensicsPage) sendVerdict(v doc.Verdict) {
 		if p.cur != nil && p.cur.ID == f.ID {
 			p.cur.Verdict = f.Verdict
 			p.renderHeader()
+			p.renderOverview()
 		}
 	})
 }

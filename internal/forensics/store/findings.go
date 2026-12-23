@@ -301,6 +301,15 @@ func (s *DB) SetVerdict(ctx context.Context, finding int64, v doc.Verdict) error
 	})
 }
 
+func (s *DB) MarkedFindings(ctx context.Context, dataset string, v doc.Verdict) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT f.id FROM verdicts v JOIN findings f ON f.id = v.finding
+		WHERE f.dataset = ? AND v.verdict = ? ORDER BY f.id DESC`, dataset, string(v))
+	if err != nil {
+		return nil, err
+	}
+	return scanIDs(rows)
+}
+
 func setVerdict(ctx context.Context, tx *sql.Tx, finding int64, v doc.Verdict, now int64) error {
 	if v == doc.VerdictNone {
 		_, err := tx.ExecContext(ctx, `DELETE FROM verdicts WHERE finding = ?`, finding)

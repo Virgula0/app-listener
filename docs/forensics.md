@@ -46,7 +46,7 @@ app-listener forensics
 ├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
 │     [--limit N | --all] [--before ID | --group]
 │                                          list findings, newest first, or one row per repeated kind
-├── verdict FINDING benign|malicious|ignore-exe
+├── verdict FINDING benign|malicious|ignore-exe|unmarked
 ├── model
 │   ├── review DATASET|SNAPSHOT [--top N]  list a baseline's rarest episodes
 │   ├── train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...
@@ -235,7 +235,8 @@ from the monitored programs, so control characters in them are shown as `?`.
 Repeats are grouped: once a rule fired for an executable, the same rule firing again for the same
 executable within the next hour is counted on that finding instead of raising a new one. Its title
 then starts with the count, `(+7 similar)`, and reports name the newest. A different executable,
-or the same one after the hour, raises its own.
+or the same one after the hour, raises its own. A finding marked [`benign`](#verdicts) takes only repeats
+of the same behavior, however much later.
 
 A program that reached at least 32 distinct endpoints during the baseline (a browser) is an
 **open-world talker**: a new endpoint alone is usual for it. For such a program, "secret read, then
@@ -253,13 +254,35 @@ sudo app-listener forensics verdict 211..218 benign
 sudo app-listener forensics verdict 211,213,214 malicious
 ```
 
-Pass a single finding id, an inclusive `start..end` range, or comma-separated ids. Verdicts are
-`benign`, `malicious` or `ignore-exe`. Only `ignore-exe` changes what is raised: no more findings
-whose acting executable is that one (by inode: a replaced binary at the same path is not ignored),
-within the same dataset. `benign` and `malicious` are your assessment, stored with the finding; they
-suppress nothing. On a finding only a model raised, `ignore-exe` ignores the program that
-touched the protected file or was denied (without one, the program behind the first reason), not
-every program it names.
+Pass a single finding id, an inclusive `start..end` range, or comma-separated ids.
+
+| Verdict | What it does |
+|---|---|
+| `benign` | The same behavior is no longer raised: it is counted on this finding (`+N similar`). |
+| `malicious` | Your assessment, stored with the finding. It changes nothing that is raised. |
+| `ignore-exe` | No more findings about this program, whatever it does. |
+| `unmarked` | Clears the mark, and with it what the mark did. |
+
+All of them count within the finding's dataset, and know a program by its inode: one replaced by an
+update is another program, so its behavior is raised again.
+
+**What "the same behavior" is.** A later episode is counted on a `benign` finding only when the same
+rule (or the model) raised it about the same program, its severity is no higher, and it did nothing
+the marked one did not:
+
+- the same programs ran, each doing only what it did then: the same operations on the same protected
+  folders, networks (`/24` or `/48`, with the port), domain names and unix sockets;
+- nothing new was denied;
+- it read at most twice the secret bytes and sent at most twice the bytes.
+
+Anything more is a finding of its own, and an episode counted at first is raised once it does more.
+Files outside the protected folders are compared loosely: reading them never counts as more, and a
+write, rename or delete counts only when the program did none of that kind there in the marked episode.
+So `benign` does not tell two files written outside apart. A finding saying that the model could not score an episode is never
+silenced this way.
+
+On a finding only a model raised, `ignore-exe` ignores the program that touched the protected file or was
+denied (without one, the program behind the first reason), not every program it names.
 
 Verdicts are optional. The [models](#models) learn from the baseline and need no labels. A verdict
 does not keep an episode out of a training: `model train --exclude` does.

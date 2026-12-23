@@ -76,6 +76,17 @@ func Explain(f *doc.Finding) []Block {
 	return out
 }
 
+// VerdictNote says what marking a finding v does to later ones; "" when nothing.
+func VerdictNote(v doc.Verdict) string {
+	switch v {
+	case doc.VerdictBenign:
+		return "the same behavior is counted on this finding from now on; anything more is raised"
+	case doc.VerdictIgnoreExe:
+		return "nothing this program does is raised from now on"
+	}
+	return ""
+}
+
 func day(wall int64) string { return time.Unix(0, wall).Local().Format(time.DateOnly) }
 
 // Evidence is the records with ids found in f's timeline, in time order, and the ids it lacks

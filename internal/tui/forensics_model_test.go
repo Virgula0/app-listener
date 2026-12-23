@@ -226,6 +226,13 @@ func TestForensicsModel_ExplainEvidence(t *testing.T) {
 	}
 }
 
+func TestForensicsModel_BenignSaysWhatItDoes(t *testing.T) {
+	m := drive(t, openStealer(t, stealerDaemon(), ForensicsOptions{}), key("v"), key("b"))
+	if out := viewOf(m); !strings.Contains(out, "marked benign: the same behavior is counted") {
+		t.Errorf("no word on what benign does:\n%s", out)
+	}
+}
+
 func TestForensicsModel_Verdict(t *testing.T) {
 	c := stealerDaemon()
 	m := openStealer(t, c, ForensicsOptions{})

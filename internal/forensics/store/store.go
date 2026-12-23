@@ -244,6 +244,8 @@ type Store interface {
 	// total groups.
 	FindingGroups(ctx context.Context, filter FindingFilter, limit int) (groups []FindingGroup, total int, err error)
 	SetVerdict(ctx context.Context, finding int64, v doc.Verdict) error
+	// MarkedFindings is the ids of dataset's findings marked v, newest first.
+	MarkedFindings(ctx context.Context, dataset string, v doc.Verdict) ([]int64, error)
 	// SaveRepeat groups a hit into its finding (once per episode and detector).
 	SaveRepeat(ctx context.Context, r *Repeat) error
 	// Repeats lists dataset's repeats from wall ns since on, oldest first.

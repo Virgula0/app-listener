@@ -64,7 +64,21 @@ func newFixture(t *testing.T) *fixture {
 // newBaselineFixture is a dataset still in its baseline, with no rows yet.
 func newBaselineFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t)
+	return nextDataset(t, newFixture(t))
+}
+
+// newDatasetOf is a second dataset in f's store, in detection with a day-old baseline.
+func newDatasetOf(t *testing.T, f *fixture) *fixture {
+	t.Helper()
+	b := nextDataset(t, f)
+	b.add(t, rec(procIdle, exeIdle, forensics.KindLineage, "EXEC", t0-day))
+	b.phase(t, store.PhaseDetection)
+	return b
+}
+
+// nextDataset seals f's segment and starts another dataset's baseline in its store.
+func nextDataset(t *testing.T, f *fixture) *fixture {
+	t.Helper()
 	ctx := context.Background()
 	ds, err := f.st.CreateDataset(ctx, store.DatasetConfig{Name: "b"})
 	if err != nil {
@@ -77,8 +91,7 @@ func newBaselineFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.ds, f.seg = ds.ID, seg.ID
-	return f
+	return &fixture{st: f.st, path: f.path, ds: ds.ID, seg: seg.ID}
 }
 
 // phase seals the open segment and continues in a new one of phase.

@@ -31,15 +31,25 @@ const (
 	groupWindow = time.Hour
 )
 
-// analyzer serializes runs (dedup is check-then-save) and caches each dataset's history index.
+// analyzer serializes runs (dedup is check-then-save) and caches each dataset's history index and
+// what its benign findings vouch for.
 type analyzer struct {
-	mu   sync.Mutex
-	hist map[histKey]*histState
+	mu     sync.Mutex
+	hist   map[histKey]*histState
+	benign map[histKey]*benignSet
 }
 
 type histKey struct {
 	st      store.Store
 	dataset string
+}
+
+// keyOf is dataset's cache key; ok is false when st can't be one.
+func keyOf(st store.Store, dataset string) (k histKey, ok bool) {
+	if !reflect.TypeOf(st).Comparable() {
+		return histKey{dataset: dataset}, false
+	}
+	return histKey{st: st, dataset: dataset}, true
 }
 
 // histState indexes the dataset's baseline: "known" means contacted while the baseline recorded,
@@ -50,7 +60,7 @@ type histState struct {
 	after int64
 }
 
-var shared = analyzer{hist: map[histKey]*histState{}}
+var shared = analyzer{hist: map[histKey]*histState{}, benign: map[histKey]*benignSet{}}
 
 // Run evaluates the deterministic rules over dataset's records in [from, to] (wall ns) and saves
 // and returns only findings not saved before: safe on every tick and again at seal. A hit grouped
@@ -76,7 +86,7 @@ func Run(ctx context.Context, st store.Store, dataset string, from, to int64) ([
 	if err != nil {
 		return nil, err
 	}
-	past, err := loadPast(ctx, st, dataset, loadFrom)
+	past, err := a.loadPast(ctx, st, dataset, loadFrom)
 	if err != nil {
 		return nil, err
 	}
@@ -107,9 +117,12 @@ type past struct {
 	seen    *saved
 	groups  groups
 	ignored map[forensics.InodeKey]bool
+	benign  *benignSet
+	// counted is what already counts on a benign finding: its own evidence and its repeats'.
+	counted map[int64]*saved
 }
 
-func loadPast(ctx context.Context, st store.Store, dataset string, loadFrom int64) (*past, error) {
+func (a *analyzer) loadPast(ctx context.Context, st store.Store, dataset string, loadFrom int64) (*past, error) {
 	since := min(loadFrom-2*int64(episode.DefaultMaxWindow), loadFrom-int64(groupWindow))
 	fs, err := st.Findings(ctx, store.FindingFilter{Dataset: dataset, Since: time.Unix(0, since), Source: doc.SourceRule})
 	if err != nil {
@@ -123,15 +136,36 @@ func loadPast(ctx context.Context, st store.Store, dataset string, loadFrom int6
 	if err != nil {
 		return nil, err
 	}
-	p := &past{seen: newSaved(), groups: groups{}, ignored: ignored}
+	benign, err := a.benigns(ctx, st, dataset)
+	if err != nil {
+		return nil, err
+	}
+	p := &past{seen: newSaved(), groups: groups{}, ignored: ignored, benign: benign, counted: map[int64]*saved{}}
 	for _, f := range slices.Backward(fs) { // oldest first: a later finding opens the newer group
+		if benign.has(f.ID) {
+			p.on(f.ID).note(f)
+			continue
+		}
 		p.seen.note(f)
 		p.groups.note(f)
 	}
 	for i := range reps {
-		p.seen.noteRepeat(&reps[i])
+		if r := &reps[i]; benign.has(r.Finding) {
+			p.on(r.Finding).noteRepeat(r)
+		} else {
+			p.seen.noteRepeat(r)
+		}
 	}
 	return p, nil
+}
+
+// on is what counts on benign finding id. It is kept apart from seen: an episode silenced a tick ago
+// is judged again, since it may have done more by now.
+func (p *past) on(id int64) *saved {
+	if p.counted[id] == nil {
+		p.counted[id] = newSaved()
+	}
+	return p.counted[id]
 }
 
 // evaluation is one Run's state across its episodes.
@@ -161,7 +195,11 @@ func (e *evaluation) episode(ctx context.Context, ep *graph.Episode) (*doc.Findi
 	if len(e.past.ignored) > 0 {
 		hits = unignored(hits, ev, e.past.ignored)
 	}
-	hits, err := e.groupRepeats(ctx, ep, hits, ev)
+	hits, err := e.dropBenign(ctx, ep, hits, ev)
+	if err != nil {
+		return nil, err
+	}
+	hits, err = e.groupRepeats(ctx, ep, hits, ev)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
@@ -184,6 +222,42 @@ func (e *evaluation) claimable(h *rules.Hit, hist rules.History) bool {
 	return hist != nil && len(h.Evidence) > 0 && e.detection(h.Evidence[len(h.Evidence)-1])
 }
 
+// dropBenign saves each hit that is one more of a finding marked benign as its repeat and returns
+// the rest.
+func (e *evaluation) dropBenign(ctx context.Context, ep *graph.Episode, hits []rules.Hit,
+	ev []forensics.Record,
+) ([]rules.Hit, error) {
+	did := sync.OnceValue(func() *behavior { return behaviorOf(ev) })
+	var rest []rules.Hit
+	for i := range hits {
+		h := &hits[i]
+		id, err := e.past.benign.covering(ctx, h.Detector, doc.ActingExe(h.Evidence, ev), h.Severity.Rank(), did)
+		if err != nil {
+			return nil, err
+		}
+		if id == 0 {
+			rest = append(rest, *h)
+			continue
+		}
+		if len(e.past.on(id).fresh(ep, []rules.Hit{*h}, e.marks)) == 0 {
+			continue
+		}
+		if err := e.saveRepeat(ctx, id, ep, h, e.past.on(id)); err != nil {
+			return nil, err
+		}
+	}
+	return rest, nil
+}
+
+func (e *evaluation) saveRepeat(ctx context.Context, finding int64, ep *graph.Episode, h *rules.Hit, in *saved) error {
+	rp := store.Repeat{Finding: finding, Episode: ep.ID, Detector: h.Detector, Wall: ep.Start, Evidence: h.Evidence}
+	if err := e.st.SaveRepeat(ctx, &rp); err != nil {
+		return err
+	}
+	in.noteRepeat(&rp)
+	return nil
+}
+
 // groupRepeats saves each hit an open group covers as that finding's repeat and returns the rest.
 func (e *evaluation) groupRepeats(ctx context.Context, ep *graph.Episode, hits []rules.Hit,
 	ev []forensics.Record,
@@ -196,12 +270,9 @@ func (e *evaluation) groupRepeats(ctx context.Context, ep *graph.Episode, hits [
 			own = append(own, *h)
 			continue
 		}
-		rp := store.Repeat{Finding: g.finding, Episode: ep.ID, Detector: h.Detector, Wall: ep.Start,
-			Evidence: h.Evidence}
-		if err := e.st.SaveRepeat(ctx, &rp); err != nil {
+		if err := e.saveRepeat(ctx, g.finding, ep, h, e.past.seen); err != nil {
 			return nil, err
 		}
-		e.past.seen.noteRepeat(&rp)
 	}
 	return own, nil
 }
@@ -220,11 +291,7 @@ func detectionIDs(segs []store.Segment) func(int64) bool {
 
 // history returns dataset's baseline index, extended with the baseline rows stored since.
 func (a *analyzer) history(ctx context.Context, st store.Store, dataset string) (*histState, error) {
-	k := histKey{dataset: dataset}
-	cache := reflect.TypeOf(st).Comparable()
-	if cache {
-		k.st = st
-	}
+	k, cache := keyOf(st, dataset)
 	h := a.hist[k]
 	if h == nil {
 		h = &histState{idx: rules.NewHistoryIndex()}

@@ -59,7 +59,7 @@ func TestForensicsCmd_Tree(t *testing.T) {
 		{
 			[]string{"verdict"},
 			[][]string{
-				{"7", "benign"}, {"7", "malicious"}, {"7", "ignore-exe"},
+				{"7", "benign"}, {"7", "malicious"}, {"7", "ignore-exe"}, {"7", "unmarked"},
 				{"211..218", "benign"}, {"211,213,214", "malicious"}, {"211,213..215", "ignore-exe"},
 			},
 			[][]string{

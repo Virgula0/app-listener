@@ -457,6 +457,14 @@ func TestForensicsPage_VerdictAndExport(t *testing.T) {
 	if p.cur.Verdict != doc.VerdictMalicious || p.list.Items()[0].Verdict != doc.VerdictMalicious {
 		t.Fatal("verdict not shown")
 	}
+	if !p.unmark.Disabled() == (p.cur.Verdict == doc.VerdictNone) {
+		t.Error("Unmark must be offered on a marked finding only")
+	}
+	p.unmark.OnTapped()
+	if fr := link.lastFrame(wire.OpVerdict); fr.Verdict != doc.VerdictNone || p.cur.Verdict != doc.VerdictNone || !p.unmark.Disabled() {
+		t.Fatalf("Unmark sent %+v, finding is %q", fr, p.cur.Verdict)
+	}
+	p.setVerdict(doc.VerdictMalicious)
 	p.setVerdict(doc.VerdictIgnoreExe)
 	if fr := link.lastFrame(wire.OpVerdict); fr.Verdict != doc.VerdictMalicious {
 		t.Fatal("ignore-exe sent without confirmation")

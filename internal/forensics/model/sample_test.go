@@ -129,8 +129,8 @@ func TestEndpointPrefix(t *testing.T) {
 		"[::ffff:10.0.0.9]:8080": "10.0.0.0/24:8080",
 		"garbage":                "?",
 	} {
-		if got := endpointPrefix(in); got != want {
-			t.Errorf("endpointPrefix(%q) = %q, want %q", in, got, want)
+		if got := EndpointPrefix(in); got != want {
+			t.Errorf("EndpointPrefix(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

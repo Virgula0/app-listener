@@ -220,7 +220,11 @@ func (m *forensicsModel) onVerdict(msg fVerdictMsg) {
 			p.finding = msg.f
 		}
 	}
-	m.setStatus(fmt.Sprintf("finding %d marked %s", msg.f.ID, verdictText(msg.f.Verdict)), nil)
+	status := fmt.Sprintf("finding %d marked %s", msg.f.ID, verdictText(msg.f.Verdict))
+	if note := view.VerdictNote(msg.f.Verdict); note != "" {
+		status += ": " + note
+	}
+	m.setStatus(status, nil)
 }
 
 func verdictText(v doc.Verdict) string {

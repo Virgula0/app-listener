@@ -262,7 +262,7 @@ func (b *sampler) object(r *forensics.Record, edge graph.EdgeType) (uint64, bool
 		d := strings.ToLower(strings.TrimSuffix(r.Domain, "."))
 		return b.name("dns:"+d, d), d != ""
 	case r.Kind == forensics.KindNet:
-		p := endpointPrefix(r.Endpoint)
+		p := EndpointPrefix(r.Endpoint)
 		return b.name("net:"+p, p), true
 	case edge == graph.EdgeUnixConnect:
 		return b.name("unix:"+r.Path, r.Path), r.Path != ""
@@ -273,8 +273,8 @@ func (b *sampler) object(r *forensics.Record, edge graph.EdgeType) (uint64, bool
 	return b.name("class:"+c, c+" file"), true
 }
 
-// endpointPrefix is "a.b.c.0/24:port" (IPv6: /48), "?" when unparsable.
-func endpointPrefix(ep string) string {
+// EndpointPrefix is "a.b.c.0/24:port" (IPv6: /48), "?" when unparsable.
+func EndpointPrefix(ep string) string {
 	ap, err := netip.ParseAddrPort(ep)
 	if err != nil {
 		return "?"

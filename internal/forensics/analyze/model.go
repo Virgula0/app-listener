@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -40,7 +41,7 @@ func SaveJudged(ctx context.Context, st ModelStore, dataset string, js []Judged)
 	js = slices.SortedStableFunc(slices.Values(js), func(a, b Judged) int {
 		return cmp.Compare(a.Episode.Episode.Start, b.Episode.Episode.Start)
 	})
-	past, err := loadModelPast(ctx, st, dataset, js[0].Episode.Episode.Start)
+	past, err := shared.loadModelPast(ctx, st, dataset, js[0].Episode.Episode.Start)
 	if err != nil {
 		return nil, err
 	}
@@ -64,9 +65,10 @@ type modelPast struct {
 	ignored map[forensics.InodeKey]bool
 	// byRule is the finding whose rule rests on a record: the hit's last evidence, what happened.
 	byRule map[int64]*doc.Finding
+	benign *benignSet
 }
 
-func loadModelPast(ctx context.Context, st store.Store, dataset string, start int64) (*modelPast, error) {
+func (a *analyzer) loadModelPast(ctx context.Context, st store.Store, dataset string, start int64) (*modelPast, error) {
 	since := start - int64(groupWindow) - 2*int64(episode.DefaultMaxWindow)
 	fs, err := st.Findings(ctx, store.FindingFilter{Dataset: dataset, Since: time.Unix(0, since)})
 	if err != nil {
@@ -80,6 +82,9 @@ func loadModelPast(ctx context.Context, st store.Store, dataset string, start in
 	if p.ignored, err = ignoredExes(ctx, st, dataset); err != nil {
 		return nil, err
 	}
+	if p.benign, err = a.benigns(ctx, st, dataset); err != nil {
+		return nil, err
+	}
 	byID := map[int64]*doc.Finding{}
 	for _, f := range slices.Backward(fs) { // oldest first, see loadPast
 		byID[f.ID] = f
@@ -87,6 +92,11 @@ func loadModelPast(ctx context.Context, st store.Store, dataset string, start in
 	}
 	for i := range reps {
 		r := &reps[i]
+		if byID[r.Finding] == nil && p.benign.has(r.Finding) { // it takes repeats however old it is
+			if byID[r.Finding], err = st.Finding(ctx, r.Finding); err != nil {
+				return nil, err
+			}
+		}
 		switch f := byID[r.Finding]; {
 		case r.Detector == doc.DetectorModel || r.Detector == doc.DetectorUnscored:
 			p.judged[r.Episode] = true
@@ -107,6 +117,9 @@ func (p *modelPast) note(f *doc.Finding) {
 		return
 	}
 	p.judged[f.Episode.ID] = true
+	if p.benign.has(f.ID) {
+		return
+	}
 	k := groupKey{f.Model.Detector(), f.ModelActor()}
 	cur, ok := p.groups[k]
 	if !k.exe.IsZero() && (!ok || f.Episode.Start >= cur.start+int64(groupWindow) || f.Severity.Rank() > cur.rank) {
@@ -128,8 +141,13 @@ func (p *modelPast) save(ctx context.Context, st ModelStore, dataset string, j *
 		return nil, nil
 	}
 	p.judged[ep.ID] = true
-	if f := p.ruleFinding(j.Episode); f != nil {
-		return nil, p.attach(ctx, st, f, j)
+	did := sync.OnceValue(func() *behavior { return behaviorOf(j.Episode.Records) })
+	byRule, err := p.ruleFinding(ctx, j, did)
+	if err != nil {
+		return nil, err
+	}
+	if byRule != nil {
+		return nil, p.attach(ctx, st, byRule, j)
 	}
 	detector, rank := doc.DetectorModel, doc.SeverityMedium.Rank() // a decisive record's
 	if j.Opinion == nil {
@@ -150,8 +168,15 @@ func (p *modelPast) save(ctx context.Context, st ModelStore, dataset string, j *
 	if p.ignored[actor] {
 		return nil, nil
 	}
-	if g, ok := p.covering(detector, actor, ep.Start, f.Severity.Rank()); ok {
-		return nil, st.SaveRepeat(ctx, &store.Repeat{Finding: g.finding, Episode: ep.ID, Detector: detector,
+	covers, err := p.benign.covering(ctx, detector, actor, f.Severity.Rank(), did)
+	if err != nil {
+		return nil, err
+	}
+	if g, ok := p.covering(detector, actor, ep.Start, f.Severity.Rank()); covers == 0 && ok {
+		covers = g.finding
+	}
+	if covers != 0 {
+		return nil, st.SaveRepeat(ctx, &store.Repeat{Finding: covers, Episode: ep.ID, Detector: detector,
 			Wall: ep.Start, Evidence: f.Reasons[0].Evidence})
 	}
 	if _, err := st.SaveFinding(ctx, &f); err != nil {
@@ -161,25 +186,40 @@ func (p *modelPast) save(ctx context.Context, st ModelStore, dataset string, j *
 	return &f, nil
 }
 
-// ruleFinding is the most severe finding a rule raised for something that happened in e (nil: none).
-func (p *modelPast) ruleFinding(e *model.LiveEpisode) *doc.Finding {
+// ruleFinding is the most severe finding a rule raised for something that happened in j's episode (nil: none).
+// One marked benign answers only for what it vouches for (the episode may have done more since the rule
+// saw it), and never for an episode the model could not score.
+func (p *modelPast) ruleFinding(ctx context.Context, j *Judged, did func() *behavior) (*doc.Finding, error) {
+	e := j.Episode
 	var top *doc.Finding
 	for i := range e.Records {
 		r := &e.Records[i]
 		f := p.byRule[r.ID]
-		if f != nil && r.Wall >= e.Episode.Start && (top == nil || f.Severity.Rank() > top.Severity.Rank()) {
-			top = f
+		if f == nil || r.Wall < e.Episode.Start || top != nil && f.Severity.Rank() <= top.Severity.Rank() {
+			continue
 		}
+		if p.benign.has(f.ID) {
+			b, err := p.benign.get(ctx, f.ID)
+			if err != nil {
+				return nil, err
+			}
+			if j.Opinion == nil && f.Episode.ID != e.Episode.ID || !did().within(b.did) {
+				continue
+			}
+		}
+		top = f
 	}
-	return top
+	return top, nil
 }
 
 func (p *modelPast) attach(ctx context.Context, st ModelStore, f *doc.Finding, j *Judged) error {
-	if f.Model != nil { // the rule grouped this episode into it: count the model's alert too
-		if j.Opinion == nil || f.Model.Hash != j.Opinion.Model.Hash {
+	ep := &j.Episode.Episode
+	// The rule grouped this episode into f: count the model's alert too. A benign one keeps no scores
+	// of another episode's.
+	if f.Model != nil || p.benign.has(f.ID) && f.Episode.ID != ep.ID {
+		if j.Opinion == nil || f.Model != nil && f.Model.Hash != j.Opinion.Model.Hash {
 			return nil
 		}
-		ep := &j.Episode.Episode
 		return st.SaveRepeat(ctx, &store.Repeat{Finding: f.ID, Episode: ep.ID, Detector: doc.DetectorModel,
 			Wall: ep.Start, Evidence: []int64{episode.Opening(ep)}})
 	}
