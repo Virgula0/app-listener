@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/rarity"
@@ -453,5 +456,74 @@ func TestTrain_ByDatasetName(t *testing.T) {
 	}
 	if ms := f.stored(t); len(ms) != 1 || ms[0].Card.Snapshot != ds.Hash {
 		t.Errorf("stored %+v, want one model of snapshot %s", ms, ds.Hash)
+	}
+}
+
+// node reads a key in every tree of the fixture: the rule expects a connection only some have.
+func ruleOf(t *testing.T, got []model.Sample) (r assoc.Rule, names map[uint64]string) {
+	t.Helper()
+	for i := range got {
+		for _, tp := range got[i].Tuples {
+			tp.Count = 0
+			switch {
+			case tp.Op() == "CONNECT" && got[i].Names[tp.Object] == "1.2.3.0/24:443":
+				r.Then, names = tp, got[i].Names
+			case tp.Op() == "READ":
+				r.If = []model.Tuple{tp}
+			}
+		}
+	}
+	if len(r.If) == 0 || names == nil {
+		t.Fatal("the fixture has no such rule")
+	}
+	r.Of, r.Held = 30, 30
+	return r, names
+}
+
+func (f *fixture) learnRule(t *testing.T) {
+	t.Helper()
+	f.tr.answer = func(_ context.Context, out *trainer.Outcome) error {
+		r, _ := ruleOf(t, f.tr.got)
+		out.Rules = assoc.Rules{r}
+		out.Container.Sections = append(out.Container.Sections, out.Rules.Sections()...)
+		return nil
+	}
+}
+
+// The jail knows no names, and the thing a broken rule misses isn't in the episode: the card has it.
+func TestTrain_CardNamesTheRules(t *testing.T) {
+	f := newFixture(t)
+	f.learnRule(t)
+	if _, err := f.train(t.Context(), func(r *wire.Request) { r.Name = "m" }); err != nil {
+		t.Fatal(err)
+	}
+	info, _, err := f.st.OpenModel(t.Context(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, names := ruleOf(t, f.tr.got)
+	want := map[uint64]string{r.Then.Exe: names[r.Then.Exe], r.Then.Object: "1.2.3.0/24:443"}
+	if info.Card.Rules != 1 || !maps.Equal(info.Card.RuleNames, want) || want[r.Then.Exe] == "" {
+		t.Errorf("%d rules, names %v, want %v", info.Card.Rules, info.Card.RuleNames, want)
+	}
+}
+
+// Names come from what programs do: long ones must not make the card too big to store.
+func TestRuleNames_Bounded(t *testing.T) {
+	names, rs := map[uint64]string{}, assoc.Rules{}
+	for i := range uint64(assoc.MaxRules) {
+		names[2*i+1], names[2*i+2] = strings.Repeat("\x01", 4000), "/bin/x"
+		if i == 0 {
+			names[1] = "/bin/first"
+		}
+		rs = append(rs, assoc.Rule{Then: model.Tuple{Exe: 2*i + 1, Object: 2*i + 2}})
+	}
+	got := ruleNames(rs, names)
+	b, err := json.Marshal(got)
+	if err != nil || len(b) > maxRuleNames || got[1] != "/bin/first" || got[2] != "/bin/x" {
+		t.Errorf("%d bytes, %v, first %q", len(b), err, got[1])
+	}
+	if got := ruleNames(rs[:1], nil); len(got) != 0 {
+		t.Errorf("unknown ids are named: %v", got)
 	}
 }

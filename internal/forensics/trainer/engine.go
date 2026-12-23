@@ -16,6 +16,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae/aetrain"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -195,14 +196,23 @@ func (e *engine) train(ctx context.Context) (*result, *model.Container, error) {
 		}
 		models, c.Sections = append(models, m), append(c.Sections, m.Sections()...)
 	}
-	if err := e.say("calibrating"); err != nil {
+	if err := e.say("looking for association rules"); err != nil {
+		return nil, nil, err
+	}
+	// Also from the held-out episodes: rules have no score to calibrate.
+	rs, err := assoc.Fit(ctx, slices.Concat(e.fit.smp, e.held.smp))
+	if err != nil {
+		return nil, nil, err
+	}
+	err = e.say("calibrating")
+	if err != nil {
 		return nil, nil, err
 	}
 	fu, res, err := e.calibrate(models)
 	if err != nil {
 		return nil, nil, err
 	}
-	c.Sections = append(c.Sections, fu.Sections()...)
+	c.Sections = slices.Concat(c.Sections, fu.Sections(), rs.Sections())
 	return res, c, nil
 }
 

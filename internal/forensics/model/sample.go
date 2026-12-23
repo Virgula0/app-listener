@@ -273,11 +273,14 @@ func (b *sampler) object(r *forensics.Record, edge graph.EdgeType) (uint64, bool
 	return b.name("class:"+c, c+" file"), true
 }
 
-// EndpointPrefix is "a.b.c.0/24:port" (IPv6: /48), "?" when unparsable.
+// UnknownEndpoint is EndpointPrefix's of an address it can't parse.
+const UnknownEndpoint = "?"
+
+// EndpointPrefix is "a.b.c.0/24:port" (IPv6: /48).
 func EndpointPrefix(ep string) string {
 	ap, err := netip.ParseAddrPort(ep)
 	if err != nil {
-		return "?"
+		return UnknownEndpoint
 	}
 	bits := 24
 	if ap.Addr().Unmap().Is6() {
@@ -285,7 +288,7 @@ func EndpointPrefix(ep string) string {
 	}
 	pfx, err := ap.Addr().Unmap().Prefix(bits)
 	if err != nil {
-		return "?"
+		return UnknownEndpoint
 	}
 	return pfx.String() + ":" + strconv.Itoa(int(ap.Port()))
 }

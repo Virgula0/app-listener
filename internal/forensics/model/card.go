@@ -34,6 +34,10 @@ type Card struct {
 	Threshold      float64            `json:"threshold"`
 	ExpectedPerDay float64            `json:"expected_per_day"`
 	Metrics        map[string]float64 `json:"metrics,omitempty"`
+	// Rules is how many association rules it holds. RuleNames names what they expect: the thing
+	// missing from an episode has no name there.
+	Rules     int               `json:"rules,omitempty"`
+	RuleNames map[uint64]string `json:"rule_names,omitempty"`
 }
 
 // CardOf decodes c's card.

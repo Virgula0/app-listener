@@ -44,7 +44,7 @@ func TestModelTrain_Output(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
 	resp := modelResponse(at)
 	resp.Model = &store.ModelInfo{ID: 4, Name: "m\x07", Hash: "feed", Card: model.Card{Episodes: 900, Fitted: 700, HeldOut: 180,
-		Threshold: 0.9912345, ExpectedPerDay: 2.96, Excluded: []string{"a", "b"}}}
+		Threshold: 0.9912345, ExpectedPerDay: 2.96, Rules: 12, Excluded: []string{"a", "b"}}}
 	resp.Notes = []string{"short baseline"}
 	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &resp, "" })
 	out, errOut, err := runCmd("model", "train", "01234567", "--name", "m", "--exclude", "a", "--exclude", "b")
@@ -55,6 +55,7 @@ func TestModelTrain_Output(t *testing.T) {
 snapshot 0123456789abcdef of dataset d1: 900 episodes in 1d of collection, 2026-12-01 10:00:00 to 2026-12-02 16:00:00
 fitted on 700 episodes, calibrated on the newest 180, 2 excluded
 threshold 0.99123: about 3.0 findings a day expected
+12 association rules
 
 rarest episodes it learned as normal:
 0.9988  2026-12-01 10:00:00  b:1:2#3

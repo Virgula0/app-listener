@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/explain"
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/trainer"
@@ -198,7 +200,8 @@ type run struct {
 	snap   *store.Snapshot
 	params trainer.Params
 
-	refs    []model.Ref  // by sample ordinal
+	refs    []model.Ref // by sample ordinal
+	names   map[uint64]string
 	newest  model.Sample // the newest held-out one
 	hasHeld bool
 	late    int
@@ -257,8 +260,12 @@ func (r *run) feed(ctx context.Context, send func(*model.Sample) error) error {
 	if r.exeCtx != nil {
 		exes = r.exeCtx()
 	}
+	r.names = map[uint64]string{}
 	st := model.NewStream(r.st.Hasher(), exes, r.req.Exclude, func(ref model.Ref, s *model.Sample) error {
 		r.refs = append(r.refs, ref)
+		if !r.params.Review && len(r.names) < maxNames {
+			maps.Copy(r.names, s.Names)
+		}
 		if s.Start >= r.params.Split {
 			r.newest, r.hasHeld = *s, true
 		}
@@ -330,6 +337,7 @@ func (r *run) save(ctx context.Context, out *trainer.Outcome) (*store.ModelInfo,
 		Created: time.Now().UnixNano(), Binary: constants.Version, Libraries: libraries(), Kinds: scorer.KindsOf(out.Container),
 		Episodes: out.Sent, Fitted: out.Fitted, HeldOut: out.HeldOut, Excluded: r.req.Exclude, Seed: r.params.Seed,
 		Workers: r.params.Workers, Threshold: out.Threshold, ExpectedPerDay: out.ExpectedPerDay, Metrics: out.Metrics}
+	card.Rules, card.RuleNames = len(out.Rules), ruleNames(out.Rules, r.names)
 	raw, err := json.Marshal(&card)
 	if err != nil {
 		return nil, err
@@ -358,6 +366,35 @@ func (r *run) save(ctx context.Context, out *trainer.Outcome) (*store.ModelInfo,
 	}
 	log.Infof("forensics: trained model %s (%.12s) on snapshot %.12s", logging.SanitizeText(info.Name), info.Hash, r.snap.Hash)
 	return &info, nil
+}
+
+const (
+	// maxNames bounds what is remembered to name the rules: whoever makes up domains must not cost the
+	// daemon its memory. A rule rests on 20 episodes or more, so its names come up early.
+	maxNames = 1 << 17
+	// maxRuleNames bounds the names' share of the card (as JSON), maxRuleName each one.
+	maxRuleNames = 16 << 10
+	maxRuleName  = 512
+)
+
+// ruleNames names what rs expect, strongest first while they fit. A rule left without is not told.
+func ruleNames(rs assoc.Rules, names map[uint64]string) map[uint64]string {
+	out, left := map[uint64]string{}, maxRuleNames-2 // {}
+	for i := range rs {
+		for _, id := range []uint64{rs[i].Then.Exe, rs[i].Then.Object} {
+			name, ok := names[id]
+			if _, dup := out[id]; dup || !ok || len(name) > maxRuleName {
+				continue
+			}
+			b, err := json.Marshal(map[uint64]string{id: name})
+			if err != nil || len(b) > left {
+				continue
+			}
+			left -= len(b)
+			out[id] = name
+		}
+	}
+	return out
 }
 
 // notes are what makes this training data worse than it looks.

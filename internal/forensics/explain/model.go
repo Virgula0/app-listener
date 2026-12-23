@@ -3,11 +3,13 @@ package explain
 import (
 	"cmp"
 	"strconv"
+	"strings"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 )
 
 // Lineage is the exe labels from ep's root down to the process of the record actor; ev holds at
@@ -21,16 +23,37 @@ func Lineage(ep *graph.Episode, ev []forensics.Record, actor int64) []string {
 	return nil
 }
 
+// RuleText words a rule that s breaks; names has what the rule expects, which s may not. It is ""
+// when neither does, or it is an unknown endpoint: such a rule explains nothing.
+func RuleText(r *assoc.Rule, s *model.Sample, names map[uint64]string) string {
+	exe := cmp.Or(s.Names[r.Then.Exe], names[r.Then.Exe])
+	object := cmp.Or(s.Names[r.Then.Object], names[r.Then.Object])
+	if exe == "" || object == "" || object == model.UnknownEndpoint {
+		return ""
+	}
+	conds := make([]string, len(r.If))
+	for i := range r.If {
+		conds[i] = tupleText(&r.If[i], s)
+	}
+	return strings.Join(conds, " and ") + ", but no " + exe + " " + r.Then.Op() + " " + object + ": they came together in " +
+		strconv.FormatUint(r.Held, 10) + " of " + strconv.FormatUint(r.Of, 10) + " cases"
+}
+
+func nameOf(id uint64, s *model.Sample) string { return cmp.Or(s.Names[id], "?") }
+
+func tupleText(t *model.Tuple, s *model.Sample) string {
+	return nameOf(t.Exe, s) + " " + t.Op() + " " + nameOf(t.Object, s)
+}
+
 // ModelReason words one cause of a model's score of s; where names the episodes r.Seen was counted
 // in: the caller states its window in it or next to it. A feature's value is stated when s has one.
 func ModelReason(r *model.Reason, s *model.Sample, where string) string {
-	name := func(id uint64) string { return cmp.Or(s.Names[id], "?") }
 	var what string
 	switch {
 	case r.Kind == model.ReasonTuple:
-		what = name(r.Tuple.Exe) + " " + r.Tuple.Op() + " " + name(r.Tuple.Object)
+		what = tupleText(&r.Tuple, s)
 	case r.Kind == model.ReasonTransition:
-		what = name(r.Exe) + " " + r.From.String() + " then " + r.To.String()
+		what = nameOf(r.Exe, s) + " " + r.From.String() + " then " + r.To.String()
 	case r.Kind == model.ReasonFeature && r.Feature >= 0 && r.Feature < len(features.Schema):
 		what = features.Schema[r.Feature].Name
 		if r.Feature < len(s.Vector.Raw) {

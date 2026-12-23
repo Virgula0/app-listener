@@ -467,6 +467,13 @@ the threshold, so that at most the dataset's alert budget (3 findings a day) wou
 over that time. `train` prints the threshold and that expected rate, then the rarest episodes it did
 learn. The first tenth of the baseline, when everything was new, doesn't train the last two models.
 
+Training also looks for **association rules**: what always happens together in an episode, such as
+"when `git` runs `ssh`, `ssh` connects to port 22". A rule has one or two conditions and one
+consequence. It must have held in at least 20 episodes and in 99% of those with its conditions, over
+the whole baseline. The 100 strongest are kept, and `train` prints how many there are. They only
+[explain](#scoring-new-activity) what the four models raise, and don't change a score, the threshold or
+the number of findings.
+
 - It takes from seconds to a few minutes and up to about 2 GiB of memory, at low priority, in
   [a jailed worker](daemon.md#the-model-workers). Ctrl-C stops it and stores nothing. One review or
   training runs at a time. A dataset can go on collecting meanwhile.
@@ -479,6 +486,8 @@ learn. The first tenth of the baseline, when everything was new, doesn't train t
   says so.
 - Without `--name`, the model is named after the dataset and the snapshot. A name can't be reused.
 - A model is stored only after a scoring worker has scored an episode with it.
+- The model keeps the names of the programs, endpoints, domains and folders its rules expect, also after
+  its dataset is removed.
 - The same snapshot and exclusions give the same model on the same machine and version, as long as
   what the daemon knows about the programs (whitelist state, placement) hasn't changed.
 
@@ -506,6 +515,12 @@ loading another replaces it. It stays loaded across daemon restarts until `model
   severity is `medium` if the episode read a protected file or was denied something, else `low`:
   unusual is not malicious. If a rule raised a finding for the same activity, the scores and reasons
   are added to that one and its severity stays.
+- **Broken rules.** Such a finding also names up to three association rules its episode broke, for
+  example `/usr/bin/git EXEC /usr/bin/ssh, but no /usr/bin/ssh CONNECT 140.82.0.0/24:22: they came
+  together in 412 of 415 cases in the model's 1200 training episodes`. A program that tried the
+  missing thing in another way, or was denied it, does not break the rule. An episode that only breaks a
+  rule raises nothing. A model trained before rules existed has none and works as before: train again
+  to get them.
 - **Repeats.** One finding per program and hour, like the rules. Later ones are counted on it, unless
   they are more severe: those raise their own. The program is the first one that touched the protected
   file or was denied, skipping those already ignored or reported so that they can't hide another. If

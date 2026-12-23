@@ -515,10 +515,12 @@ func (m *loaded) scoreDoc(r *scorer.Result) *doc.ModelScore {
 	return d
 }
 
-// opinion words r: the deciding model's reasons first, then those of the others above the threshold.
+// opinion words r: the deciding model's reasons first, then those of the others above the threshold,
+// then the broken rules.
 func (m *loaded) opinion(r *scorer.Result) *explain.ModelOpinion {
 	card := &m.info.Card
-	o := &explain.ModelOpinion{Model: *m.scoreDoc(r), Score: r.Fused, Window: card.Window, Episodes: card.Episodes}
+	o := &explain.ModelOpinion{Model: *m.scoreDoc(r), Score: r.Fused, Window: card.Window, Episodes: card.Episodes,
+		Broken: r.Broken, Names: card.RuleNames}
 	over := slices.DeleteFunc(slices.Clone(r.Scores), func(s scorer.Score) bool {
 		return s.Kind != r.By && s.Percentile <= card.Threshold
 	})

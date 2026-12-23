@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
 	"github.com/Virgula0/app-listener/internal/logging"
 )
@@ -24,6 +25,8 @@ const (
 // Result is one sample's outcome. Unscored, when set, is why there are no scores.
 type Result struct {
 	Verdict
+	// Broken are the model's association rules the sample breaks.
+	Broken   []assoc.Rule
 	Unscored string
 	// Retry: the episode is not to blame. No worker had the model loaded to try it, or the batch
 	// ended first.
@@ -85,10 +88,9 @@ func (c *Client) Score(ctx context.Context, m *model.Container, samples []model.
 	c.batch.Lock()
 	defer c.batch.Unlock()
 	out := make([]Result, len(samples))
-	b := &batch{c: c, kinds: KindsOf(m)}
+	b, blob, err := c.newBatch(m)
 	defer b.close()
 	var st Status
-	blob, err := anonymous(m)
 	for i := range samples {
 		switch {
 		case ctx.Err() != nil:
@@ -116,18 +118,28 @@ func (c *Client) Score(ctx context.Context, m *model.Container, samples []model.
 
 // Check starts a worker and loads m into it: an error is why m can't score on this host.
 func (c *Client) Check(ctx context.Context, m *model.Container) error {
-	blob, err := anonymous(m)
+	b, blob, err := c.newBatch(m)
 	if err != nil {
 		return err
 	}
 	c.batch.Lock()
 	defer c.batch.Unlock()
-	b := &batch{c: c, kinds: KindsOf(m)}
 	if err = b.load(ctx, blob); err != nil {
 		return errors.New(WorkerText(errors.Join(err, b.close()).Error()))
 	}
 	_ = b.close() // killed: it answered
 	return nil
+}
+
+// newBatch also returns what a worker is sent of m. The batch is never nil.
+func (c *Client) newBatch(m *model.Container) (*batch, []byte, error) {
+	b := &batch{c: c, kinds: KindsOf(m)}
+	var err error
+	if b.rules, err = assoc.Decode(m.Of(model.KindAssoc)); err != nil {
+		return b, nil, err
+	}
+	blob, err := anonymous(m)
+	return b, blob, err
 }
 
 // anonymous is m as the worker gets it, without the card: that names the model and its dataset.
@@ -150,6 +162,7 @@ func (c *Client) setStatus(st Status) {
 type batch struct {
 	c        *Client
 	kinds    []model.Kind
+	rules    assoc.Rules
 	w        *worker // nil: start one for the next sample
 	failures int
 }
@@ -186,7 +199,11 @@ func (b *batch) score(ctx context.Context, blob []byte, s *model.Sample) Result 
 	if r.Refused != "" {
 		return Result{Unscored: "the worker refused it: " + WorkerText(r.Refused)}
 	}
-	return Result{Verdict: r.Verdict}
+	res := Result{Verdict: r.Verdict}
+	for _, i := range r.Broken {
+		res.Broken = append(res.Broken, b.rules[i])
+	}
+	return res
 }
 
 // WorkerText makes the worker's own words fit for a log line.
@@ -219,7 +236,7 @@ func (b *batch) exchange(ctx context.Context, body []byte, s *model.Sample) (*re
 	if err != nil {
 		return nil, fmt.Errorf("scoring: %w", err)
 	}
-	return parseReply(ans, s, b.kinds)
+	return parseReply(ans, s, b.kinds, b.rules)
 }
 
 // roundTrip sends one frame and reads its answer within d; ctx cuts it short.

@@ -13,6 +13,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
 	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
@@ -163,6 +164,37 @@ func (f *liveFixture) state(t *testing.T) wire.ModelRow {
 		t.Fatalf("%d models", len(rows))
 	}
 	return rows[0]
+}
+
+// A broken rule is told with its names; one broken by an episode under the threshold raises nothing.
+func TestLive_NamesBrokenRule(t *testing.T) {
+	f := newLiveFixture(t)
+	f.learnRule(t)
+	f.score = f.sc.Score
+	if _, err := f.train(t.Context(), func(r *wire.Request) { r.Name = "rules" }); err != nil {
+		t.Fatal(err)
+	}
+	rule, _ := ruleOf(t, f.tr.got)
+	f.op(t, wire.OpModelLoad, "rules")
+	f.waitReady(t)
+	f.sc.set(func(s *model.Sample) scorer.Result {
+		r := scorer.Result{Verdict: scorer.Verdict{Fused: 0.5}}
+		if slices.Contains(connects(s), "8.8.8.0/24:443") {
+			r = unusual(s)
+		}
+		r.Broken = []assoc.Rule{rule}
+		return r
+	})
+	f.happen(t, 600, "9.9.9.9:443", time.Minute)
+	f.happen(t, 700, "8.8.8.8:443", time.Minute)
+	got := f.tick(t)
+	if len(got) != 1 {
+		t.Fatalf("%d findings", len(got))
+	}
+	last := got[0].Reasons[len(got[0].Reasons)-1]
+	if last.Detector != "assoc" || !strings.Contains(last.Text, "but no /usr/bin/node CONNECT 1.2.3.0/24:443: they came together in 30 of 30") {
+		t.Errorf("reason %+v", last)
+	}
 }
 
 func TestLive_AboveThresholdRaisesFinding(t *testing.T) {

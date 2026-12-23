@@ -371,13 +371,14 @@ func (s *IntegrationSuite) TestTrain_ModelFittedInJail() {
 // rule reports becomes a finding, while the guard goes on denying; the stealer's finding gets the
 // model's scores. A daemon restart keeps the model loaded and scoring.
 func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
-	c, _ := s.startReplayDaemon("")
+	c, ds := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 	code, out := s.exec(c, []string{"sh", "-c", "for i in $(seq 120); do " + replayStealer + " contact " + replayKey +
 		" 47001 || exit 1; sleep 0.15; done 2>&1 | tail -5"})
 	s.Require().Equalf(0, code, "baseline: %s", out)
 	time.Sleep(time.Second)
 	trained := s.trainAndLoad(c, "live", nil)
+	s.Require().Containsf(trained, "association rules", "the program always connects after its read: %s", trained)
 	s.Require().Containsf(trained, "20 excluded", "%s", trained)
 
 	denied := func(reader string) {
@@ -385,6 +386,8 @@ func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
 		s.Require().NotEqualf(0, code, "an unlisted read got through: %s", reader)
 	}
 	denied("cat " + replayKey)
+	code, out = s.exec(c, []string{"sh", "-c", replayStealer + " show " + replayKey + " | wc -c"})
+	s.Require().Equalf(0, code, "show: %s", out)
 	code, out = s.exec(c, []string{"sh", "-c", replayStealer + " steal " + replayKey + " /tmp/stage " + replayHelper +
 		" 47001 47002 2>&1"})
 	s.Require().Equalf(0, code, "replay: %s", out)
@@ -396,6 +399,9 @@ func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
 	s.Require().Regexpf(`(?m) rule,model +p[\d.]+ `, ls, "the stealer's finding has no scores\ndaemon:\n%s", s.readDaemonLog(c))
 	s.Require().Contains(s.readDaemonLog(c), "DAEMON FINDING")
 	before := strings.Count(ls, "\n")
+	why := s.replayFindings(c, ds).why
+	s.Require().Regexpf(`assoc: .*stealer \w+ /root/\.ssh.*, but no \S*stealer CONNECT 127\.0\.0\.0/24:47001: they came together in \d+ of \d+`,
+		why, "the program printed the key and did not connect, and no finding says so")
 
 	s.stopForensicsDaemon(c)
 	s.Require().Equal("live|1", s.forensicsCount(c, "select name, loaded from models"))
@@ -726,7 +732,9 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 	s.Require().Equalf(0, code, "baseline: %s", out)
 	s.Require().Containsf(out, "Operation not permitted", "the listing was not denied: %s", out)
 	time.Sleep(time.Second)
-	s.T().Log(s.trainAndLoad(c, "recall", []string{"stealer", "ls"}))
+	trained := s.trainAndLoad(c, "recall", []string{"stealer", "ls"})
+	s.T().Log(trained)
+	s.Require().Containsf(trained, "association rules", "the program always connects after its read: %s", trained)
 	s.forensicsCLI(c, "dataset stop")
 
 	table := fmt.Sprintf("%-8s %-7s %-8s %-8s %-8s %-8s %s\n", "REPLAY", "CAUGHT", "rarity", "markov", "iforest", "ae", "RULES")

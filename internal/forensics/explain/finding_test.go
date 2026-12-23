@@ -11,6 +11,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/integrity"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
 )
 
@@ -151,5 +152,56 @@ func TestAction_ConnectWithoutEndpoint(t *testing.T) {
 	r := forensics.Record{Kind: forensics.KindNet, Op: "CONNECT", Outcome: forensics.OutcomeAllowed, Count: 4}
 	if got := action(&r); got != "connected to an unrecorded endpoint" {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestExplain_BrokenRule(t *testing.T) {
+	eps := liveEpisodes(t, stealer(true))
+	e := &eps[len(eps)-1]
+	has := e.Sample.Tuples[0]
+	has.Count = 0
+	missing := model.Tuple{Exe: 77, Edge: has.Edge, Object: 78}
+	o := opinion(e)
+	plain := BuildModel(e, o, Options{})
+	o.Broken = []assoc.Rule{{If: []model.Tuple{has}, Then: missing, Of: 415, Held: 412}}
+	o.Names = map[uint64]string{77: "/usr/bin/ssh", 78: "140.82.0.0/24:22"}
+	f := BuildModel(e, o, Options{})
+	if len(f.Reasons) != len(plain.Reasons)+1 {
+		t.Fatalf("%d reasons, %d without the rule", len(f.Reasons), len(plain.Reasons))
+	}
+	r := f.Reasons[len(f.Reasons)-1]
+	name := func(id uint64) string { return e.Sample.Names[id] }
+	want := name(has.Exe) + " " + has.Op() + " " + name(has.Object) + ", but no /usr/bin/ssh " + missing.Op() +
+		" 140.82.0.0/24:22: they came together in 412 of 415 cases in the model's 1200 training episodes"
+	if r.Source != doc.SourceModel || r.Detector != "assoc" || !strings.HasPrefix(r.Text, want) || !strings.Contains(r.Text, "(6 days)") {
+		t.Errorf("got  %+v\nwant %q...", r, want)
+	}
+	if len(r.Evidence) == 0 || !slices.Equal(r.Evidence, slices.Compact(slices.Clone(r.Evidence))) {
+		t.Errorf("evidence %v", r.Evidence)
+	}
+	// It explains the alert, it doesn't change it.
+	if f.Severity != plain.Severity || f.Title != plain.Title || f.Score != plain.Score || f.Model.About != plain.Model.About {
+		t.Errorf("the rule changed the finding: %q %s, was %q %s", f.Title, f.Severity, plain.Title, plain.Severity)
+	}
+	// Two conditions; a consequence without a name says nothing.
+	last := e.Sample.Tuples[len(e.Sample.Tuples)-1]
+	last.Count = 0
+	o.Broken[0].If = []model.Tuple{has, last}
+	if r := BuildModel(e, o, Options{}).Reasons; !strings.Contains(r[len(r)-1].Text, " and "+name(last.Exe)) {
+		t.Errorf("two conditions: %q", r[len(r)-1].Text)
+	}
+	// Those that can't be told don't take the others' place.
+	told := o.Broken[0]
+	unknown := told
+	unknown.Then.Object = 79
+	o.Names[79] = model.UnknownEndpoint
+	o.Broken = append(slices.Repeat([]assoc.Rule{unknown}, 3), told, told, told, told)
+	if r := BuildModel(e, o, Options{}).Reasons; len(r) != len(plain.Reasons)+3 || strings.Contains(r[len(plain.Reasons)].Text, "?") {
+		t.Errorf("%d reasons with rules, first %q", len(r)-len(plain.Reasons), r[len(plain.Reasons)].Text)
+	}
+	o.Broken = o.Broken[3:4]
+	delete(o.Names, 78)
+	if r := BuildModel(e, o, Options{}).Reasons; len(r) != len(plain.Reasons) {
+		t.Errorf("a nameless rule is stated: %q", r[len(r)-1].Text)
 	}
 }

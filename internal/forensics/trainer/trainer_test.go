@@ -18,6 +18,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -470,5 +471,65 @@ func TestTrainer_SendsOnlyNumbers(t *testing.T) {
 	}
 	if strings.Contains(b, "boot-id") || strings.Contains(b, "secret-name") || strings.Contains(b, `"raw":[0`) {
 		t.Errorf("sent %.300s", b)
+	}
+}
+
+func rulesOf(t *testing.T, c *model.Container) assoc.Rules {
+	t.Helper()
+	rs, err := assoc.Decode(c.Of(model.KindAssoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rs
+}
+
+// Rules are learned from the whole baseline, and change neither the threshold nor any score.
+func TestTrain_LearnsRules(t *testing.T) {
+	corpus := corpusOf(400, 1)
+	plain := trained(t, params(), corpus)
+	if rs := rulesOf(t, plain.Container); len(rs) != 0 {
+		t.Fatalf("control: %+v", rs)
+	}
+	a, b := model.Tuple{Exe: 5, Edge: 3, Object: 6, Count: 1}, model.Tuple{Exe: 7, Edge: 17, Object: 8, Count: 4}
+	for i := range corpus {
+		if i%4 == 0 {
+			corpus[i].Tuples = append(corpus[i].Tuples, a, b)
+		}
+	}
+	rs := rulesOf(t, trained(t, params(), corpus).Container)
+	if len(rs) != 2 || rs[0].Of != 100 || rs[0].Held != 100 || rs[0].If[0].Object != 6 || rs[0].Then.Object != 8 {
+		t.Errorf("rules = %+v", rs)
+	}
+}
+
+func TestTrainer_RejectsMalformedRules(t *testing.T) {
+	corpus, p := corpusOf(300, 1), params()
+	res, blob := goodFrames(t, corpus, &p)
+	c, err := model.Decode(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := assoc.Rules{{If: []model.Tuple{{Exe: 1, Object: 2}}, Then: model.Tuple{Exe: 3, Object: 4}, Of: 20, Held: 20}}
+	run := func(rs assoc.Rules) error {
+		m := *c
+		m.Sections = append(slices.Clone(c.Sections), rs.Sections()...)
+		b, err := model.Encode(&m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, err := json.Marshal(&answer{Result: &res})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl, _ := inProcess(t, hostile(head, b))
+		_, err = cl.Run(t.Context(), &p, feedOf(corpus))
+		return err
+	}
+	if err := run(rule); err != nil {
+		t.Fatalf("control: %v", err)
+	}
+	rule[0].Held = 3
+	if err := run(rule); !errors.Is(err, model.ErrBounds) {
+		t.Errorf("a rule that doesn't hold: %v", err)
 	}
 }

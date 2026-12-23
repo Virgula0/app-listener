@@ -10,6 +10,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/episode"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
 )
 
@@ -28,22 +29,57 @@ type ModelOpinion struct {
 	Episodes int
 	// Causes, strongest first.
 	Causes []Cause
+	// Broken are the model's association rules the episode breaks; Names names what they expect.
+	Broken []assoc.Rule
+	Names  map[uint64]string
 }
 
 // ModelReasons words o's causes and cites their records; holds tells which records the finding they
 // go to has.
 func ModelReasons(e *model.LiveEpisode, o *ModelOpinion, holds func(id int64) bool) []doc.Reason {
+	broken := brokenRules(e, o, holds)
 	if len(o.Causes) == 0 {
-		return []doc.Reason{{Source: doc.SourceModel, Detector: doc.DetectorModel, Window: o.Window,
-			Text: "the whole episode is unusual; the model names no single cause", Evidence: held(holds, episode.Opening(&e.Episode))}}
+		return append([]doc.Reason{{Source: doc.SourceModel, Detector: doc.DetectorModel, Window: o.Window,
+			Text: "the whole episode is unusual; the model names no single cause", Evidence: held(holds, episode.Opening(&e.Episode))}}, broken...)
 	}
-	where := "the model's " + strconv.Itoa(o.Episodes) + " training episodes, " + windowText(o.Window)
-	out := make([]doc.Reason, 0, len(o.Causes))
+	where := o.where()
+	out := make([]doc.Reason, 0, len(o.Causes)+len(broken))
 	for i := range o.Causes {
 		c := &o.Causes[i]
 		cited := held(holds, e.Cite(&c.Reason)...)
 		out = append(out, doc.Reason{Source: doc.SourceModel, Detector: c.Kind, Window: o.Window, Evidence: cited,
 			Text: ModelReason(&c.Reason, &e.Sample, where)})
+	}
+	return append(out, broken...)
+}
+
+func (o *ModelOpinion) where() string {
+	return "the model's " + strconv.Itoa(o.Episodes) + " training episodes, " + windowText(o.Window)
+}
+
+// maxTold broken rules are worded.
+const maxTold = 3
+
+// brokenRules words the rules e breaks and cites what met their conditions.
+func brokenRules(e *model.LiveEpisode, o *ModelOpinion, holds func(id int64) bool) []doc.Reason {
+	var out []doc.Reason
+	for i := range o.Broken {
+		r := &o.Broken[i]
+		text := RuleText(r, &e.Sample, o.Names)
+		if text == "" {
+			continue
+		}
+		var cited []int64
+		for _, t := range r.If {
+			if ids := e.Cite(&model.Reason{Kind: model.ReasonTuple, Tuple: t}); len(ids) > 0 && !slices.Contains(cited, ids[0]) {
+				cited = append(cited, ids[0])
+			}
+		}
+		out = append(out, doc.Reason{Source: doc.SourceModel, Detector: model.KindAssoc.String(), Window: o.Window,
+			Evidence: held(holds, cited...), Text: text + " in " + o.where()})
+		if len(out) == maxTold {
+			break
+		}
 	}
 	return out
 }

@@ -386,8 +386,9 @@ allow a syscall that takes a path or an address. The worker shares the daemon's 
 score 1000, so `Start` refuses unless the unit's effective `OOMPolicy` is `continue` (drop-in,
 `internal/systemd/oomdropin.go`): with the default, losing a worker stops the daemon. The worker
 gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client treat its answers as
-hostile. `models` (ops `model_*`) builds samples in the daemon, hashing each snapshot row as it is
-read, writes the model card itself and stores a model only once a scoring jail scored with it. An
+hostile. `model/assoc` rules only explain an alert (no score; the worker answers indexes the daemon
+re-checks against the episode). `models` (ops `model_*`) builds samples in the daemon, hashing each
+snapshot row as it is read, writes the model card itself and stores a model only once a scoring jail scored with it. An
 unscorable episode is `Result.Unscored`, never dropped (a crash must not hide one), and only
 degrades scoring. `models/live.go` scores the collecting dataset's detection episodes on
 `model.Live`'s grid (the one training used) against the model's own snapshot: `Result.Retry` (the

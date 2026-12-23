@@ -235,9 +235,13 @@ func ModelDetails(m *store.ModelInfo) []string {
 
 // TrainingLines say what a training used and what to expect of its model.
 func TrainingLines(c *model.Card) []string {
-	return []string{
+	out := []string{
 		fmt.Sprintf("fitted on %d episodes, calibrated on the newest %d, %d excluded", c.Fitted, c.HeldOut, len(c.Excluded)),
 		fmt.Sprintf("threshold %.5f: about %.1f findings a day expected", c.Threshold, c.ExpectedPerDay)}
+	if c.Rules > 0 {
+		out = append(out, fmt.Sprintf("%d association rules", c.Rules))
+	}
+	return out
 }
 
 // SnapshotLine says what a review or training read.

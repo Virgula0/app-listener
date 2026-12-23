@@ -13,6 +13,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -97,6 +98,7 @@ func serveWith(in io.Reader, out io.Writer, before func(*model.Sample) error) er
 type engine struct {
 	models []model.Model
 	fusion *fusion.Fusion
+	rules  assoc.Rules
 }
 
 // newEngine decodes blob's models. Every one needs a percentile table and every table a model:
@@ -110,6 +112,9 @@ func newEngine(blob []byte) (*engine, error) {
 		return nil, err
 	}
 	e := &engine{}
+	if e.rules, err = assoc.Decode(c.Of(model.KindAssoc)); err != nil {
+		return nil, err
+	}
 	if e.fusion, err = fusion.Decode(c.Of(model.KindFusion)); err != nil {
 		return nil, err
 	}
@@ -145,7 +150,7 @@ func (e *engine) score(s *model.Sample) *reply {
 	if n := len(s.Vector.Values); n != len(features.Schema) {
 		return &reply{Refused: fmt.Sprintf("%d features, want %d", n, len(features.Schema))}
 	}
-	return &reply{Verdict: Judge(e.models, e.fusion, s)}
+	return &reply{Verdict: Judge(e.models, e.fusion, s), Broken: e.rules.Broken(s)}
 }
 
 // Judge scores s with models (ascending kinds, each with a table in f).

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
@@ -30,6 +31,7 @@ type Outcome struct {
 	Threshold      float64
 	ExpectedPerDay float64
 	Metrics        map[string]float64
+	Rules          assoc.Rules // Container's
 	// Sent samples, and how many of them were fitted and held out.
 	Sent, Fitted, HeldOut int
 }
@@ -183,6 +185,9 @@ func (r *run) outcome(res *result) (*Outcome, error) {
 	}
 	f, err := fusion.Decode(c.Of(model.KindFusion))
 	if err != nil {
+		return nil, err
+	}
+	if out.Rules, err = assoc.Decode(c.Of(model.KindAssoc)); err != nil {
 		return nil, err
 	}
 	out.Container, out.Threshold = c, f.Threshold()

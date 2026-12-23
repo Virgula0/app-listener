@@ -13,6 +13,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 )
 
 // The session, in sandbox frames: the model container, answered by helloOK or a refusal, then one
@@ -46,10 +47,12 @@ type reply struct {
 	// Refused is why the worker won't score this sample; the rest is then empty.
 	Refused string `json:"refused,omitempty"`
 	Verdict `json:",inline"`
+	// Broken indexes the model's association rules.
+	Broken []int `json:"broken,omitempty"`
 }
 
-// parseReply decodes and checks the answer to s from a model holding kinds (ascending).
-func parseReply(body []byte, s *model.Sample, kinds []model.Kind) (*reply, error) {
+// parseReply decodes and checks the answer to s from a model holding kinds (ascending) and rules.
+func parseReply(body []byte, s *model.Sample, kinds []model.Kind, rules assoc.Rules) (*reply, error) {
 	var r reply
 	if err := json.Unmarshal(body, &r, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("%w: %w", errReply, err)
@@ -59,6 +62,9 @@ func parseReply(body []byte, s *model.Sample, kinds []model.Kind) (*reply, error
 	}
 	if err := r.Check(s, kinds); err != nil {
 		return nil, err
+	}
+	if !rules.Valid(r.Broken, s) {
+		return nil, fmt.Errorf("%w: the episode does not break the rules it names", errReply)
 	}
 	return &r, nil
 }

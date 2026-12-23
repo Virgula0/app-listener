@@ -20,6 +20,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
+	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -356,7 +357,7 @@ func TestScorer_RejectsMalformedReply(t *testing.T) {
 		return b
 	}
 	good := marshal(func(*reply) {})
-	if _, err := parseReply(good, &s, allKinds); err != nil {
+	if _, err := parseReply(good, &s, allKinds, nil); err != nil {
 		t.Fatalf("control: %v", err)
 	}
 	why := func(k int) func(*reply) *model.Reason {
@@ -391,7 +392,7 @@ func TestScorer_RejectsMalformedReply(t *testing.T) {
 	_, _, c := fitAll(t)
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseReply(body, &s, allKinds); err == nil {
+			if _, err := parseReply(body, &s, allKinds, nil); err == nil {
 				t.Error("accepted")
 			}
 			cl, _, stops := fakeClient(func(in io.Reader, out io.Writer) error { return hostile(in, out, body) })
@@ -439,7 +440,7 @@ func FuzzParseReply(f *testing.F) {
 	}
 	f.Add(b)
 	f.Fuzz(func(t *testing.T, body []byte) {
-		r, err := parseReply(body, &s, allKinds)
+		r, err := parseReply(body, &s, allKinds, nil)
 		if err != nil {
 			return
 		}
@@ -514,5 +515,84 @@ func TestScorer_CheckLoadsTheModel(t *testing.T) {
 	cl, _, _ = fakeClient(serve)
 	if err := cl.Check(t.Context(), &bad); err == nil {
 		t.Error("a model the worker refuses passed")
+	}
+}
+
+// withRules is c plus rules on s: 0 and 1 are broken by it, 2 holds, 3 is about something else.
+func withRules(c *model.Container, s *model.Sample) (*model.Container, assoc.Rules) {
+	has := s.Tuples[0]
+	has.Count = 0
+	thing := func(o uint64) model.Tuple { return model.Tuple{Exe: has.Exe, Edge: 9, Object: o} }
+	rs := assoc.Rules{{If: []model.Tuple{has}, Then: thing(1), Of: 50, Held: 50}, {If: []model.Tuple{has}, Then: thing(2), Of: 40, Held: 40},
+		{If: []model.Tuple{thing(3)}, Then: has, Of: 30, Held: 30}, {If: []model.Tuple{thing(3)}, Then: thing(4), Of: 20, Held: 20}}
+	with := *c
+	with.Sections = append(slices.Clone(c.Sections), rs.Sections()...)
+	return &with, rs
+}
+
+func TestScorer_NamesBrokenRules(t *testing.T) {
+	_, _, c := fitAll(t)
+	s := corpusOf(1, 7)
+	with, rs := withRules(c, &s[0])
+	cl, _, _ := fakeClient(serve)
+	got := cl.Score(t.Context(), with, s)[0]
+	if got.Unscored != "" || len(got.Broken) != 2 || got.Broken[0].Then != rs[0].Then || got.Broken[1].Then != rs[1].Then {
+		t.Fatalf("broken = %+v, unscored %q", got.Broken, got.Unscored)
+	}
+	// They explain, they don't judge.
+	plain := cl.Score(t.Context(), c, s)[0]
+	if plain.Unscored != "" || plain.Broken != nil || plain.Fused != got.Fused || plain.By != got.By || len(plain.Scores) != len(got.Scores) {
+		t.Errorf("without rules: %+v\nwith them: %+v", plain, got)
+	}
+}
+
+// A compromised worker can't name a rule the model doesn't have, or one the episode doesn't break.
+func TestScorer_RejectsForeignRule(t *testing.T) {
+	_, _, c := fitAll(t)
+	s := corpusOf(1, 7)[0]
+	with, _ := withRules(c, &s)
+	answer := func(m *model.Container, broken ...int) Result {
+		r := goodReply(&s)
+		r.Broken = broken
+		body, err := json.Marshal(&r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl, _, _ := fakeClient(func(in io.Reader, out io.Writer) error { return hostile(in, out, body) })
+		return cl.Score(t.Context(), m, []model.Sample{s})[0]
+	}
+	if r := answer(with, 0, 1); r.Unscored != "" || len(r.Broken) != 2 {
+		t.Fatalf("control: %+v", r)
+	}
+	for name, broken := range map[string][]int{"not in the model": {4}, "negative": {-1}, "it holds": {2}, "its condition is missing": {3},
+		"twice": {0, 0}} {
+		if r := answer(with, broken...); r.Unscored == "" || r.Broken != nil {
+			t.Errorf("%s: accepted %+v", name, r.Broken)
+		}
+	}
+	if r := answer(c, 0); r.Unscored == "" {
+		t.Error("a model without rules: accepted one")
+	}
+}
+
+// Rules the daemon can't read must not be scored with, nor silently left out.
+func TestScorer_MalformedRulesRefused(t *testing.T) {
+	_, _, c := fitAll(t)
+	s := corpusOf(1, 7)
+	bad, _ := withRules(c, &s[0])
+	bad.Sections = bad.Sections[:len(bad.Sections)-1]
+	cl, starts, _ := fakeClient(serve)
+	if err := cl.Check(t.Context(), bad); err == nil {
+		t.Error("Check passed")
+	}
+	if r := cl.Score(t.Context(), bad, s)[0]; r.Unscored == "" || !r.Retry || starts.Load() != 0 {
+		t.Errorf("%+v, %d workers", r, starts.Load())
+	}
+	blob, err := model.Encode(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newEngine(blob); !errors.Is(err, model.ErrBounds) {
+		t.Errorf("the worker: %v", err)
 	}
 }

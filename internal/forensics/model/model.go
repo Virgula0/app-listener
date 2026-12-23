@@ -18,10 +18,14 @@ const (
 	KindAE
 	// KindFusion holds the percentile tables and threshold, not a scorer.
 	KindFusion
+	// KindAssoc holds association rules (package assoc): they explain an alert and score nothing. A
+	// model without them is complete.
+	KindAssoc
 )
 
 var kindNames = map[Kind]string{
 	KindRarity: "rarity", KindMarkov: "markov", KindIForest: "iforest", KindAE: "ae", KindFusion: "fusion",
+	KindAssoc: "assoc",
 }
 
 func (k Kind) String() string {
