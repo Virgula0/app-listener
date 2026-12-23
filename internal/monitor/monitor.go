@@ -79,7 +79,7 @@ type Monitor struct {
 type Option func(*options)
 
 // keepOwn (tests only) reports this process's own events instead of skipping them in the kernel.
-type options struct{ lineage, exeUnlinks, taintedWrites, keepOwn bool }
+type options struct{ lineage, exeUnlinks, taintedWrites, handleOpens, keepOwn bool }
 
 // WithLineage also records every process's EXEC/FORK/EXIT (Lineage). NewMonitor fails when the
 // lineage programs can't attach.
@@ -93,6 +93,10 @@ func WithExeUnlinks() Option { return func(o *options) { o.exeUnlinks = true } }
 // changes outside the targets of a process that touched a target (or that Taint names), and of
 // the children it forks afterwards (with WithLineage). See taintSet.
 func WithTaintedWrites() Option { return func(o *options) { o.taintedWrites = true } }
+
+// WithHandleOpens names open_by_handle_at's opens: Hook is "open_by_handle_at" and Bytes the open's
+// -errno when it failed. Where its probes can't attach, those opens stay plain and Degraded says so.
+func WithHandleOpens() Option { return func(o *options) { o.handleOpens = true } }
 
 type exeKey struct{ dev, ino uint64 }
 
@@ -171,11 +175,20 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 	}
 	m.eventTypes.Store(ebpf.EventTypes())
 
-	if err := loadObjects(&m.objs, o.lineage, !o.keepOwn); err != nil {
+	if err := loadObjects(&m.objs, &o); err != nil {
 		return nil, err
 	}
 	putBtrfsLayout(&m.objs)
 
+	// Before the vfs_open kprobe, which leaves a marked thread's open to these.
+	if o.handleOpens {
+		ls, err := attachTwin(handleOpenProbes(&m.objs))
+		if err != nil {
+			log.Warnf("open_by_handle_at will be reported as a plain open: %v", err)
+			m.degraded = append(m.degraded, handleOpenHook)
+		}
+		m.links = append(m.links, ls...)
+	}
 	for _, a := range attachments(&m.objs) {
 		ls, noBytes, err := a.attach()
 		if err != nil {
@@ -210,9 +223,9 @@ func NewMonitor(targets []ebpf.Target, recursive bool, depth int, opts ...Option
 
 // loadObjects loads the monitor object. An fexit's target is resolved at load, so one this kernel's
 // BTF doesn't name exactly once is swapped for an inert program: attach then falls back to its kprobe
-// twin. Without lineage its ring buffer shrinks to one page. skipOwn has the kernel drop this
-// process's events (see setOwn).
-func loadObjects(objs *MonitorObjects, lineage, skipOwn bool) error {
+// twin. Without lineage its ring buffer shrinks to one page. The kernel drops this process's events
+// (see setOwn) unless o.keepOwn.
+func loadObjects(objs *MonitorObjects, o *options) error {
 	spec, err := LoadMonitor()
 	if err != nil {
 		return fmt.Errorf("reading embedded BPF objects: %w", err)
@@ -223,10 +236,18 @@ func loadObjects(objs *MonitorObjects, lineage, skipOwn bool) error {
 			spec.Programs[name] = guard.InertProgram(name)
 		}
 	}
-	if !lineage {
+	if err := spec.Variables[MonitorVarHandleOpens].Set(o.handleOpens); err != nil {
+		return fmt.Errorf("setting %s: %w", MonitorVarHandleOpens, err)
+	}
+	if !o.handleOpens {
+		for _, name := range []string{MonitorProgFentryDoHandleOpen, MonitorProgFexitDoHandleOpen, MonitorProgFexitVfsOpen} {
+			spec.Programs[name] = guard.InertProgram(name)
+		}
+	}
+	if !o.lineage {
 		spec.Maps[MonitorMapLineageRb].MaxEntries = uint32(os.Getpagesize()) //nolint:gosec // page size is positive
 	}
-	if skipOwn {
+	if !o.keepOwn {
 		setOwn(spec)
 	}
 	if err := spec.LoadAndAssign(objs, nil); err != nil {
@@ -278,6 +299,16 @@ func sendfileTwin(objs *MonitorObjects) []tracingProg {
 		{objs.FexitDoSendfile, cilium.AttachTraceFExit},
 		{objs.FexitSpliceFileToPipe, cilium.AttachTraceFExit},
 		{objs.FentryDoSendfile, cilium.AttachTraceFEntry},
+	}
+}
+
+// handleOpenProbes, in attach order: the fentry that marks comes last, so a marked open always has
+// its reporter and every mark its clearing fexit. See handle_tids in monitor.bpf.c.
+func handleOpenProbes(objs *MonitorObjects) []tracingProg {
+	return []tracingProg{
+		{objs.FexitVfsOpen, cilium.AttachTraceFExit},
+		{objs.FexitDoHandleOpen, cilium.AttachTraceFExit},
+		{objs.FentryDoHandleOpen, cilium.AttachTraceFEntry},
 	}
 }
 
@@ -620,8 +651,11 @@ var probeNames = []string{"",
 	"security_unix_stream_connect", "security_unix_may_send", "security_file_permission",
 	"security_file_truncate", "sched_process_exec", "vfs_mkdir", "vfs_rmdir", "vfs_unlink", "vfs_rename",
 	"vfs_symlink", "vfs_link", "notify_change", "vfs_setxattr", "vfs_removexattr", "vfs_mknod",
-	"vfs_readlink", "do_faccessat", "sys_enter_mmap", "vfs_rename_victim",
+	"vfs_readlink", "do_faccessat", "sys_enter_mmap", "vfs_rename_victim", handleOpenHook,
 }
+
+// handleOpenHook labels an open_by_handle_at's open (WithHandleOpens).
+const handleOpenHook = "open_by_handle_at"
 
 // renameVictimHook labels a rename's replaced inode, emitted only when it is the caller's own exe
 // (trace_vfs_rename_victim, a second program on vfs_rename).

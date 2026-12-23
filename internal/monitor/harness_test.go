@@ -177,6 +177,69 @@ func (s *monitorHarness) TestSendfileFdSwapStillReported() {
 	})
 }
 
+// opensOf collects the OPEN events on path until a second passes without one.
+func (s *monitorHarness) opensOf(m *Monitor, path string) []string {
+	var seen []string
+	quiet := time.NewTimer(3 * time.Second)
+	for {
+		select {
+		case ev := <-m.Events():
+			if ev.Type == ebpf.EventOpen && ev.Path == path {
+				seen = append(seen, fmt.Sprintf("%s %d", ev.Hook, ev.Bytes))
+				quiet.Reset(time.Second)
+			}
+		case <-quiet.C:
+			return seen
+		}
+	}
+}
+
+// WithHandleOpens names open_by_handle_at's opens and carries a failed one's errno, one record per
+// open; a path open, and every open without the option, stays vfs_open.
+func (s *monitorHarness) TestHandleOpensNamed() {
+	dir := s.T().TempDir() // overlayfs has no file handles
+	s.Require().NoError(unix.Mount("tmpfs", dir, "tmpfs", 0, ""))
+	defer func() { s.NoError(unix.Unmount(dir, unix.MNT_DETACH)) }()
+	secret, fifo := filepath.Join(dir, "secret"), filepath.Join(dir, "fifo")
+	s.Require().NoError(os.WriteFile(secret, []byte("SSSS"), 0o600))
+	s.Require().NoError(unix.Mkfifo(fifo, 0o600))
+
+	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	s.Require().NoError(err)
+	defer func() { _ = unix.Close(dirFD) }()
+	open := func(path string, flags int) error {
+		h, _, err := unix.NameToHandleAt(unix.AT_FDCWD, path, 0)
+		s.Require().NoError(err)
+		fd, err := unix.OpenByHandleAt(dirFD, h, flags)
+		if err == nil {
+			_ = unix.Close(fd)
+		}
+		return err
+	}
+	watch := func(opts ...Option) *Monitor {
+		m, err := NewMonitor([]ebpf.Target{{Path: dir, Dir: dir, IsDir: true}}, true, 0, append(opts, keepOwn)...)
+		s.Require().NoError(err)
+		s.Require().NotContains(m.Degraded(), handleOpenHook)
+		s.Require().NoError(m.Start())
+		return m
+	}
+
+	m := watch(WithHandleOpens())
+	s.Require().NoError(open(secret, unix.O_RDONLY))
+	_, err = os.ReadFile(secret)
+	s.Require().NoError(err)
+	s.Equal([]string{"open_by_handle_at 0", "vfs_open 0"}, s.opensOf(m, secret))
+	// A FIFO without a reader fails inside vfs_open, where the guard's EPERM comes from too.
+	s.Require().ErrorIs(open(fifo, unix.O_WRONLY|unix.O_NONBLOCK), unix.ENXIO)
+	s.Equal([]string{fmt.Sprintf("open_by_handle_at %d", -int(unix.ENXIO))}, s.opensOf(m, fifo))
+	m.Stop()
+
+	m = watch()
+	defer m.Stop()
+	s.Require().NoError(open(secret, unix.O_RDONLY))
+	s.Equal([]string{"vfs_open 0"}, s.opensOf(m, secret))
+}
+
 func (s *monitorHarness) awaitLineage(m *Monitor, what string, match func(ebpf.LineageEvent) bool) ebpf.LineageEvent {
 	deadline := time.After(10 * time.Second)
 	var seen []string

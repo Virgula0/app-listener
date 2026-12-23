@@ -38,7 +38,7 @@ func (daemonEngines) Monitor(targets []string) (collector.FileSource, error) {
 		}
 	}
 	m, err := monitor.NewMonitor(ts, true, 0, monitor.WithLineage(), monitor.WithExeUnlinks(),
-		monitor.WithTaintedWrites())
+		monitor.WithTaintedWrites(), monitor.WithHandleOpens())
 	if err != nil {
 		return nil, err
 	}

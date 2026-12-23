@@ -224,6 +224,45 @@ func TestRule_RenameOverOwnExeIsSelfDelete(t *testing.T) {
 	}
 }
 
+// A denied open_by_handle_at: the guard's record is a plain denied file_open, and the monitor's names
+// the syscall. An open denial pairs with nothing else, and a handle open with no read denial.
+func TestRule_HandleClassDeniedFires(t *testing.T) {
+	guardDeny := func(op, hook string) forensics.Record {
+		r := base(3, forensics.KindGuard, op, 3*sec)
+		r.Proc.StartTime = 0
+		r.File, r.Resource, r.Outcome, r.Hook = keyIno, "ssh", forensics.OutcomeDenied, hook
+		return r
+	}
+	probe := func(op, hook string, outcome forensics.Outcome, errno string) forensics.Record {
+		r := base(4, forensics.KindFile, op, 4*sec)
+		r.File, r.Outcome, r.Hook, r.Reason = keyIno, outcome, hook, errno
+		return r
+	}
+	others := []forensics.Record{denied(1, "file_permission", graph.GatePtrace), denied(2, "file_permission", graph.GateProcMem)}
+	open, handle := guardDeny("OPEN", "file_open"), probe("OPEN", "open_by_handle_at", forensics.OutcomeFailed, "EPERM")
+
+	h := hitsOf(append(slices.Clone(others), open, handle), Options{}, DetectorBypassClasses)
+	if len(h) != 1 || !slices.Equal(h[0].Classes, []string{"handle", "process_vm", "ptrace"}) ||
+		!slices.Equal(h[0].Evidence, []int64{1, 2, 3, 4}) {
+		t.Fatalf("hits %+v: want classes [handle process_vm ptrace] citing [1 2 3 4]", h)
+	}
+	if c := DenialClasses([]forensics.Record{open, handle}); c[3] != ClassHandle || c[4] != ClassHandle {
+		t.Fatalf("classes %v: want both records handle", c)
+	}
+	for name, recs := range map[string][]forensics.Record{
+		"a plain denied open":           {open, probe("OPEN", "vfs_open", forensics.OutcomeAllowed, "")},
+		"an open that worked":           {open, probe("OPEN", "open_by_handle_at", forensics.OutcomeAllowed, "")},
+		"not the guard's errno":         {open, probe("OPEN", "open_by_handle_at", forensics.OutcomeFailed, "EACCES")},
+		"a handle open, a read refused": {guardDeny("READ", "file_permission"), handle},
+		"a copy failing, open refused":  {open, probe("READ", "do_sendfile", forensics.OutcomeFailed, "EPERM")},
+		"no guard denial":               {handle},
+	} {
+		if c := DenialClasses(recs); len(c) != 0 {
+			t.Fatalf("%s: classes %v", name, c)
+		}
+	}
+}
+
 // A copy syscall (splice, sendfile, copy_file_range) the guard denied: the guard's own record names
 // only its LSM hook, so the copy class rests on the monitor's copy-probe record of the same process
 // and file failing with EPERM. Either alone is no copy class.

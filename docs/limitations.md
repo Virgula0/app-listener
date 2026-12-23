@@ -365,9 +365,8 @@ can and can't see is in [forensics limitations](forensics.md#limitations).
   `~/.ssh` would still raise one.
 - **Load.** Under a burst of activity the kernel probes can drop events. Every loss is counted and
   logged per segment, but a segment with drops may miss the events a finding would have rested on.
-- **Two denials counted under the wrong class.** A denied `open_by_handle_at` is not counted as a
-  bypass class, and a denied `process_vm_readv` counts as `ptrace`
-  ([details](forensics.md#limitations)). Both are still denied.
+- **A denial counted under the wrong class.** A denied `process_vm_readv` counts as `ptrace`
+  ([details](forensics.md#limitations)). It is still denied.
 - **A model learns its baseline, malware included.** `model review` lists what stands out, but an
   attacker who acts like your usual programs, or often enough to look usual, doesn't stand out. A
   short baseline misses what you do rarely, and calibrates poorly.

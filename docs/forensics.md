@@ -554,8 +554,10 @@ lists:
 - **Copy syscalls.** The guard reports a denied `splice`, `sendfile` or `copy_file_range` (and an
   io_uring read) as a denied read. It counts as that bypass class only when the file monitor saw
   the same process's copy fail with `EPERM` on the same file.
-- **Open by handle.** A denied `open_by_handle_at` is recorded as a plain denied open: no probe
-  names that syscall, so it does not count as a bypass class.
+- **Open by handle.** The guard reports a denied `open_by_handle_at` as a denied open. It counts as
+  the "open by handle" class only when the file monitor saw the same process's handle open fail with
+  `EPERM` on the same file. Where that probe can't attach, the segment is marked degraded with
+  `monitor: open_by_handle_at` and the denial counts as a plain open.
 - **Reading another process's memory.** A denied `process_vm_readv` counts as `ptrace`: the kernel
   asks the guard the same question for both. A denied `/proc/<pid>/mem` counts as process memory.
 - **Event times.** Every record (guard, file monitor, network, lineage) takes its time from the

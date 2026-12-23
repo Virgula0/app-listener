@@ -273,7 +273,7 @@ const (
 // The guard can't tell process_vm_readv from ptrace: both reach only ptrace_access_check.
 var replayClasses = map[string]string{
 	"sendfile": rules.ClassCopy, "io_uring": rules.ClassIOUring, "process_vm_readv": rules.ClassPtrace,
-	"proc_mem": rules.ClassProcessVM,
+	"proc_mem": rules.ClassProcessVM, "handle": rules.ClassHandle,
 }
 
 var (

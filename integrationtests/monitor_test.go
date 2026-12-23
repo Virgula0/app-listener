@@ -826,6 +826,11 @@ func (s *IntegrationSuite) TestMonitor_SendfileFdSwapStillReported() {
 	s.runMonitorHarness("TestSendfileFdSwapStillReported", false)
 }
 
+// open_by_handle_at's opens carry the syscall's name and a failed open's errno, under forensics' option.
+func (s *IntegrationSuite) TestMonitor_HandleOpensNamed() {
+	s.runMonitorHarness("TestHandleOpensNamed", false)
+}
+
 // Opt-in lineage: FORK/EXEC/EXIT records with parent, start times, exe inode and exit status.
 func (s *IntegrationSuite) TestLineage_ForkExecExitRecorded() {
 	s.runMonitorHarness("TestLineageForkExecExitRecorded", false)

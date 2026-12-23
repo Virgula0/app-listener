@@ -70,6 +70,8 @@ enum probe_id {
 	PROBE_SYS_ENTER_MMAP,
 	// A rename's replaced inode when it is the renaming process's own exe (trace_vfs_rename).
 	PROBE_VFS_RENAME_VICTIM,
+	// vfs_open inside do_handle_open (fexit_vfs_open).
+	PROBE_OPEN_BY_HANDLE_AT,
 };
 
 struct event {
@@ -406,11 +408,29 @@ static void fill_path(struct dentry *dentry, char *out)
 	}
 }
 
+// handle_tids marks a thread inside do_handle_open: its vfs_open is reported by fexit_vfs_open, with
+// the call's result, instead of by trace_vfs_open. do_handle_open, not the syscall's tracepoint,
+// which misses 32-bit callers. handle_opens (Monitor WithHandleOpens) compiles the lookup in.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u64);
+	__type(value, __u8);
+} handle_tids SEC(".maps");
+
+const volatile bool handle_opens;
+
+static __always_inline bool in_handle_open(void)
+{
+	__u64 tid = bpf_get_current_pid_tgid();
+	return bpf_map_lookup_elem(&handle_tids, &tid) != NULL;
+}
+
 SEC("kprobe/vfs_open")
 int trace_vfs_open(struct pt_regs *ctx)
 {
 	struct path *path = (struct path *)PT_REGS_PARM1(ctx);
-	if (is_own() || !path)
+	if ((handle_opens && in_handle_open()) || is_own() || !path)
 		return 0;
 
 	struct dentry *dentry;
@@ -628,6 +648,42 @@ int fexit_splice_file_to_pipe(unsigned long long *ctx)
 	if (!bpf_map_lookup_elem(&sendfile_tids, &tid))
 		return 0;
 	return emit_file(EVENT_READ, (struct file *)ctx[0], func_ret(ctx), PROBE_SPLICE_FILE_TO_PIPE);
+}
+
+// No room for the mark: trace_vfs_open reports the open, without the syscall's name.
+SEC("fentry/do_handle_open")
+int fentry_do_handle_open(unsigned long long *ctx)
+{
+	__u64 tid = bpf_get_current_pid_tgid();
+	__u8 one = 1;
+	bpf_map_update_elem(&handle_tids, &tid, &one, BPF_ANY);
+	return 0;
+}
+
+SEC("fexit/do_handle_open")
+int fexit_do_handle_open(unsigned long long *ctx)
+{
+	__u64 tid = bpf_get_current_pid_tgid();
+	bpf_map_delete_elem(&handle_tids, &tid);
+	return 0;
+}
+
+SEC("fexit/vfs_open")
+int fexit_vfs_open(unsigned long long *ctx)
+{
+	struct path *path = (struct path *)ctx[0];
+	struct dentry *dentry = NULL;
+	if (!in_handle_open() || is_own() || !path ||
+	    bpf_probe_read_kernel(&dentry, sizeof(dentry), &path->dentry) || !dentry)
+		return 0;
+
+	char buf[MAX_PATH] = {};
+	long off = read_path(dentry, buf, sizeof(buf));
+	if (off < 0)
+		return 0;
+
+	// vfs_open returns int: only its low 32 bits are defined.
+	return emit_kern(EVENT_OPEN, 0, buf + off, NULL, dentry, 0, (int)func_ret(ctx), PROBE_OPEN_BY_HANDLE_AT);
 }
 
 #define MON_EAGAIN 11

@@ -173,7 +173,10 @@ var probeClasses = map[string]string{
 	hookDoSplice: ClassCopy, hookDunderDoSplice: ClassCopy, "do_splice_direct": ClassCopy,
 	"splice_file_range": ClassCopy, "do_sendfile": ClassCopy, "splice_file_to_pipe": ClassCopy,
 	"vfs_copy_file_range": ClassCopy, "io_read": ClassIOUring, "io_write": ClassIOUring,
+	"open_by_handle_at": ClassHandle,
 }
+
+const opOpen = "OPEN"
 
 var gateClasses = map[string]string{
 	graph.GatePtrace: ClassPtrace, graph.GateTracedExec: ClassPtrace, graph.GateProcMem: ClassProcessVM,
@@ -191,10 +194,10 @@ func BypassClass(r *forensics.Record) string {
 	return hookClasses[r.Hook]
 }
 
-// isGuardFileDenial: the guard denied a read or write of a file (no gate).
+// isGuardFileDenial: the guard denied an open, read or write of a file (no gate).
 func isGuardFileDenial(r *forensics.Record) bool {
-	return r.Kind == forensics.KindGuard && r.Outcome == forensics.OutcomeDenied && (r.Op == "READ" || r.Op == "WRITE") &&
-		!r.File.IsZero() && graph.GateOf(r) == ""
+	return r.Kind == forensics.KindGuard && r.Outcome == forensics.OutcomeDenied &&
+		(r.Op == opOpen || r.Op == "READ" || r.Op == "WRITE") && !r.File.IsZero() && graph.GateOf(r) == ""
 }
 
 // probeDenialClass is the class of a monitor probe record failing with the guard's EPERM, "" else.
@@ -234,7 +237,8 @@ func probeDenials(ev []forensics.Record) map[int64]string {
 			continue
 		}
 		for _, d := range denials[pidFile{r.Proc.BootID, r.Proc.PID, RealKey(r.File)}] {
-			if sameStart(d.Proc.StartTime, r.Proc.StartTime) {
+			// A handle open is refused at its open; every other class at a read or write.
+			if (c == ClassHandle) == (d.Op == opOpen) && sameStart(d.Proc.StartTime, r.Proc.StartTime) {
 				out[r.ID], out[d.ID] = c, c
 			}
 		}
