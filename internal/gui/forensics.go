@@ -28,6 +28,9 @@ import (
 // forensicsPingInterval keeps an idle session inside the daemon's 5-minute per-frame deadline.
 const forensicsPingInterval = time.Minute
 
+// verdictCol is the findings table's verdict column.
+const verdictCol = 2
+
 const verdictUnmarked = "unmarked"
 
 const forensicsJobWarning = "A model review or training is running: leaving stops it."
@@ -72,6 +75,8 @@ type forensicsPage struct {
 	session *fyne.Container
 
 	list view.List
+	// filter is what the list was loaded with: its next pages keep it, whatever the controls say since.
+	filter view.Filter
 	// tabs are the session's Findings and Models lists; listRoot is their root.
 	tabs     *tabBar
 	models   *modelsView
@@ -83,6 +88,11 @@ type forensicsPage struct {
 	datasets   []string
 	datasetSel *handSelect
 	sortSel    *handSelect
+	groupBtn   *handButton
+	// listBox holds the filters over the list. groupBar names the opened group, above its findings.
+	listBox    *fyne.Container
+	groupBar   *fyne.Container
+	groupTitle *widget.Label
 	sevSel     *handSelect
 	srcSel     *handSelect
 	verdictSel *handSelect
@@ -260,9 +270,8 @@ func (p *forensicsPage) end() {
 		p.stopPing = nil
 	}
 	p.cur, p.datasets = nil, nil
-	p.list.Set(nil)
-	p.findings.reset()
-	p.renderDatasets()
+	p.list.Reset()
+	p.renderList()
 	p.models.reset()
 	p.tabs.SelectIndex(0)
 	p.showList()
@@ -287,7 +296,7 @@ func (p *forensicsPage) askEnd() {
 	}, p.s.win)
 }
 
-// load fetches the findings the current filters select.
+// load fetches the findings the current filters select, from the top.
 func (p *forensicsPage) load() {
 	f, err := p.filterFromInputs()
 	if err != nil {
@@ -295,20 +304,95 @@ func (p *forensicsPage) load() {
 		return
 	}
 	setWarn(p.filterNote, "")
-	sess := p.sess
-	var fs []*doc.Finding
-	var notes []string
-	p.run(p.listPane, "loading findings", func() { fs, notes, err = sess.List(f) }, func() {
+	p.filter = f
+	sess, at := p.sess, p.list.First()
+	var page *view.Page
+	p.run(p.listPane, "loading findings", func() { page, err = sess.List(f, at) }, func() {
+		if !p.list.Take(at, page, err) {
+			return
+		}
 		if err != nil {
 			p.s.showError("Forensics", err)
 			return
 		}
-		p.list.Set(fs)
-		p.findings.reset()
+		p.renderList()
 		p.findings.ScrollToTop()
-		p.renderDatasets()
-		p.listNote.SetText(listSummary(len(fs), "finding", notes))
+		p.noteList(page.Notes)
 	})
+}
+
+// loadMore fetches the next page once row is near the last loaded one. The list stays usable
+// meanwhile: no spinner over it.
+func (p *forensicsPage) loadMore(row int) {
+	if p.sess == nil {
+		return
+	}
+	at, ok := p.list.Next(row)
+	if !ok {
+		return
+	}
+	sess, f := p.sess, p.filter
+	var page *view.Page
+	var err error
+	p.s.background(func() { page, err = sess.List(f, at) }, func() {
+		if p.sess != sess || !p.list.Take(at, page, err) {
+			return
+		}
+		if err != nil {
+			p.s.showError("Forensics", err)
+			return
+		}
+		p.findings.Refresh()
+		p.noteList(page.Notes)
+		if p.cur != nil {
+			p.renderHeader() // Next may have a finding to go to now
+		}
+	})
+}
+
+// renderList redraws the list and its controls after its rows were replaced.
+func (p *forensicsPage) renderList() {
+	p.findings.reset()
+	p.renderDatasets()
+	p.noteList(nil)
+	p.groupBtn.SetText(map[bool]string{false: "Group repeats", true: "Ungroup"}[p.list.Grouped()])
+	if p.list.ShowsGroups() {
+		p.sortSel.Disable() // the groups have their own order
+	} else {
+		p.sortSel.Enable()
+	}
+	p.findings.setWidth(verdictCol, map[bool]float32{false: 88, true: 116}[p.list.ShowsGroups()]) // "120 unmarked"
+	if g := p.list.Group(); g != nil {
+		p.groupTitle.SetText("Findings like: " + logging.SanitizeText(view.FindingTitle(g.Newest)))
+		p.groupBar.Show()
+	} else {
+		p.groupBar.Hide()
+	}
+	p.listBox.Refresh() // a child shown or hidden does not lay its parent out again
+}
+
+func (p *forensicsPage) noteList(notes []string) {
+	text := p.list.Summary()
+	if len(notes) > 0 {
+		text += ". " + logging.SanitizeText(strings.Join(notes, " "))
+	}
+	p.listNote.SetText(text)
+}
+
+func (p *forensicsPage) toggleGroups() {
+	if p.sess == nil {
+		return
+	}
+	p.list.SetGrouped(!p.list.Grouped())
+	p.renderList()
+	p.load()
+}
+
+func (p *forensicsPage) closeGroup() {
+	if p.sess != nil && p.list.CloseGroup() {
+		p.renderList()
+		p.load()
+	}
 }
 
 // run does work off the UI goroutine under pane's spinner, then done; the answer is dropped when a
@@ -333,6 +417,7 @@ func listSummary(n int, what string, notes []string) string {
 
 func (p *forensicsPage) applyFilter() {
 	if p.sess != nil {
+		p.list.CloseGroup()
 		p.load()
 	}
 }
@@ -361,12 +446,12 @@ func (p *forensicsPage) dataset() string {
 	return ""
 }
 
-// renderDatasets offers the listed findings' datasets, and keeps those seen under an earlier filter.
+// renderDatasets offers the selected findings' datasets, and keeps those seen under an earlier filter.
 func (p *forensicsPage) renderDatasets() {
 	cur := p.dataset()
-	for _, f := range p.list.Items() {
-		if !slices.Contains(p.datasets, f.Dataset) {
-			p.datasets = append(p.datasets, f.Dataset)
+	for _, d := range p.list.Datasets() {
+		if !slices.Contains(p.datasets, d) {
+			p.datasets = append(p.datasets, d)
 		}
 	}
 	p.datasetSel.Options = []string{labelAllDatasets}
@@ -411,11 +496,16 @@ func (p *forensicsPage) showList() {
 
 func (p *forensicsPage) buildList() fyne.CanvasObject {
 	p.findings = newDataTable([]column{{"Severity", 76}, {"Finding", 0}, {labelVerdict, 88}, {"Score", 60},
-		{labelTime, 124}}, func() int { return len(p.list.Items()) }, p.findingCell, p.selectFinding)
+		{labelTime, 124}}, p.list.Len, p.findingCell, p.openRow)
+	if !p.s.syncBackground { // else the answer would redraw the table while it draws
+		p.findings.onShow = p.loadMore
+	}
 	p.listNote = mutedText("")
 	p.sortSel = newSelect(sortLabels, func(v string) {
 		p.list.SetSort(view.SortKey(slices.Index(sortLabels, v)))
-		p.findings.reset()
+		if p.sess != nil {
+			p.load()
+		}
 	})
 	p.sortSel.Selected = sortLabels[p.list.Sort()]
 	filter := func(labels []string) *handSelect {
@@ -444,26 +534,38 @@ func (p *forensicsPage) buildList() fyne.CanvasObject {
 		more.Show()
 		moreBtn.SetText("Fewer filters")
 	})
+	p.groupBtn = newTextButton("Group repeats", p.toggleGroups)
+	p.groupTitle = mutedText("")
+	p.groupBar = container.NewBorder(nil, nil, newTextButton("< All groups", p.closeGroup), nil, p.groupTitle)
+	p.groupBar.Hide()
 	head := container.NewVBox(
-		newWrapRow(p.datasetSel, p.sevSel, p.srcSel, p.verdictSel, p.sortSel, moreBtn),
-		more, p.filterNote)
+		newWrapRow(p.datasetSel, p.sevSel, p.srcSel, p.verdictSel, p.sortSel, p.groupBtn, moreBtn),
+		more, p.filterNote, p.groupBar)
 	p.listPane = newLoadingPane(p.findings)
-	return container.NewBorder(head, p.listNote, nil, nil, p.listPane.root)
+	p.listBox = container.NewBorder(head, p.listNote, nil, nil, p.listPane.root)
+	return p.listBox
 }
 
 func (p *forensicsPage) findingCell(row, col int) cell {
-	items := p.list.Items()
-	r := view.ListRowOf(items[row])
+	var r view.ListRow
+	var unmarked bool
+	if p.list.ShowsGroups() {
+		g := &p.list.Groups()[row]
+		r, unmarked = view.GroupRowOf(g), g.Unmarked == len(g.IDs)
+	} else {
+		f := p.list.Items()[row]
+		r, unmarked = view.ListRowOf(f), f.Verdict == doc.VerdictNone
+	}
 	c := cell{}
 	switch col {
 	case 0:
-		c.text, c.importance = r.Severity, severityImportance(items[row].Severity)
+		c.text, c.importance = r.Severity, severityImportance(doc.Severity(r.Severity))
 		c.bold = c.importance == widget.DangerImportance
 	case 1:
 		c.text = logging.SanitizeText(r.Title)
-	case 2:
+	case verdictCol:
 		c.text = r.Verdict
-		if items[row].Verdict == doc.VerdictNone {
+		if unmarked {
 			c.importance = widget.LowImportance
 		}
 	case 3:
@@ -484,7 +586,26 @@ func severityImportance(s doc.Severity) widget.Importance {
 	return widget.MediumImportance
 }
 
-// selectFinding loads the full finding of list row i.
+// openRow opens list row i: a finding, or a group's findings when it has several.
+func (p *forensicsPage) openRow(i int) {
+	if !p.list.ShowsGroups() {
+		p.selectFinding(i)
+		return
+	}
+	gs := p.list.Groups()
+	if i < 0 || i >= len(gs) || p.sess == nil {
+		return
+	}
+	if len(gs[i].IDs) == 1 {
+		p.openFinding(gs[i].Newest.ID)
+		return
+	}
+	p.list.OpenGroup(i)
+	p.renderList()
+	p.load()
+}
+
+// selectFinding opens the loaded finding i.
 func (p *forensicsPage) selectFinding(i int) {
 	items := p.list.Items()
 	if i < 0 || i >= len(items) || p.sess == nil {
@@ -492,8 +613,13 @@ func (p *forensicsPage) selectFinding(i int) {
 	}
 	p.findings.selected = i
 	p.findings.Refresh()
-	id, sess := items[i].ID, p.sess
-	pane := p.listPane
+	p.loadMore(i)
+	p.openFinding(items[i].ID)
+}
+
+// openFinding loads the full finding and shows it.
+func (p *forensicsPage) openFinding(id int64) {
+	sess, pane := p.sess, p.listPane
 	if p.screen.Objects[0] == p.findingRoot {
 		pane = p.findingPane
 	}

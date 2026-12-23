@@ -546,6 +546,11 @@ func snapSession(t *testing.T, s *shell, prefix string) {
 		}
 	}
 	save(t, prefix+"List.png", s.win)
+	p.groupBtn.OnTapped()
+	save(t, prefix+"Groups.png", s.win)
+	p.openRow(0)
+	save(t, prefix+"Group.png", s.win)
+	p.groupBtn.OnTapped()
 	p.listPane.begin("opening finding 407")
 	save(t, prefix+"Loading.png", s.win)
 	p.listPane.cancel()

@@ -35,6 +35,11 @@ func TestForensicsPage_FitsWindow(t *testing.T) {
 	p.open()
 	confirmOpen(t, s)
 	fits("list")
+	p.groupBtn.OnTapped()
+	fits("groups")
+	p.openRow(0)
+	fits("one group")
+	p.groupBtn.OnTapped()
 	p.selectFinding(0)
 	a := p.activity
 	for i := range a.tabs.pages {

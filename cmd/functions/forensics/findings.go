@@ -1,9 +1,11 @@
 package forensics
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -11,8 +13,10 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
@@ -30,13 +34,22 @@ func newFindingsCmd() *cobra.Command {
 	}
 	ls := &cobra.Command{
 		Use:   "ls",
-		Short: "List findings, newest first",
+		Short: "List findings, newest first, or grouped by rule and program",
 		Args:  cobra.NoArgs,
 		RunE:  runFindingsLs,
 	}
-	ls.Flags().String(flagSince, "",
-		"Only findings from this time on: RFC 3339, YYYY-MM-DD, or a span ago (24h, 7d)")
-	ls.Flags().String(flagSeverity, "", "Only findings of at least this severity: low, medium, high, critical")
+	fl := ls.Flags()
+	fl.String(flagSince, "", "Only findings from this time on: RFC 3339, YYYY-MM-DD, or a span ago (24h, 7d)")
+	fl.String(flagSeverity, "", "Only findings of at least this severity: low, medium, high, critical")
+	fl.String(flagDataset, "", "Only findings of this dataset (its id)")
+	fl.String(flagSource, "", "Only findings raised by: rule, model")
+	fl.String(flagVerdict, "", "Only findings marked: unmarked, benign, malicious, ignore-exe")
+	fl.Int(flagLimit, defaultListLimit, "How many to list")
+	fl.Bool(flagAll, false, "List everything the filters select")
+	fl.Int64(flagBefore, 0, "Continue below this finding id (the last one of an earlier list)")
+	fl.Bool(flagGroup, false, "One row per rule and program, with the finding ids for verdict")
+	ls.MarkFlagsMutuallyExclusive(flagLimit, flagAll)
+	ls.MarkFlagsMutuallyExclusive(flagBefore, flagGroup)
 	c.AddCommand(ls)
 	return c
 }
@@ -132,31 +145,154 @@ func parseIDToken(part string, remaining int) ([]int64, error) {
 	return out, nil
 }
 
+const (
+	flagSource  = "source"
+	flagVerdict = "verdict"
+	flagLimit   = "limit"
+	flagAll     = "all"
+	flagBefore  = "before"
+	flagGroup   = "group"
+
+	defaultListLimit = 100
+	// listPage bounds one request: a longer list takes several.
+	listPage = 1000
+	// allGroups is the most groups the daemon answers with.
+	allGroups = 100_000
+)
+
 func runFindingsLs(cmd *cobra.Command, _ []string) error {
-	req := &wire.Request{Op: wire.OpFindingsLs}
-	if v, _ := cmd.Flags().GetString(flagSince); v != "" {
-		since, err := parseSince(v)
-		if err != nil {
+	req, limit, err := findingsQuery(cmd)
+	if err != nil {
+		return err
+	}
+	s, err := openSession()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+	out := cmd.OutOrStdout()
+	if req.Grouped {
+		return listGroups(cmd, s, req)
+	}
+	fs, last, err := listFindings(cmd, s, req, limit)
+	if err != nil {
+		return err
+	}
+	if len(fs) == 0 {
+		fmt.Fprintln(out, "no findings")
+		return nil
+	}
+	if err := renderFindingsTable(out, fs, useColor(out)); err != nil {
+		return err
+	}
+	if last.More {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s. Older: --before %d. Everything: --all\n",
+			view.FindingSummary(len(fs), last.Tally), fs[len(fs)-1].ID)
+	}
+	return nil
+}
+
+func listGroups(cmd *cobra.Command, s session, req *wire.Request) error {
+	resp, err := doNoted(cmd, s, req)
+	if err != nil {
+		return err
+	}
+	if len(resp.Groups) == 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), "no findings")
+		return nil
+	}
+	if err := renderGroupsTable(cmd.OutOrStdout(), resp.Groups); err != nil {
+		return err
+	}
+	if resp.More {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s. Everything: --all\n",
+			view.GroupSummary(len(resp.Groups), resp.GroupTotal, resp.Tally))
+	}
+	return nil
+}
+
+// findingsQuery is the flags as the first request, and how many findings to list (0: all).
+func findingsQuery(cmd *cobra.Command) (req *wire.Request, limit int, err error) {
+	fl := cmd.Flags()
+	req = &wire.Request{Op: wire.OpFindingsLs}
+	req.Dataset, _ = fl.GetString(flagDataset)
+	req.Grouped, _ = fl.GetBool(flagGroup)
+	req.Before, _ = fl.GetInt64(flagBefore)
+	if fl.Changed(flagBefore) && req.Before <= 0 {
+		return nil, 0, fmt.Errorf("--before: bad finding id %d", req.Before)
+	}
+	if limit, _ = fl.GetInt(flagLimit); limit < 1 {
+		return nil, 0, fmt.Errorf("--limit: want at least 1, got %d", limit)
+	}
+	if all, _ := fl.GetBool(flagAll); all {
+		limit = 0
+	}
+	if err := findingsFilters(fl, req); err != nil {
+		return nil, 0, err
+	}
+	if req.Grouped {
+		req.Limit = cmp.Or(limit, allGroups)
+	}
+	return req, limit, nil
+}
+
+func findingsFilters(fl *pflag.FlagSet, req *wire.Request) (err error) {
+	if v, _ := fl.GetString(flagSince); v != "" {
+		var since time.Time
+		if since, err = parseSince(v); err != nil {
 			return fmt.Errorf("--since: %w", err)
 		}
 		req.Since = since.UTC()
 	}
-	if v, _ := cmd.Flags().GetString(flagSeverity); v != "" {
-		sev, err := parseSeverity(v)
-		if err != nil {
+	if v, _ := fl.GetString(flagSeverity); v != "" {
+		if req.Severity, err = parseSeverity(v); err != nil {
 			return err
 		}
-		req.Severity = sev
 	}
-	resp, err := exchange(cmd, req)
-	if err != nil {
-		return err
+	if v, _ := fl.GetString(flagSource); v != "" {
+		if req.Source = doc.Source(v); req.Source != doc.SourceRule && req.Source != doc.SourceModel {
+			return fmt.Errorf("unknown source %q (rule, model)", v)
+		}
 	}
-	if len(resp.Findings) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "no findings")
-		return nil
+	if v, _ := fl.GetString(flagVerdict); v != "" {
+		verdict := doc.VerdictNone
+		if v != verdictUnmarked {
+			if verdict, err = parseVerdict(v); err != nil {
+				return fmt.Errorf("unknown verdict %q (unmarked, benign, malicious, ignore-exe)", v)
+			}
+		}
+		req.VerdictFilter = &verdict
 	}
-	return renderFindingsTable(cmd.OutOrStdout(), resp.Findings, useColor(cmd.OutOrStdout()))
+	return nil
+}
+
+// listFindings pages through what req selects until limit findings (0: all), and returns the last
+// answer: its More says some were left out.
+func listFindings(cmd *cobra.Command, s session, req *wire.Request, limit int) ([]*doc.Finding, *wire.Response, error) {
+	var out []*doc.Finding
+	seen := map[int64]bool{}
+	for {
+		page := *req
+		page.Limit = listPage
+		if limit > 0 {
+			page.Limit = min(listPage, limit-len(out))
+		}
+		resp, err := doNoted(cmd, s, &page)
+		if err != nil {
+			return nil, nil, err
+		}
+		n := len(out)
+		for _, f := range resp.Findings {
+			if f != nil && !seen[f.ID] {
+				seen[f.ID] = true
+				out = append(out, f)
+			}
+		}
+		if !resp.More || len(out) == n || len(out) == limit {
+			return out, resp, nil
+		}
+		req.Before = out[len(out)-1].ID
+	}
 }
 
 func useColor(w io.Writer) bool {
@@ -166,6 +302,8 @@ func useColor(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && term.IsTerminal(f.Fd())
 }
+
+const verdictUnmarked = "unmarked"
 
 const (
 	ansiReset  = "\x1b[0m"
@@ -185,7 +323,7 @@ func verdictDisplay(v doc.Verdict, colored bool) (plain, styled string) {
 	case doc.VerdictIgnoreExe:
 		plain, code = string(v), ansiGrey
 	case doc.VerdictNone:
-		plain, code = "unmarked", ansiYellow
+		plain, code = verdictUnmarked, ansiYellow
 	default:
 		plain = clean(string(v))
 	}
@@ -225,14 +363,51 @@ func renderFindingsTable(w io.Writer, findings []*doc.Finding, colored bool) err
 		}
 		pad := strings.Repeat(" ", verdictW-utf8.RuneCountInString(r.plain)+colGap)
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s%s%s\n", f.ID, time.Unix(0, f.Episode.Start).Local().Format(time.DateTime),
-			clean(string(f.Severity)), clean(strings.Join(srcs, ",")), view.ListRowOf(f).Score, r.styled, pad, clean(findingTitle(f)))
+			clean(string(f.Severity)), clean(strings.Join(srcs, ",")), view.ListRowOf(f).Score, r.styled, pad, clean(cutTitle(view.FindingTitle(f))))
 	}
 	return tw.Flush()
 }
 
-// findingTitle is view.FindingTitle, cut to fit a table row.
-func findingTitle(f *doc.Finding) string {
-	text := view.FindingTitle(f)
+// renderGroupsTable puts the ids last, uncut: they are what verdict takes.
+func renderGroupsTable(w io.Writer, groups []store.FindingGroup) error {
+	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
+	fmt.Fprintln(tw, "FINDINGS\tUNMARKED\tSEVERITY\tSCORE\tLAST\tRULE\tDEV:INO\tNEWEST\tIDS")
+	for i := range groups {
+		g := &groups[i]
+		if g.Newest == nil {
+			continue
+		}
+		r, exe := view.GroupRowOf(g), "-"
+		if !g.Key.Exe.IsZero() {
+			exe = g.Key.Exe.String()
+		}
+		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", len(g.IDs), g.Unmarked, clean(r.Severity), r.Score, r.Time,
+			clean(g.Key.Detector), exe, clean(cutTitle(view.FindingTitle(g.Newest))), idList(g.IDs))
+	}
+	return tw.Flush()
+}
+
+// idList writes ascending ids as parseFindingIDs reads them: "211..214,216". Only consecutive ids
+// make a range, so it names no other finding.
+func idList(ids []int64) string {
+	var parts []string
+	for i := 0; i < len(ids); {
+		j := i
+		for j+1 < len(ids) && ids[j+1] == ids[j]+1 {
+			j++
+		}
+		part := strconv.FormatInt(ids[i], 10)
+		if j > i {
+			part += ".." + strconv.FormatInt(ids[j], 10)
+		}
+		parts = append(parts, part)
+		i = j + 1
+	}
+	return strings.Join(parts, ",")
+}
+
+// cutTitle cuts a title to fit a table row.
+func cutTitle(text string) string {
 	if r := []rune(text); len(r) > maxTitleRunes {
 		text = string(r[:maxTitleRunes-1]) + "…"
 	}
@@ -279,12 +454,8 @@ func runVerdict(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = s.Close() }()
 	for _, id := range ids {
-		resp, err := s.Do(&wire.Request{Op: wire.OpVerdict, Finding: id, Verdict: v})
-		if err != nil {
+		if _, err := doNoted(cmd, s, &wire.Request{Op: wire.OpVerdict, Finding: id, Verdict: v}); err != nil {
 			return err
-		}
-		for _, n := range resp.Notes {
-			fmt.Fprintf(cmd.ErrOrStderr(), "note: %s\n", clean(n))
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "finding %d marked %s\n", id, v)
 	}

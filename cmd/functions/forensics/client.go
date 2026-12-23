@@ -107,6 +107,16 @@ func exchangeWith(cmd *cobra.Command, req *wire.Request, progress bool) (*wire.R
 	} else {
 		resp, err = s.Do(req)
 	}
+	return noted(cmd, resp, err)
+}
+
+// doNoted sends req over s and prints the daemon's notes to stderr.
+func doNoted(cmd *cobra.Command, s session, req *wire.Request) (*wire.Response, error) {
+	resp, err := s.Do(req)
+	return noted(cmd, resp, err)
+}
+
+func noted(cmd *cobra.Command, resp *wire.Response, err error) (*wire.Response, error) {
 	if err != nil {
 		return nil, err
 	}

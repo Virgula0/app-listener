@@ -39,7 +39,9 @@ type dataTable struct {
 	cell     func(row, col int) cell
 	selected int
 	onSelect func(row int)
-	widths   []float32
+	// onShow is told of each row drawn, to load more near the end; it must not touch the table.
+	onShow func(row int)
+	widths []float32
 }
 
 func newDataTable(cols []column, rows func() int, cellFn func(row, col int) cell, onSelect func(row int)) *dataTable {
@@ -65,6 +67,9 @@ func newDataTable(cols []column, rows func() int, cellFn func(row, col int) cell
 			if id.Row >= d.rows() {
 				l.SetText("")
 				return
+			}
+			if d.onShow != nil && id.Col == 0 {
+				d.onShow(id.Row)
 			}
 			c := d.cell(id.Row, id.Col)
 			l.Importance = c.importance
@@ -120,6 +125,11 @@ func (d *dataTable) fitColumns(width float32) {
 			d.SetColumnWidth(i, w)
 		}
 	}
+}
+
+func (d *dataTable) setWidth(col int, width float32) {
+	d.cols[col].width = width
+	d.fitColumns(d.Size().Width)
 }
 
 // reset clears the selection after the rows were replaced.

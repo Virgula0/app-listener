@@ -191,7 +191,7 @@ func (e *evaluation) groupRepeats(ctx context.Context, ep *graph.Episode, hits [
 	var own []rules.Hit
 	for i := range hits {
 		h := &hits[i]
-		g, ok := e.past.groups.covering(h.Detector, actingExe(h.Evidence, ev), ep.Start)
+		g, ok := e.past.groups.covering(h.Detector, doc.ActingExe(h.Evidence, ev), ep.Start)
 		if !ok {
 			own = append(own, *h)
 			continue
@@ -266,12 +266,12 @@ type group struct {
 type groups map[groupKey]group
 
 func (g groups) note(f *doc.Finding) {
-	recs := timelineRecords(f)
+	recs := f.TimelineRecords()
 	for _, r := range f.Reasons {
 		if r.Source != doc.SourceRule {
 			continue
 		}
-		k := groupKey{r.Detector, actingExe(r.Evidence, recs)}
+		k := groupKey{r.Detector, doc.ActingExe(r.Evidence, recs)}
 		if k.exe.IsZero() {
 			continue
 		}
@@ -359,7 +359,7 @@ func (s *saved) fresh(ep *graph.Episode, hits []rules.Hit, m marks) []rules.Hit 
 }
 
 // ignoredExes is the acting exe of every hit behind dataset's findings marked ignore-exe; of one
-// only a model raised, the exe it is about (modelActor). Keyed by
+// only a model raised, the exe it is about (doc.Finding.ModelActor). Keyed by
 // dev:ino only: a replaced binary (new inode) at the same path is not ignored.
 func ignoredExes(ctx context.Context, st store.Store, dataset string) (map[forensics.InodeKey]bool, error) {
 	v := doc.VerdictIgnoreExe
@@ -373,17 +373,17 @@ func ignoredExes(ctx context.Context, st store.Store, dataset string) (map[foren
 			continue
 		}
 		if !slices.Contains(f.Sources, doc.SourceRule) {
-			if k := modelActor(f); !k.IsZero() {
+			if k := f.ModelActor(); !k.IsZero() {
 				out[k] = true
 			}
 			continue
 		}
-		recs := timelineRecords(f)
+		recs := f.TimelineRecords()
 		for _, r := range f.Reasons {
 			if r.Source != doc.SourceRule {
 				continue
 			}
-			if k := actingExe(r.Evidence, recs); !k.IsZero() {
+			if k := doc.ActingExe(r.Evidence, recs); !k.IsZero() {
 				out[k] = true
 			}
 		}
@@ -393,30 +393,5 @@ func ignoredExes(ctx context.Context, st store.Store, dataset string) (map[foren
 
 // unignored drops the hits whose acting exe is ignored; the episode's other hits still save.
 func unignored(hits []rules.Hit, ev []forensics.Record, ignored map[forensics.InodeKey]bool) []rules.Hit {
-	return slices.DeleteFunc(hits, func(h rules.Hit) bool { return ignored[actingExe(h.Evidence, ev)] })
-}
-
-// actingExe is the exe of the process behind evidence's last record (the actor explain's lineage
-// ends at): the record's own exe, else one another record of that process names. Zero if none.
-func actingExe(evidence []int64, recs []forensics.Record) forensics.InodeKey {
-	if len(evidence) == 0 {
-		return forensics.InodeKey{}
-	}
-	last := evidence[len(evidence)-1]
-	i := slices.IndexFunc(recs, func(r forensics.Record) bool { return r.ID == last })
-	if i < 0 {
-		return forensics.InodeKey{}
-	}
-	return exeOf(&recs[i], recs)
-}
-
-func exeOf(r *forensics.Record, recs []forensics.Record) forensics.InodeKey {
-	if !r.Exe.IsZero() {
-		return r.Exe
-	}
-	p := r.Proc
-	if j := slices.IndexFunc(recs, func(r forensics.Record) bool { return r.Proc == p && !r.Exe.IsZero() }); j >= 0 {
-		return recs[j].Exe
-	}
-	return forensics.InodeKey{}
+	return slices.DeleteFunc(hits, func(h rules.Hit) bool { return ignored[doc.ActingExe(h.Evidence, ev)] })
 }

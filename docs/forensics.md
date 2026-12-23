@@ -43,7 +43,9 @@ app-listener forensics
 │   └── rm ID                              remove a dataset
 ├── analyze [--dataset D] [--finding N]   investigate findings interactively
 │     [--serve[=host:port] --user U --password P [--tls-cert F --tls-key F]]
-├── findings ls [--since T] [--severity S] list findings, newest first
+├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
+│     [--limit N | --all] [--before ID | --group]
+│                                          list findings, newest first, or one row per repeated kind
 ├── verdict FINDING benign|malicious|ignore-exe
 ├── model
 │   ├── review DATASET|SNAPSHOT [--top N]  list a baseline's rarest episodes
@@ -187,12 +189,41 @@ its finding saved once.
 
 ```bash
 sudo app-listener forensics findings ls --since 7d --severity high
+sudo app-listener forensics findings ls --group --verdict unmarked   # what repeats, still to review
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--since T` | Only findings from this time on: RFC 3339 (`2026-12-18T10:00:00+02:00`), a local date (`2026-12-18`) or a span back from now (`24h`, `7d`). |
 | `--severity S` | Only findings of at least this severity: `low`, `medium`, `high`, `critical`. |
+| `--dataset D` | Only findings of this dataset (its id). |
+| `--source S` | Only findings raised by `rule` or by `model`. |
+| `--verdict V` | Only findings marked `benign`, `malicious` or `ignore-exe`, or the `unmarked` ones. |
+| `--limit N` | How many to list. Default 100. |
+| `--all` | List everything the other flags select. |
+| `--before ID` | Go on below this finding: the last one of an earlier list. |
+| `--group` | One row per rule and program instead of one per finding (see below). |
+
+When some are left out, a line on stderr says how many there are and how to see them:
+
+```
+100 of 1342 findings (12 high, 85 medium, 1245 low). Older: --before 1243. Everything: --all
+```
+
+A finding raised meanwhile does not shift what `--before` lists. To page through all of them, pipe the
+list: `findings ls --all | less`.
+
+`--group` puts the findings of the same rule and the same program (its executable's `dev:ino`) on one
+row, the most severe first, then the largest group: how many there are and how many are unmarked, the
+highest severity and score, when the last one happened, the newest one's title and all their ids. The
+ids are written the way [`verdict`](#verdicts) takes them, and name no other finding:
+
+```bash
+sudo app-listener forensics verdict 211..214,216 benign
+```
+
+A finding whose program is unknown is a row of its own. A replaced binary is another program: it has a
+new inode.
 
 Each row shows the finding's id, the start time of its episode, severity, source (`rule`,
 `model` or both), score (the highest percentile a [model](#scoring-new-activity) gave its episode, `-`
@@ -256,7 +287,8 @@ The view:
 | Where | Keys | Does |
 |---|---|---|
 | Findings list | `up`/`down` (`k`/`j`), `enter` | Move, open a finding. |
-| | `s` | Sort by time (newest first) or by model score. |
+| | `s` | Sort by time (newest first) or by model score, over all the findings the filter selects. |
+| | `g` | Group repeats, like [`findings ls --group`](#findings); again to ungroup. `enter` on a group lists its findings, `esc` goes back. A group of one opens its finding. |
 | | `/` | Filter (severity is a minimum): `severity=S source=rule\|model exe=DEV:INO resource=NAME verdict=benign\|malicious\|ignore-exe\|unmarked`, any of them; empty clears. `r` reloads. |
 | | `e` | Export the dataset report (see [Reports](#reports)): `FORMAT FILE`, for the `--dataset` dataset, else the selected finding's. Written like `report -o`. |
 | | `m` | The [models](#models). |
@@ -280,8 +312,9 @@ whose subtree holds a denial is marked `[has DENIED]`. A denied operation is nev
 Paths, names and process names come from the monitored programs, so control characters in them
 are shown as `?`.
 
-While a request runs, a spinner names what is loading and for how long. The list holds up to 1000
-findings.
+While a request runs, a spinner names what is loading and for how long. The list loads 200 findings at
+a time, the next ones as you get near its end; the line above it says how many there are in all
+(`200 of 1342 findings`). At most 1000 groups are listed.
 
 A review or a training runs on a second connection, opened with the password you typed at the start
 (`analyze` keeps it in memory while it is open). Findings stay usable meanwhile: the line above the

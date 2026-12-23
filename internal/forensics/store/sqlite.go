@@ -163,6 +163,11 @@ func applyMigration(ctx context.Context, db *sql.DB, f string, n int) error {
 	if _, err := tx.ExecContext(ctx, string(stmts)); err != nil {
 		return err
 	}
+	if n == findingKeysVersion {
+		if err := fillFindingKeys(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = `+strconv.Itoa(n)); err != nil {
 		return err
 	}

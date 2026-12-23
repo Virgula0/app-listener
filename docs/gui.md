@@ -279,7 +279,8 @@ over its full width: a tab, the finding you open, a pivot, or the training of a 
 
 | Action | CLI equivalent |
 |---|---|
-| The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S` |
+| The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S --dataset D --source S --verdict V` |
+| **Group repeats**: one row per rule and program. Open a group for its findings, **All groups** goes back, **Ungroup** lists every finding again | `forensics findings ls --group` |
 | Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
 | **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
@@ -288,7 +289,9 @@ over its full width: a tab, the finding you open, a pivot, or the training of a 
 Filters apply as you change them; the two text fields apply on Enter. The executable filter takes the
 executable's `dev:ino` (as the findings show it), never a path: a path names whatever file is there
 now, the inode names the binary that ran. The severity filter is a minimum. The dataset filter offers
-the datasets of the findings listed so far. The list holds up to 1000 findings.
+the datasets of the findings the filters have selected so far. The list loads more as you scroll, and
+the line under it says how many there are in all. At most 1000 groups are listed. The order applies to
+all the findings the filters select; groups have their own, the most severe first, then the largest.
 
 - **Overview**: the observed facts, why the finding is unusual (with the history window a "never
   seen" claim rests on), the labelled inferences and any suggested rule. **Evidence** lists the

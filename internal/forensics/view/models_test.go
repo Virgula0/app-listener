@@ -53,7 +53,7 @@ func TestJob_FindingsUsableMeanwhile(t *testing.T) {
 	if p := j.Progress(); p.Stage != "fitting" || p.Done != 3 || s.Job() != j {
 		t.Fatalf("progress %+v, job %p", p, s.Job())
 	}
-	if _, _, err := s.List(Filter{}); err != nil || len(c.reqs) != 1 || c.reqs[0].Op != wire.OpFindingsLs {
+	if _, err := s.List(Filter{}, Fetch{}); err != nil || len(c.reqs) != 1 || c.reqs[0].Op != wire.OpFindingsLs {
 		t.Fatalf("listing findings during a training: %v, sent %+v", err, c.reqs)
 	}
 	if _, err := s.Review("ds1", "laptop"); !errors.Is(err, ErrJobRunning) {

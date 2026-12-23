@@ -169,7 +169,7 @@ func TestMigrateV4_AddsModelsKeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE models`, `DROP TABLE scoring`, `PRAGMA user_version = 3`} {
+	for _, q := range []string{`DROP TABLE models`, `DROP TABLE scoring`, `DROP TABLE finding_keys`, `PRAGMA user_version = 3`} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			db.Close()
 			t.Fatalf("%s: %v", q, err)

@@ -272,6 +272,7 @@ func (s *DB) RemoveDataset(ctx context.Context, id string, dropOpen bool) error 
 		for _, q := range []string{
 			`DELETE FROM verdicts WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_repeats WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
+			`DELETE FROM finding_keys WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_exes WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM finding_resources WHERE finding IN (SELECT id FROM findings WHERE dataset = ?)`,
 			`DELETE FROM findings WHERE dataset = ?`,

@@ -14,7 +14,7 @@ import (
 )
 
 // SchemaVersion is the migration level Open brings the database to.
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 var (
 	ErrNotFound = errors.New("forensics: not found")
@@ -160,10 +160,44 @@ type FindingFilter struct {
 	Exe      forensics.InodeKey
 	Resource string
 	Verdict  *doc.Verdict
-	Limit    int
+	Group    *GroupKey
+	// ByScore lists the highest model score first, then the newest. Before continues a list after that
+	// finding, in the same order; ErrNotFound when it is gone.
+	ByScore bool
+	Before  int64
+	Limit   int
 	// Summary leaves out the graph, the timeline and the episode's record and process ids, which make
 	// up nearly all of a finding.
 	Summary bool
+}
+
+// Tally counts the findings a filter selects, by severity, and names their datasets.
+type Tally struct {
+	Total      int                  `json:"total"`
+	Severities map[doc.Severity]int `json:"severities,omitempty"`
+	Datasets   []string             `json:"datasets,omitempty"`
+}
+
+// GroupKey is a findings group: what raised them and the exe that acted (doc.Finding.Lead).
+type GroupKey struct {
+	Detector string             `json:"detector"`
+	Exe      forensics.InodeKey `json:"exe,omitzero"`
+}
+
+// FindingGroup is the findings of one GroupKey. One whose exe is unknown is a group of its own:
+// nothing says it repeats another.
+type FindingGroup struct {
+	Key GroupKey `json:"key"`
+	// IDs are the group's findings, oldest id first; Similar the later hits counted on them.
+	IDs      []int64 `json:"ids"`
+	Similar  int     `json:"similar,omitempty"`
+	Unmarked int     `json:"unmarked,omitempty"`
+	// Severity and Score are the highest, Last the newest finding's or repeat's start (wall ns).
+	Severity doc.Severity `json:"severity"`
+	Score    float64      `json:"score,omitempty"`
+	Last     int64        `json:"last"`
+	// Newest is a summary.
+	Newest *doc.Finding `json:"newest"`
 }
 
 // Store is the forensics database. Implementations are safe for concurrent use.
@@ -204,6 +238,11 @@ type Store interface {
 	SaveFinding(ctx context.Context, f *doc.Finding) (int64, error)
 	Finding(ctx context.Context, id int64) (*doc.Finding, error)
 	Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding, error)
+	// TallyFindings counts what filter selects; its order, Before and Limit don't apply.
+	TallyFindings(ctx context.Context, filter FindingFilter) (Tally, error)
+	// FindingGroups groups what filter selects, most severe then largest first, at most limit of the
+	// total groups.
+	FindingGroups(ctx context.Context, filter FindingFilter, limit int) (groups []FindingGroup, total int, err error)
 	SetVerdict(ctx context.Context, finding int64, v doc.Verdict) error
 	// SaveRepeat groups a hit into its finding (once per episode and detector).
 	SaveRepeat(ctx context.Context, r *Repeat) error

@@ -60,7 +60,8 @@ app-listener
 │   ├── dataset stats ID [--top N]      what fills a dataset
 │   ├── dataset rm ID
 │   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
-│   ├── findings ls [--since T] [--severity S]
+│   ├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
+│   │     [--limit N | --all] [--before ID | --group]
 │   ├── verdict FINDING benign|malicious|ignore-exe
 │   ├── model review DATASET|SNAPSHOT [--top N]
 │   │                                   a baseline's rarest episodes

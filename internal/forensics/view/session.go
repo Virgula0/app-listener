@@ -12,6 +12,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -48,18 +49,39 @@ func NewSession(c Client, readOnly bool) *Session { return &Session{c: c, readOn
 // ReadOnly reports whether verdicts and exports are refused.
 func (s *Session) ReadOnly() bool { return s.readOnly }
 
-// ListLimit is how many findings List asks for.
-const ListLimit = 1000
+// PageSize is how many findings one page of the list holds, GroupLimit how many groups are listed.
+const (
+	PageSize   = 200
+	GroupLimit = 1000
+)
 
-// List returns the findings f selects, newest first, and the daemon's notes (truncation). They are
-// summaries: no graph, timeline or record ids (load those with Finding).
-func (s *Session) List(f Filter) ([]*doc.Finding, []string, error) { //nolint:gocritic // value filter, built per call
-	resp, err := s.c.Do(&wire.Request{Op: wire.OpFindingsLs, Dataset: f.Dataset, Since: f.Since,
-		Severity: f.Severity, Source: f.Source, Exe: f.Exe, Resource: f.Resource, VerdictFilter: f.Verdict, Limit: ListLimit})
-	if err != nil {
-		return nil, nil, err
+// Page is one answer to a List's request. The findings are summaries: no graph, timeline or record
+// ids (load those with Finding).
+type Page struct {
+	Findings   []*doc.Finding
+	More       bool
+	Groups     []store.FindingGroup
+	GroupTotal int
+	Tally      *store.Tally
+	Notes      []string
+}
+
+// List loads what at asks for of the findings f selects.
+func (s *Session) List(f Filter, at Fetch) (*Page, error) { //nolint:gocritic // values, built per call
+	req := &wire.Request{Op: wire.OpFindingsLs, Dataset: f.Dataset, Since: f.Since, Severity: f.Severity, Source: f.Source,
+		Exe: f.Exe, Resource: f.Resource, VerdictFilter: f.Verdict, Group: at.Group, Before: at.Before, Limit: PageSize}
+	switch {
+	case at.Grouped:
+		req.Grouped, req.Limit = true, GroupLimit
+	case at.Sort == SortScore:
+		req.Sort = wire.SortScore
 	}
-	return resp.Findings, resp.Notes, nil
+	resp, err := s.c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	return &Page{Findings: resp.Findings, More: resp.More, Groups: resp.Groups, GroupTotal: resp.GroupTotal,
+		Tally: resp.Tally, Notes: resp.Notes}, nil
 }
 
 // Finding loads one finding with its current verdict.

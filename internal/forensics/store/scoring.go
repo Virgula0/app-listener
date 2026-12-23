@@ -73,7 +73,11 @@ func (s *DB) AttachModel(ctx context.Context, finding int64, m *doc.ModelScore, 
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE findings SET body = ?, sources = ? WHERE id = ?`, body, sourcesCol(f.Sources), finding)
-		return err
+		if err != nil {
+			return err
+		}
+		f.ID = finding
+		return saveFindingKey(ctx, tx, &f)
 	})
 }
 

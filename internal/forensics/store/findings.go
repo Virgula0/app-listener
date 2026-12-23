@@ -49,6 +49,9 @@ func (s *DB) SaveFinding(ctx context.Context, f *doc.Finding) (int64, error) {
 		if _, err := tx.ExecContext(ctx, `UPDATE findings SET body = ? WHERE id = ?`, body, f.ID); err != nil {
 			return err
 		}
+		if err := saveFindingKey(ctx, tx, f); err != nil {
+			return err
+		}
 		if err := indexFinding(ctx, tx, f); err != nil {
 			return err
 		}
@@ -129,11 +132,13 @@ const (
 	findingSummary = `json_remove(f.body, '$.graph', '$.timeline', '$.episode.records', '$.episode.procs')`
 )
 
-func findingSelect(body string) string {
-	return `SELECT ` + body + `, COALESCE(v.verdict, ''),
+// findingMarks is a finding's verdict, repeats and newest repeat.
+const findingMarks = `COALESCE(v.verdict, ''),
 	(SELECT COUNT(DISTINCT r.episode) FROM finding_repeats r WHERE r.finding = f.id),
-	(SELECT COALESCE(MAX(r.wall), 0) FROM finding_repeats r WHERE r.finding = f.id)
-	FROM findings f LEFT JOIN verdicts v ON v.finding = f.id`
+	(SELECT COALESCE(MAX(r.wall), 0) FROM finding_repeats r WHERE r.finding = f.id)`
+
+func findingSelect(body string) string {
+	return `SELECT ` + body + `, ` + findingMarks + findingRows
 }
 
 func scanFinding(sc interface{ Scan(...any) error }) (*doc.Finding, error) {
@@ -163,36 +168,98 @@ func (s *DB) Finding(ctx context.Context, id int64) (*doc.Finding, error) {
 	return f, err
 }
 
-// Findings lists findings newest first. Severity is a minimum; Exe and Resource match any record
-// the finding cites.
-func (s *DB) Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding, error) { //nolint:gocritic // Store signature
+// findingRows is findings with what a list filters, orders and groups on. The keys are joined LEFT:
+// a finding without them must still be listed.
+const findingRows = ` FROM findings f LEFT JOIN verdicts v ON v.finding = f.id
+	LEFT JOIN finding_keys k ON k.finding = f.id`
+
+const (
+	findingScore = `COALESCE(k.score, 0)`
+	newestFirst  = ` ORDER BY f.wall DESC, f.id DESC`
+	highestFirst = ` ORDER BY ` + findingScore + ` DESC, f.wall DESC, f.id DESC`
+)
+
+func (f *FindingFilter) where() (where string, args []any, err error) {
+	if f.Severity != "" && f.Severity.Rank() == 0 {
+		return "", nil, fmt.Errorf("unknown severity %q", f.Severity)
+	}
 	var verdict string
-	if filter.Verdict != nil {
-		verdict = string(*filter.Verdict)
+	if f.Verdict != nil {
+		verdict = string(*f.Verdict)
 	}
-	where, args := joinConds([]cond{
-		{filter.Dataset != "", `f.dataset = ?`, []any{filter.Dataset}},
-		{filter.Episode != "", `json_extract(f.body, '$.episode.id') = ?`, []any{filter.Episode}},
-		{!filter.Since.IsZero(), `f.wall >= ?`, []any{filter.Since.UnixNano()}},
-		{filter.Severity != "", `f.severity >= ?`, []any{filter.Severity.Rank()}},
-		{filter.Source != "", `instr(f.sources, ?) > 0`, []any{"," + string(filter.Source) + ","}},
-		{!filter.Exe.IsZero(), `EXISTS (SELECT 1 FROM finding_exes x WHERE x.finding = f.id AND x.dev = ? AND x.ino = ?)`,
-			[]any{u64col(filter.Exe.Dev), u64col(filter.Exe.Ino)}},
-		{filter.Resource != "", `EXISTS (SELECT 1 FROM finding_resources r WHERE r.finding = f.id AND r.resource = ?)`,
-			[]any{filter.Resource}},
-		{filter.Verdict != nil, `COALESCE(v.verdict, '') = ?`, []any{verdict}},
+	var group GroupKey
+	if f.Group != nil {
+		group = *f.Group
+	}
+	where, args = joinConds([]cond{
+		{f.Dataset != "", `f.dataset = ?`, []any{f.Dataset}},
+		{f.Episode != "", `json_extract(f.body, '$.episode.id') = ?`, []any{f.Episode}},
+		{!f.Since.IsZero(), `f.wall >= ?`, []any{f.Since.UnixNano()}},
+		{f.Severity != "", `f.severity >= ?`, []any{f.Severity.Rank()}},
+		{f.Source != "", `instr(f.sources, ?) > 0`, []any{"," + string(f.Source) + ","}},
+		{!f.Exe.IsZero(), `EXISTS (SELECT 1 FROM finding_exes x WHERE x.finding = f.id AND x.dev = ? AND x.ino = ?)`,
+			[]any{u64col(f.Exe.Dev), u64col(f.Exe.Ino)}},
+		{f.Resource != "", `EXISTS (SELECT 1 FROM finding_resources r WHERE r.finding = f.id AND r.resource = ?)`,
+			[]any{f.Resource}},
+		{f.Verdict != nil, `COALESCE(v.verdict, '') = ?`, []any{verdict}},
+		{f.Group != nil, `k.detector = ? AND k.exe_dev = ? AND k.exe_ino = ?`,
+			[]any{group.Detector, u64col(group.Exe.Dev), u64col(group.Exe.Ino)}},
 	})
-	if filter.Severity != "" && filter.Severity.Rank() == 0 {
-		return nil, fmt.Errorf("unknown severity %q", filter.Severity)
+	return where, args, nil
+}
+
+// after narrows where to what the list shows below finding f.Before.
+func (s *DB) after(ctx context.Context, f *FindingFilter, where string, args []any,
+) (narrowed string, bound []any, err error) {
+	var (
+		wall  int64
+		score float64
+	)
+	err = s.db.QueryRowContext(ctx, `SELECT f.wall, `+findingScore+findingRows+` WHERE f.id = ?`, f.Before).Scan(&wall, &score)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, fmt.Errorf("finding %d: %w", f.Before, ErrNotFound)
 	}
-	body := findingBody
+	if err != nil {
+		return "", nil, err
+	}
+	below, key := `(f.wall, f.id) < (?, ?)`, []any{wall, f.Before}
+	if f.ByScore {
+		below, key = `(`+findingScore+`, f.wall, f.id) < (?, ?, ?)`, []any{score, wall, f.Before}
+	}
+	if where == "" {
+		return " WHERE " + below, key, nil
+	}
+	return where + " AND " + below, append(args, key...), nil
+}
+
+// Findings lists findings, newest first unless ByScore. Severity is a minimum; Exe and Resource match
+// any record the finding cites.
+func (s *DB) Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding, error) { //nolint:gocritic // Store signature
+	where, args, err := filter.where()
+	if err != nil {
+		return nil, err
+	}
+	if filter.Before != 0 {
+		if where, args, err = s.after(ctx, &filter, where, args); err != nil {
+			return nil, err
+		}
+	}
+	body, order := findingBody, newestFirst
 	if filter.Summary {
 		body = findingSummary
 	}
-	stmt := findingSelect(body) + where + ` ORDER BY f.wall DESC, f.id DESC` //nolint:gosec // see joinConds
-	if filter.Limit > 0 {
-		stmt += ` LIMIT ` + strconv.Itoa(filter.Limit)
+	if filter.ByScore {
+		order = highestFirst
 	}
+	// The ids first: sorting would carry every selected finding's body.
+	page := `SELECT f.id` + findingRows + where + order
+	if filter.Limit > 0 {
+		page += ` LIMIT ` + strconv.Itoa(filter.Limit)
+	}
+	return s.scanFindings(ctx, findingSelect(body)+` WHERE f.id IN (`+page+`)`+order, args...)
+}
+
+func (s *DB) scanFindings(ctx context.Context, stmt string, args ...any) ([]*doc.Finding, error) {
 	rows, err := s.db.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err

@@ -121,8 +121,7 @@ func limit(req *wire.Request, def int, resp *wire.Response) int {
 }
 
 func moreNote(n int, what string) string {
-	return "truncated: showing the first " + strconv.Itoa(n) + " " + what +
-		", more match (narrow the query or raise the limit)"
+	return "truncated to the first " + strconv.Itoa(n) + " " + what + ", more match"
 }
 
 func encodedSize(resp *wire.Response) (int, error) {
@@ -131,7 +130,7 @@ func encodedSize(resp *wire.Response) (int, error) {
 }
 
 // fit cuts resp's list (n items, cut(k) keeps the first k) until it encodes within the budget,
-// noting the cut. A single item that does not fit is an error.
+// noting the cut unless what is "". A single item that does not fit is an error.
 func (s *Service) fit(resp *wire.Response, n int, what string, cut func(k int)) error {
 	for k := n; ; {
 		size, err := encodedSize(resp)
@@ -139,7 +138,7 @@ func (s *Service) fit(resp *wire.Response, n int, what string, cut func(k int)) 
 			return err
 		}
 		if size <= s.budget {
-			if k < n {
+			if k < n && what != "" {
 				resp.Notes = append(resp.Notes, fitNote(k, what))
 			}
 			return nil
@@ -164,36 +163,71 @@ func checkSeverity(sev doc.Severity) error {
 	return refuse("unknown severity %q", sev)
 }
 
-// findings lists findings newest first, narrowed by the request's filters. They are summaries, without
-// their activity: a few large findings would fill the frame. OpFinding returns a whole one.
+// findings answers one page of the findings the request's filters select, and how many they select
+// in all. They are summaries, without their activity: a few large findings would fill the frame.
+// OpFinding returns a whole one.
 func (s *Service) findings(ctx context.Context, req *wire.Request) (*wire.Response, error) {
-	if err := checkSeverity(req.Severity); err != nil {
+	if err := checkFindingsQuery(req); err != nil {
 		return nil, err
+	}
+	filter := store.FindingFilter{Dataset: req.Dataset, Since: req.Since, Severity: req.Severity, Source: req.Source,
+		Exe: req.Exe, Resource: req.Resource, Verdict: req.VerdictFilter, Group: req.Group}
+	tally, err := s.st.TallyFindings(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	resp := &wire.Response{Tally: &tally}
+	lim := limit(req, defaultFindingLimit, resp)
+	if req.Grouped {
+		return s.findingGroups(ctx, filter, lim, resp)
+	}
+	filter.Limit, filter.Before, filter.ByScore, filter.Summary = lim+1, req.Before, req.Sort == wire.SortScore, true
+	fs, err := s.st.Findings(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	cut := func(k int) { resp.Findings, resp.More = fs[:k], k < len(fs) }
+	n := min(len(fs), lim)
+	cut(n)
+	return resp, s.fit(resp, n, "", cut)
+}
+
+func (s *Service) findingGroups(ctx context.Context, filter store.FindingFilter, lim int, //nolint:gocritic // store's filter
+	resp *wire.Response,
+) (*wire.Response, error) {
+	gs, total, err := s.st.FindingGroups(ctx, filter, lim)
+	if err != nil {
+		return nil, err
+	}
+	resp.GroupTotal = total
+	cut := func(k int) { resp.Groups, resp.More = gs[:k], k < total }
+	cut(len(gs))
+	return resp, s.fit(resp, len(gs), "", cut)
+}
+
+func checkFindingsQuery(req *wire.Request) error {
+	if err := checkSeverity(req.Severity); err != nil {
+		return err
 	}
 	switch req.Source {
 	case "", doc.SourceRule, doc.SourceModel:
 	default:
-		return nil, refuse("unknown source %q", req.Source)
+		return refuse("unknown source %q", req.Source)
 	}
-	if req.VerdictFilter != nil {
-		if err := checkVerdict(*req.VerdictFilter); err != nil {
-			return nil, err
-		}
+	switch req.Sort {
+	case "", wire.SortScore:
+	default:
+		return refuse("unknown sort %q", req.Sort)
 	}
-	resp := &wire.Response{}
-	lim := limit(req, defaultFindingLimit, resp)
-	fs, err := s.st.Findings(ctx, store.FindingFilter{Dataset: req.Dataset, Since: req.Since,
-		Severity: req.Severity, Source: req.Source, Exe: req.Exe, Resource: req.Resource,
-		Verdict: req.VerdictFilter, Limit: lim + 1, Summary: true})
-	if err != nil {
-		return nil, err
+	switch {
+	case req.Before < 0:
+		return refuse("bad finding id %d", req.Before)
+	case req.Before > 0 && req.Grouped:
+		return refuse("groups have no page to go on from")
+	case req.VerdictFilter != nil:
+		return checkVerdict(*req.VerdictFilter)
 	}
-	if len(fs) > lim {
-		fs = fs[:lim]
-		resp.Notes = append(resp.Notes, moreNote(lim, "findings"))
-	}
-	resp.Findings = fs
-	return resp, s.fit(resp, len(fs), "findings", func(k int) { resp.Findings = fs[:k] })
+	return nil
 }
 
 func (s *Service) finding(ctx context.Context, id int64) (*wire.Response, error) {

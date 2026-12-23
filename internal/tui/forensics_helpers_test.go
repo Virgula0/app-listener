@@ -109,7 +109,7 @@ func fListFindings() []*doc.Finding {
 		Sources: []doc.Source{doc.SourceModel}, Title: "model finding", Episode: graph.Episode{Start: ft0 - 10*fms}}
 	c := &doc.Finding{ID: 3, Dataset: "ds1", Severity: doc.SeverityLow, Score: 0.2,
 		Sources: []doc.Source{doc.SourceModel}, Title: "old finding", Episode: graph.Episode{Start: ft0 - 20*fms}}
-	return []*doc.Finding{c, a, b}
+	return []*doc.Finding{a, b, c}
 }
 
 // stealerDaemon answers like the daemon over the fixture; tests override single ops.
@@ -118,7 +118,11 @@ func stealerDaemon() *fakeForensics {
 	c.reply = func(req *wire.Request) (*wire.Response, error) {
 		switch req.Op {
 		case wire.OpFindingsLs:
-			return &wire.Response{Findings: fListFindings()}, nil
+			fs := fListFindings()
+			if req.Sort == wire.SortScore {
+				fs = []*doc.Finding{fs[1], fs[2], fs[0]}
+			}
+			return &wire.Response{Findings: fs}, nil
 		case wire.OpFinding:
 			return &wire.Response{Finding: fStealerFinding()}, nil
 		case wire.OpVerdict:

@@ -17,9 +17,9 @@ import (
 // results come back as these messages and only Update touches the model.
 type (
 	fListMsg struct {
-		items []*doc.Finding
-		notes []string
-		err   error
+		at   view.Fetch
+		page *view.Page
+		err  error
 	}
 	fPageMsg struct {
 		page  *fpage
@@ -36,11 +36,23 @@ type (
 	}
 )
 
-func (m *forensicsModel) loadList() tea.Cmd {
+// loadList loads the list from its top.
+func (m *forensicsModel) loadList() tea.Cmd { return m.fetchList("loading findings", m.list.First()) }
+
+// loadMore loads the next page once the cursor is near the end of what is listed.
+func (m *forensicsModel) loadMore() tea.Cmd {
+	at, ok := m.list.Next(m.listCursor)
+	if !ok {
+		return nil
+	}
+	return m.fetchList("loading more findings", at)
+}
+
+func (m *forensicsModel) fetchList(label string, at view.Fetch) tea.Cmd {
 	s, f := m.s, m.filter
-	return m.begin("loading findings", func() tea.Msg {
-		items, notes, err := s.List(f)
-		return fListMsg{items: items, notes: notes, err: err}
+	return m.begin(label, func() tea.Msg {
+		page, err := s.List(f, at)
+		return fListMsg{at: at, page: page, err: err}
 	})
 }
 

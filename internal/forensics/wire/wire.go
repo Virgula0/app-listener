@@ -78,13 +78,20 @@ type Request struct {
 	IDs []int64 `json:"ids,omitempty"`
 
 	// Since, Severity (a minimum), Source, Exe, Resource and VerdictFilter narrow OpFindingsLs.
-	Since         time.Time          `json:"since,omitzero"`
-	Severity      doc.Severity       `json:"severity,omitempty"`
-	Source        doc.Source         `json:"source,omitempty"`
-	Exe           forensics.InodeKey `json:"exe,omitzero"`
-	Resource      string             `json:"resource,omitempty"`
-	VerdictFilter *doc.Verdict       `json:"verdict_filter,omitempty"`
-	Limit         int                `json:"limit,omitempty"`
+	Since    time.Time          `json:"since,omitzero"`
+	Severity doc.Severity       `json:"severity,omitempty"`
+	Source   doc.Source         `json:"source,omitempty"`
+	Exe      forensics.InodeKey `json:"exe,omitzero"`
+	Resource string             `json:"resource,omitempty"`
+	// omitzero: omitempty would drop the filter for unmarked findings, a pointer to "".
+	VerdictFilter *doc.Verdict `json:"verdict_filter,omitzero"`
+	Limit         int          `json:"limit,omitempty"`
+	// Before continues an OpFindingsLs list after that finding (the last one listed), in the order Sort
+	// names: "" newest first, or SortScore. Grouped lists the groups instead; Group narrows to one.
+	Before  int64           `json:"before,omitempty"`
+	Sort    string          `json:"sort,omitempty"`
+	Grouped bool            `json:"grouped,omitempty"`
+	Group   *store.GroupKey `json:"group,omitzero"`
 	// Format is OpReport's html | csv | json | yaml; the client writes the bytes (safeio).
 	Format string `json:"format,omitempty"`
 	// Snapshot is a sealed segment's hash, or 8 or more digits of it, or a dataset's name or id (its
@@ -98,6 +105,9 @@ type Request struct {
 	// Progress asks for PROGRESS frames while a long op runs (each one also restarts the deadline).
 	Progress bool `json:"progress,omitempty"`
 }
+
+// SortScore lists the findings with the highest score first.
+const SortScore = "score"
 
 // Activity is what the collector is doing with one dataset (dataset ls's STATUS column).
 type Activity struct {
@@ -159,13 +169,19 @@ const (
 
 // Response is one server frame.
 type Response struct {
-	Dataset  *store.Dataset     `json:"dataset,omitempty"`
-	Datasets []store.Dataset    `json:"datasets,omitempty"`
-	Segment  *store.Segment     `json:"segment,omitempty"`
-	Findings []*doc.Finding     `json:"findings,omitempty"`
-	Finding  *doc.Finding       `json:"finding,omitempty"`
-	Graph    *graph.Graph       `json:"graph,omitempty"`
-	Records  []forensics.Record `json:"records,omitempty"`
+	Dataset  *store.Dataset  `json:"dataset,omitempty"`
+	Datasets []store.Dataset `json:"datasets,omitempty"`
+	Segment  *store.Segment  `json:"segment,omitempty"`
+	Findings []*doc.Finding  `json:"findings,omitempty"`
+	Finding  *doc.Finding    `json:"finding,omitempty"`
+	// Tally counts every finding OpFindingsLs's filters select; More says the answer leaves some out.
+	// Groups answers a grouped one, out of GroupTotal.
+	Tally      *store.Tally         `json:"tally,omitempty"`
+	More       bool                 `json:"more,omitempty"`
+	Groups     []store.FindingGroup `json:"groups,omitempty"`
+	GroupTotal int                  `json:"group_total,omitempty"`
+	Graph      *graph.Graph         `json:"graph,omitempty"`
+	Records    []forensics.Record   `json:"records,omitempty"`
 	// Report is OpReport's rendered document.
 	Report []byte   `json:"report,omitempty"`
 	Notes  []string `json:"notes,omitempty"`

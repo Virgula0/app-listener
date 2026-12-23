@@ -161,3 +161,14 @@ func TestFrame_ProgressOnlyWhenAsked(t *testing.T) {
 		t.Fatalf("unrequested PROGRESS: %v, want ErrFrame", err)
 	}
 }
+
+func TestRequest_KeepsUnmarkedFilter(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteRequest(&buf, &Request{Op: OpFindingsLs, VerdictFilter: new(doc.VerdictNone)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadRequest(bufio.NewReader(&buf))
+	if err != nil || got.VerdictFilter == nil || *got.VerdictFilter != doc.VerdictNone {
+		t.Fatalf("%+v, %v: unmarked became no filter", got, err)
+	}
+}

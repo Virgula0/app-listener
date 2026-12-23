@@ -167,7 +167,7 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			name: "findings ls filtered",
 			args: []string{"findings", "ls", "--since", "2026-12-01", "--severity", "high"},
 			want: wire.Request{
-				Op: wire.OpFindingsLs, Severity: doc.SeverityHigh,
+				Op: wire.OpFindingsLs, Severity: doc.SeverityHigh, Limit: 100,
 				Since: time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).UTC(),
 			},
 			resp: wire.Response{Findings: []*doc.Finding{
@@ -206,13 +206,13 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 		{
 			name:   "findings since a span ago",
 			args:   []string{"findings", "ls", "--since", "7d"},
-			want:   wire.Request{Op: wire.OpFindingsLs, Since: testNow.Add(-7 * 24 * time.Hour)},
+			want:   wire.Request{Op: wire.OpFindingsLs, Limit: 100, Since: testNow.Add(-7 * 24 * time.Hour)},
 			stdout: "no findings\n",
 		},
 		{
 			name:   "findings since RFC 3339",
 			args:   []string{"findings", "ls", "--since", "2026-12-18T10:00:00+02:00"},
-			want:   wire.Request{Op: wire.OpFindingsLs, Since: time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)},
+			want:   wire.Request{Op: wire.OpFindingsLs, Limit: 100, Since: time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)},
 			stdout: "no findings\n",
 		},
 		{
@@ -238,6 +238,97 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 			require.Equal(t, tc.stderr, stderr)
 		})
 	}
+}
+
+// pagedDaemon answers findings_ls over total findings, newest (highest id) first, at most cut a page.
+func pagedDaemon(total, cut int) func(*wire.Request) (*wire.Response, string) {
+	return func(req *wire.Request) (*wire.Response, string) {
+		top := int64(total)
+		if req.Before != 0 {
+			top = req.Before - 1
+		}
+		resp := &wire.Response{Tally: &store.Tally{Total: total,
+			Severities: map[doc.Severity]int{doc.SeverityHigh: 2, doc.SeverityLow: total - 2}}}
+		for id := top; id > 0 && len(resp.Findings) < min(req.Limit, cut); id-- {
+			resp.Findings = append(resp.Findings, &doc.Finding{ID: id, Severity: doc.SeverityLow})
+		}
+		resp.More = int64(len(resp.Findings)) < top
+		return resp, ""
+	}
+}
+
+func TestFindingsLs_Paging(t *testing.T) {
+	cases := []struct {
+		name   string
+		args   []string
+		cut    int
+		rows   int
+		reqs   int
+		stderr string
+	}{
+		{"default", nil, 1000, 100, 1,
+			"100 of 2500 findings (2 high, 2498 low). Older: --before 2401. Everything: --all\n"},
+		{"before", []string{"--before", "51"}, 1000, 50, 1, ""},
+		{"limit over a page", []string{"--limit", "1500"}, 1000, 1500, 2,
+			"1500 of 2500 findings (2 high, 2498 low). Older: --before 1001. Everything: --all\n"},
+		{"limit reached exactly", []string{"--limit", "2500"}, 1000, 2500, 3, ""},
+		{"all", []string{"--all"}, 1000, 2500, 3, ""},
+		// The daemon answers fewer when they don't fit one frame.
+		{"all, cut to the frame", []string{"--all"}, 700, 2500, 4, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := stubSystem(t, pagedDaemon(2500, tc.cut))
+			stdout, stderr, err := runCmd(append([]string{"findings", "ls"}, tc.args...)...)
+			require.NoError(t, err)
+			require.Len(t, d.wait(), tc.reqs)
+			require.Equal(t, 1, d.prompts)
+			require.Equal(t, tc.rows+1, strings.Count(stdout, "\n"))
+			require.Equal(t, tc.stderr, stderr)
+		})
+	}
+}
+
+func TestFindingsLs_FilterFlags(t *testing.T) {
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &wire.Response{}, "" })
+	_, _, err := runCmd("findings", "ls", "--dataset", "d1", "--source", "model", "--verdict", "unmarked", "--limit", "7")
+	require.NoError(t, err)
+	none := doc.VerdictNone
+	require.Equal(t, []*wire.Request{{Op: wire.OpFindingsLs, Dataset: "d1", Source: doc.SourceModel,
+		VerdictFilter: &none, Limit: 7}}, d.wait())
+
+	for _, bad := range [][]string{{"--source", "x"}, {"--verdict", "x"}, {"--limit", "0"}, {"--before", "0"},
+		{"--all", "--limit", "5"}, {"--group", "--before", "5"}} {
+		d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &wire.Response{}, "" })
+		_, _, err := runCmd(append([]string{"findings", "ls"}, bad...)...)
+		require.Error(t, err, "%q", bad)
+		require.Zero(t, d.prompts, "%q asked for the password", bad)
+	}
+}
+
+func TestFindingsLs_Group(t *testing.T) {
+	last := time.Date(2026, 12, 18, 22, 5, 1, 0, time.Local)
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) {
+		return &wire.Response{More: true, GroupTotal: 3, Tally: &store.Tally{Total: 9}, Groups: []store.FindingGroup{
+			{Key: store.GroupKey{Detector: "bypass-classes", Exe: forensics.InodeKey{Dev: 259, Ino: 1838}},
+				IDs: []int64{211, 212, 213, 216, 218, 219}, Unmarked: 4, Severity: doc.SeverityHigh, Last: last.UnixNano(),
+				Newest: &doc.Finding{Title: "no\x1bde: read"}},
+			{IDs: []int64{7}, Severity: doc.SeverityLow, Last: last.UnixNano(), Newest: &doc.Finding{Title: "sh: read"}},
+		}}, ""
+	})
+	stdout, stderr, err := runCmd("findings", "ls", "--group")
+	require.NoError(t, err)
+	require.Equal(t, []*wire.Request{{Op: wire.OpFindingsLs, Grouped: true, Limit: 100}}, d.wait())
+	at := last.Format(time.DateTime)
+	require.Equal(t, []string{
+		"FINDINGS|UNMARKED|SEVERITY|SCORE|LAST|RULE|DEV:INO|NEWEST|IDS",
+		"6|4|high|-|" + at + "|bypass-classes|259:1838|no?de: read|211..213,216,218..219",
+		"1|0|low|-|" + at + "|-|-|sh: read|7",
+	}, columns(stdout))
+	require.Equal(t, "2 of 3 groups of 9 findings. Everything: --all\n", stderr)
+	ids, err := parseFindingIDs("211..213,216,218..219")
+	require.NoError(t, err)
+	require.Equal(t, []int64{211, 212, 213, 216, 218, 219}, ids, "verdict reads the ids back")
 }
 
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)

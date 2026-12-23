@@ -83,7 +83,7 @@ func TestForensicsCmd_Tree(t *testing.T) {
 
 	flags := map[string][]string{
 		"dataset start":  {"name", "retention"},
-		"findings ls":    {"since", "severity"},
+		"findings ls":    {"since", "severity", "dataset", "source", "verdict", "limit", "all", "before", "group"},
 		"model review":   {"top"},
 		"model train":    {"name", "exclude"},
 		"report finding": {"format", "output"},

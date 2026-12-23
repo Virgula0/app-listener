@@ -72,6 +72,9 @@ func (m *forensicsModel) titleText() string {
 	p := m.page()
 	if p == nil {
 		title += ": findings"
+		if g := m.list.Group(); g != nil {
+			title += " like " + view.FindingTitle(g.Newest)
+		}
 		if m.filterText != "" {
 			title += " [" + m.filterText + "]"
 		}
@@ -88,7 +91,7 @@ func (m *forensicsModel) titleText() string {
 func (m *forensicsModel) tabsText() string {
 	p := m.page()
 	if p == nil {
-		return fTabOnStyle.Render("findings") + fTabStyle.Render(fmt.Sprintf("  sorted by %s", sortName(m)))
+		return m.listTabs()
 	}
 	parts := make([]string, len(p.panes))
 	for i, k := range p.panes {
@@ -101,11 +104,15 @@ func (m *forensicsModel) tabsText() string {
 	return strings.Join(parts, "  ")
 }
 
-func sortName(m *forensicsModel) string {
-	if m.list.Sort() == view.SortTime {
-		return "time"
+func (m *forensicsModel) listTabs() string {
+	name, order := "findings", "newest first"
+	switch {
+	case m.list.ShowsGroups():
+		name, order = "groups", "most severe first"
+	case m.list.Sort() == view.SortScore:
+		order = "highest score first"
 	}
-	return "score"
+	return fTabOnStyle.Render(name) + fTabStyle.Render("  "+order+"  "+m.list.Summary())
 }
 
 func (m *forensicsModel) renderBody(b *strings.Builder) {
@@ -185,7 +192,14 @@ func (m *forensicsModel) helpText() string {
 		if m.s.ReadOnly() {
 			export = ""
 		}
-		return "up/down move  enter open  s sort  / filter  r reload  m models" + export + quit
+		group := "g group repeats"
+		switch {
+		case m.list.Group() != nil:
+			group = "esc all groups  g ungroup"
+		case m.list.Grouped():
+			group = "g ungroup"
+		}
+		return "up/down move  enter open  s sort  " + group + "  / filter  r reload  m models" + export + quit
 	case p.panes[p.pane] == paneTree:
 		return "enter toggle/drill  space toggle  +/- expand/collapse all  p pivot  tab pane  esc back" + actions + quit
 	case p.panes[p.pane] == paneExplain:

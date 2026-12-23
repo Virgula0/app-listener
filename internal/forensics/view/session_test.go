@@ -8,23 +8,26 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
 func TestSession_ListSendsFilter(t *testing.T) {
 	benign := doc.VerdictBenign
 	c := &fakeClient{reply: func(*wire.Request) (*wire.Response, error) {
-		return &wire.Response{Findings: []*doc.Finding{{ID: 1}}, Notes: []string{"more"}}, nil
+		return &wire.Response{Findings: []*doc.Finding{{ID: 1}}, More: true, Notes: []string{"note"}}, nil
 	}}
 	since := time.Unix(0, t0)
 	f := Filter{Dataset: "d", Since: since, Severity: doc.SeverityHigh, Source: doc.SourceRule,
 		Exe: exeNode, Resource: "ssh", Verdict: &benign}
-	fs, notes, err := NewSession(c, false).List(f)
-	if err != nil || len(fs) != 1 || !reflect.DeepEqual(notes, []string{"more"}) {
-		t.Fatalf("list: %v %v %v", fs, notes, err)
+	group := &store.GroupKey{Detector: "read", Exe: exeNode}
+	page, err := NewSession(c, false).List(f, Fetch{Sort: SortScore, Before: 9, Group: group})
+	if err != nil || len(page.Findings) != 1 || !page.More || !reflect.DeepEqual(page.Notes, []string{"note"}) {
+		t.Fatalf("list: %+v %v", page, err)
 	}
 	want := &wire.Request{Op: wire.OpFindingsLs, Dataset: "d", Since: since, Severity: doc.SeverityHigh,
-		Source: doc.SourceRule, Exe: exeNode, Resource: "ssh", VerdictFilter: &benign, Limit: ListLimit}
+		Source: doc.SourceRule, Exe: exeNode, Resource: "ssh", VerdictFilter: &benign, Limit: PageSize,
+		Sort: wire.SortScore, Before: 9, Group: group}
 	if !reflect.DeepEqual(c.reqs, []*wire.Request{want}) {
 		t.Fatalf("sent %+v, want %+v", c.reqs[0], want)
 	}

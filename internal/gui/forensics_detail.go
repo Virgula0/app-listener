@@ -222,7 +222,9 @@ func (p *forensicsPage) sendVerdict(v doc.Verdict) {
 			return
 		}
 		p.list.Replace(f)
-		p.findings.selected = p.curIndex()
+		if !p.list.ShowsGroups() {
+			p.findings.selected = p.curIndex()
+		}
 		p.findings.Refresh()
 		if p.cur != nil && p.cur.ID == f.ID {
 			p.cur.Verdict = f.Verdict
@@ -293,6 +295,9 @@ func (p *forensicsPage) datasetToExport() string {
 	}
 	if items := p.list.Items(); len(items) > 0 {
 		return items[0].Dataset
+	}
+	if gs := p.list.Groups(); len(gs) > 0 {
+		return gs[0].Newest.Dataset
 	}
 	return ""
 }

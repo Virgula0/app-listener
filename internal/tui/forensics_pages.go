@@ -192,8 +192,7 @@ func recordLine(e *view.EventRow) string {
 	return sanitizeTerminalText(strings.Join(cols, "  "))
 }
 
-func listLine(f *doc.Finding) string {
-	r := view.ListRowOf(f)
+func listLine(r view.ListRow) string { //nolint:gocritic // a row, formatted once
 	return sanitizeTerminalText(fmt.Sprintf("#%-6d %-19s %-8s %-6s %-10s %-9s %s",
 		r.ID, cmp.Or(r.Time, "-"), r.Severity, r.Score, r.Sources, r.Verdict, r.Title))
 }
@@ -203,10 +202,12 @@ func (m *forensicsModel) paneLines() (lines []string, cursor int) {
 	if p := m.page(); p != nil {
 		return p.lines(), p.cursor[p.panes[p.pane]]
 	}
-	items := m.list.Items()
-	out := make([]string, len(items))
-	for i, f := range items {
-		out[i] = listLine(f)
+	out := make([]string, 0, m.list.Len())
+	for i := range m.list.Groups() {
+		out = append(out, listLine(view.GroupRowOf(&m.list.Groups()[i])))
+	}
+	for _, f := range m.list.Items() {
+		out = append(out, listLine(view.ListRowOf(f)))
 	}
 	return out, m.listCursor
 }

@@ -1,12 +1,14 @@
 package view
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 )
 
 func listIDs(l *List) []int64 {
@@ -21,21 +23,114 @@ func finding(id int64, start int64, score float64) *doc.Finding {
 	return &doc.Finding{ID: id, Score: score, Episode: graph.Episode{Start: start}}
 }
 
-func TestList_Sort(t *testing.T) {
+func pageOf(more bool, fs ...*doc.Finding) *Page {
+	return &Page{Findings: fs, More: more, Tally: &store.Tally{Total: 100, Severities: map[doc.Severity]int{doc.SeverityLow: 100}}}
+}
+
+func TestList_PagesInTheDaemonsOrder(t *testing.T) {
 	l := &List{}
-	l.Set([]*doc.Finding{finding(1, t0, 0.5), finding(2, t0+ms, 0), finding(3, t0+2*ms, 0.5)})
-	if got := listIDs(l); !slices.Equal(got, []int64{3, 2, 1}) {
-		t.Fatalf("by time: %v", got)
-	}
 	l.SetSort(SortScore)
-	if got := listIDs(l); !slices.Equal(got, []int64{3, 1, 2}) {
-		t.Fatalf("by score then time: %v", got)
+	first := l.First()
+	if first.Sort != SortScore || first.Before != 0 {
+		t.Fatalf("first %+v", first)
+	}
+	if _, ok := l.Next(0); ok {
+		t.Fatal("asked for a second page before the first came")
+	}
+	l.Take(first, pageOf(true, finding(1, t0, 0.5), nil, finding(3, t0+ms, 0.1)), nil)
+	next, ok := l.Next(1)
+	if !ok || next.Before != 3 || next.Sort != SortScore {
+		t.Fatalf("next %+v %v", next, ok)
+	}
+	if _, ok := l.Next(1); ok {
+		t.Fatal("asked for the same page twice")
+	}
+	l.Take(next, pageOf(true, finding(3, t0+ms, 0.1), finding(2, t0+2*ms, 0)), nil)
+	if got := listIDs(l); !slices.Equal(got, []int64{1, 3, 2}) {
+		t.Fatalf("list %v", got)
+	}
+	if got := l.Summary(); got != "3 of 100 findings (100 low)" {
+		t.Fatalf("summary %q", got)
+	}
+	next, _ = l.Next(2)
+	l.Take(next, pageOf(true, finding(2, t0, 0)), nil) // nothing new: asking again would never end
+	if _, ok := l.Next(2); ok {
+		t.Fatal("a page without anything new did not end the list")
+	}
+}
+
+func TestList_NextOnlyNearTheEnd(t *testing.T) {
+	l := &List{}
+	fs := make([]*doc.Finding, PageSize)
+	for i := range fs {
+		fs[i] = finding(int64(PageSize-i), t0, 0)
+	}
+	l.Take(l.First(), pageOf(true, fs...), nil)
+	if _, ok := l.Next(10); ok {
+		t.Fatal("loads more from the top of a page")
+	}
+	if _, ok := l.Next(PageSize - nextMargin); !ok {
+		t.Fatal("loads nothing near the end")
+	}
+}
+
+func TestList_DropsStaleAnswersAndStopsOnError(t *testing.T) {
+	l := &List{}
+	old := l.First()
+	l.Take(l.First(), pageOf(true, finding(5, t0, 0)), nil)
+	if l.Take(old, pageOf(false, finding(9, t0, 0)), nil) || !slices.Equal(listIDs(l), []int64{5}) {
+		t.Fatalf("a replaced request's answer was kept: %v", listIDs(l))
+	}
+	next, _ := l.Next(0)
+	if !l.Take(next, nil, errors.New("gone")) || len(l.Items()) != 1 {
+		t.Fatal("an error lost the loaded findings")
+	}
+	if _, ok := l.Next(0); ok {
+		t.Fatal("retries a failed page on every move")
+	}
+	next = l.First()
+	l.SetGrouped(true)
+	if l.Take(next, pageOf(false, finding(9, t0, 0)), nil) {
+		t.Fatal("findings answered into the groups")
+	}
+}
+
+func TestList_Groups(t *testing.T) {
+	l := &List{}
+	l.SetGrouped(true)
+	key := store.GroupKey{Detector: "read", Exe: exeNode}
+	newest := finding(8, t0, 0)
+	newest.Title = "node: read"
+	page := pageOf(false)
+	page.GroupTotal, page.Groups = 1, []store.FindingGroup{{Key: key, IDs: []int64{4, 8, 9}, Unmarked: 3, Similar: 2,
+		Severity: doc.SeverityHigh, Last: t0, Newest: newest}}
+	at := l.First()
+	if !at.Grouped || at.Group != nil {
+		t.Fatalf("groups asked for with %+v", at)
+	}
+	l.Take(at, page, nil)
+	if got := l.Summary(); got != "1 group of 100 findings (100 low)" {
+		t.Fatalf("summary %q", got)
+	}
+	marked := *newest
+	marked.Verdict = doc.VerdictBenign
+	l.Replace(&marked)
+	r := GroupRowOf(&l.Groups()[0])
+	if r.Title != "3x (+2 similar) node: read" || r.Severity != "high" || r.Verdict != "2 unmarked" {
+		t.Fatalf("row %+v", r)
+	}
+	l.OpenGroup(0)
+	if at = l.First(); at.Grouped || at.Group == nil || *at.Group != key {
+		t.Fatalf("group opened with %+v", at)
+	}
+	if !l.CloseGroup() || !l.ShowsGroups() || l.CloseGroup() {
+		t.Fatal("closing the group did not go back to the groups, once")
 	}
 }
 
 func TestList_ReplaceKeepsPosition(t *testing.T) {
 	l := &List{}
-	l.Set([]*doc.Finding{finding(1, t0, 0), finding(2, t0+ms, 0)})
+	l.Take(l.First(), pageOf(false, finding(2, t0+ms, 0), finding(1, t0, 0)), nil)
 	l.Replace(&doc.Finding{ID: 1, Episode: graph.Episode{Start: t0}, Verdict: doc.VerdictBenign})
 	if got := listIDs(l); !slices.Equal(got, []int64{2, 1}) || l.Items()[1].Verdict != doc.VerdictBenign {
 		t.Fatalf("after replace: %v %+v", got, l.Items()[1])

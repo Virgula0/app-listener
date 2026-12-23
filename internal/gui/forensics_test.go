@@ -19,6 +19,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
@@ -27,8 +28,12 @@ import (
 type forensicsLink struct {
 	*fakeLink
 	finding *doc.Finding
-	closes  int
+	// more: a second page follows the first.
+	more   bool
+	closes int
 }
+
+var snapGroup = store.GroupKey{Detector: "secret-then-new-endpoint", Exe: forensics.InodeKey{Dev: 259, Ino: 1838}}
 
 func (f *forensicsLink) Close() {
 	f.mu.Lock()
@@ -56,6 +61,23 @@ func (f *forensicsLink) Call(req *editbackend.Request) (editbackend.Message, err
 			"python3: stat x12 of /home/alice/.gnupg", doc.VerdictBenign
 		second.Episode.Start -= int64(time.Hour)
 		resp.Findings = []*doc.Finding{f.finding, &second}
+		resp.Tally = &store.Tally{Total: 2, Severities: map[doc.Severity]int{f.finding.Severity: 1, doc.SeverityMedium: 1},
+			Datasets: []string{f.finding.Dataset}}
+		switch {
+		case fr.Grouped:
+			resp.Findings, resp.GroupTotal = nil, 2
+			resp.Groups = []store.FindingGroup{
+				{Key: snapGroup, IDs: []int64{4790, 4821}, Unmarked: 1, Severity: doc.SeverityHigh, Last: second.Episode.Start,
+					Newest: f.finding},
+				{IDs: []int64{4790}, Severity: doc.SeverityMedium, Last: second.Episode.Start, Newest: &second},
+			}
+		case fr.Before != 0:
+			third := second
+			third.ID = 4700
+			resp.Findings, resp.Tally.Total = []*doc.Finding{&third}, 3
+		case f.more:
+			resp.More, resp.Tally.Total = true, 3
+		}
 	case wire.OpFinding:
 		resp.Finding = f.finding
 	case wire.OpRecords:
@@ -224,8 +246,8 @@ func TestForensicsPage_SortAndFilters(t *testing.T) {
 	s, p := forensicsShell(t, link)
 	openSession(t, s, p)
 	p.sortSel.SetSelected(sortLabels[1])
-	if p.list.Sort() != 1 {
-		t.Fatal("sort select did not reorder the list")
+	if fr := link.lastFrame(wire.OpFindingsLs); p.list.Sort() != view.SortScore || fr.Sort != wire.SortScore {
+		t.Fatalf("the sort select asked for %+v", fr)
 	}
 	n := len(link.forensicsOps())
 	p.sevSel.SetSelected("High or higher")
@@ -251,6 +273,66 @@ func TestForensicsPage_SortAndFilters(t *testing.T) {
 	p.applyFilter()
 	if len(link.forensicsOps()) != n {
 		t.Fatal("an exe path was sent as a filter: identity is dev:ino")
+	}
+}
+
+func TestForensicsPage_LoadsMoreWithTheAppliedFilter(t *testing.T) {
+	link := newForensicsLink()
+	link.more = true
+	s, p := forensicsShell(t, link)
+	openSession(t, s, p) // the first finding is near the end: its page comes with it
+	if got := len(p.list.Items()); got != 3 {
+		t.Fatalf("%d findings, want both pages", got)
+	}
+	p.load()
+	p.resEntry.SetText("typed, not applied")
+	p.loadMore(1)
+	fr := link.lastFrame(wire.OpFindingsLs)
+	if fr.Before != 4790 || fr.Resource != "" {
+		t.Fatalf("next page asked with %+v", fr)
+	}
+	if p.listNote.Text != "3 findings (1 high, 1 medium)" {
+		t.Fatalf("note %q", p.listNote.Text)
+	}
+	n := len(link.forensicsOps())
+	p.loadMore(2)
+	if len(link.forensicsOps()) != n {
+		t.Fatal("asked for a page after the last one")
+	}
+}
+
+func TestForensicsPage_Groups(t *testing.T) {
+	link := newForensicsLink()
+	s, p := forensicsShell(t, link)
+	openSession(t, s, p)
+	p.showList()
+	p.groupBtn.OnTapped()
+	if fr := link.lastFrame(wire.OpFindingsLs); !fr.Grouped || p.list.Len() != 2 || !p.sortSel.Disabled() {
+		t.Fatalf("grouped with %+v: %d rows", fr, p.list.Len())
+	}
+	if c := p.findingCell(0, 1); !strings.HasPrefix(c.text, "2x node read") {
+		t.Fatalf("group row %q", c.text)
+	}
+	p.openRow(0)
+	if fr := link.lastFrame(wire.OpFindingsLs); fr.Group == nil || *fr.Group != snapGroup || !p.groupBar.Visible() ||
+		len(p.list.Items()) != 2 {
+		t.Fatalf("opened a group with %+v", fr)
+	}
+	if bar, filters := p.groupBar.Position().Y, p.sortSel.Position().Y+p.sortSel.Size().Height; bar < filters {
+		t.Fatalf("the group's bar at %v covers the filters, down to %v", bar, filters)
+	}
+	p.closeGroup()
+	if p.groupBar.Visible() || !p.list.ShowsGroups() || p.list.Len() != 2 {
+		t.Fatal("not back on the groups")
+	}
+	p.openRow(1) // a group of one is its finding
+	if fr := link.lastFrame(wire.OpFinding); fr == nil || fr.Finding != 4790 {
+		t.Fatalf("a group of one opened %+v", fr)
+	}
+	p.showList()
+	p.groupBtn.OnTapped()
+	if p.list.Grouped() || len(p.list.Items()) != 2 || p.sortSel.Disabled() {
+		t.Fatal("ungrouping did not bring the findings back")
 	}
 }
 

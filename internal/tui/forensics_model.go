@@ -56,6 +56,8 @@ type forensicsModel struct {
 	filter     view.Filter
 	filterText string
 	listCursor int
+	// groupCursor is where the groups' cursor was when one was opened.
+	groupCursor int
 	// pages stack over the list: a finding, then pivots / drill-downs / evidence opened from it.
 	pages []*fpage
 
@@ -166,17 +168,32 @@ func (m *forensicsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *forensicsModel) onList(msg fListMsg) {
+	if !m.list.Take(msg.at, msg.page, msg.err) {
+		return
+	}
 	if msg.err != nil {
 		m.setStatus("", fmt.Errorf("listing findings: %w", msg.err))
 		return
 	}
-	m.list.Set(msg.items)
-	m.listCursor = min(m.listCursor, max(len(m.list.Items())-1, 0))
-	text := fmt.Sprintf("%d findings", len(m.list.Items()))
-	if len(msg.notes) > 0 {
-		text += "; note: " + strings.Join(msg.notes, "; ")
+	m.listCursor = clampIndex(m.listCursor, m.list.Len())
+	text := ""
+	if len(msg.page.Notes) > 0 {
+		text = "note: " + strings.Join(msg.page.Notes, "; ")
 	}
-	m.setStatus(text, nil)
+	if text != "" || !msg.at.Appends() { // a page loaded on the way down leaves the status alone
+		m.setStatus(text, nil)
+	}
+}
+
+// selected is the finding under the list's cursor, a group's newest one (nil: none).
+func (m *forensicsModel) selected() *doc.Finding {
+	switch {
+	case m.listCursor >= m.list.Len():
+		return nil
+	case m.list.ShowsGroups():
+		return m.list.Groups()[m.listCursor].Newest
+	}
+	return m.list.Items()[m.listCursor]
 }
 
 func (m *forensicsModel) onPage(msg fPageMsg) {
@@ -227,12 +244,12 @@ func (m *forensicsModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if len(m.pages) > 0 {
 			m.pages = m.pages[:len(m.pages)-1]
 			m.setStatus("", nil)
+			return nil
 		}
-		return nil
+		return m.closeGroup()
 	}
 	if delta, ok := m.navDelta(msg); ok {
-		m.move(delta)
-		return nil
+		return m.move(delta)
 	}
 	if p := m.page(); p.onModels() {
 		return m.modelKey(p, msg.String())
@@ -277,18 +294,15 @@ func (m *forensicsModel) navDelta(msg tea.KeyMsg) (int, bool) {
 }
 
 func (m *forensicsModel) listKey(k string) tea.Cmd {
-	items := m.list.Items()
 	switch k {
 	case keyEnter:
-		if m.listCursor < len(items) {
-			return m.loadFinding(items[m.listCursor].ID)
-		}
+		return m.openRow()
 	case "s":
-		if m.list.Sort() == view.SortTime {
-			m.list.SetSort(view.SortScore)
-		} else {
-			m.list.SetSort(view.SortTime)
-		}
+		return m.switchSort()
+	case "g":
+		m.list.SetGrouped(!m.list.Grouped())
+		m.listCursor = 0
+		return m.loadList()
 	case "/":
 		m.openPrompt(promptFilter, "filter: ", m.filterText)
 	case "r":
@@ -301,11 +315,47 @@ func (m *forensicsModel) listKey(k string) tea.Cmd {
 	return nil
 }
 
+// openRow opens the selected finding, or the selected group's findings when it has several.
+func (m *forensicsModel) openRow() tea.Cmd {
+	f := m.selected()
+	if f == nil {
+		return nil
+	}
+	if m.list.ShowsGroups() && len(m.list.Groups()[m.listCursor].IDs) > 1 {
+		m.list.OpenGroup(m.listCursor)
+		m.groupCursor, m.listCursor = m.listCursor, 0
+		return m.loadList()
+	}
+	return m.loadFinding(f.ID)
+}
+
+func (m *forensicsModel) closeGroup() tea.Cmd {
+	if !m.list.CloseGroup() {
+		return nil
+	}
+	m.listCursor = m.groupCursor
+	return m.loadList()
+}
+
+func (m *forensicsModel) switchSort() tea.Cmd {
+	if m.list.ShowsGroups() {
+		m.setStatus("groups are listed most severe first, then largest", nil)
+		return nil
+	}
+	next := view.SortScore
+	if m.list.Sort() == view.SortScore {
+		next = view.SortTime
+	}
+	m.list.SetSort(next)
+	m.listCursor = 0
+	return m.loadList()
+}
+
 // startDatasetExport prompts for the dataset of --dataset, else of the selected finding.
 func (m *forensicsModel) startDatasetExport() {
 	ds := m.filter.Dataset
-	if items := m.list.Items(); ds == "" && m.listCursor < len(items) {
-		ds = items[m.listCursor].Dataset
+	if f := m.selected(); ds == "" && f != nil {
+		ds = f.Dataset
 	}
 	if ds == "" {
 		m.setStatus("", errors.New("no dataset to export: select a finding or pass --dataset"))
@@ -480,7 +530,8 @@ func (m *forensicsModel) applyFilter(text string) tea.Cmd {
 		return nil
 	}
 	f.Dataset = m.opts.Dataset
-	m.filter, m.filterText, m.listCursor = f, text, 0
+	m.filter, m.filterText, m.listCursor, m.groupCursor = f, text, 0, 0
+	m.list.CloseGroup()
 	return m.loadList()
 }
 
@@ -510,14 +561,15 @@ func (m *forensicsModel) export(kind promptKind, value string) tea.Cmd {
 	return m.exportFinding(f.ID, string(fm), path)
 }
 
-func (m *forensicsModel) move(delta int) {
+func (m *forensicsModel) move(delta int) tea.Cmd {
 	p := m.page()
 	if p == nil {
-		m.listCursor = clampIndex(m.listCursor+delta, len(m.list.Items()))
-		return
+		m.listCursor = clampIndex(m.listCursor+delta, m.list.Len())
+		return m.loadMore()
 	}
 	n := len(p.lines())
 	p.cursor[p.panes[p.pane]] = clampIndex(p.cursor[p.panes[p.pane]]+delta, n)
+	return nil
 }
 
 func clampIndex(i, n int) int {

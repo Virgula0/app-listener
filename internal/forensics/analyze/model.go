@@ -107,7 +107,7 @@ func (p *modelPast) note(f *doc.Finding) {
 		return
 	}
 	p.judged[f.Episode.ID] = true
-	k := groupKey{modelDetector(f.Model), modelActor(f)}
+	k := groupKey{f.Model.Detector(), f.ModelActor()}
 	cur, ok := p.groups[k]
 	if !k.exe.IsZero() && (!ok || f.Episode.Start >= cur.start+int64(groupWindow) || f.Severity.Rank() > cur.rank) {
 		p.groups[k] = group{finding: f.ID, start: f.Episode.Start, rank: f.Severity.Rank()}
@@ -136,7 +136,7 @@ func (p *modelPast) save(ctx context.Context, st ModelStore, dataset string, j *
 		detector, rank = doc.DetectorUnscored, doc.SeverityLow.Rank()
 	}
 	opts := explain.Options{Dataset: dataset, Known: func(r *forensics.Record) bool {
-		exe := exeOf(r, j.Episode.Records)
+		exe := doc.ExeOf(r, j.Episode.Records)
 		_, found := p.covering(detector, exe, ep.Start, rank)
 		return found || p.ignored[exe]
 	}}
@@ -146,7 +146,7 @@ func (p *modelPast) save(ctx context.Context, st ModelStore, dataset string, j *
 	} else {
 		f = explain.BuildUnscored(j.Episode, j.Unscored, opts)
 	}
-	actor := modelActor(&f)
+	actor := f.ModelActor()
 	if p.ignored[actor] {
 		return nil, nil
 	}
@@ -194,27 +194,4 @@ func (p *modelPast) attach(ctx context.Context, st ModelStore, f *doc.Finding, j
 	}
 	f.Model = &j.Opinion.Model
 	return st.AttachModel(ctx, f.ID, f.Model, j.Opinion.Score, explain.ModelReasons(j.Episode, j.Opinion, holds))
-}
-
-func modelDetector(m *doc.ModelScore) string {
-	if m.Unscored != "" {
-		return doc.DetectorUnscored
-	}
-	return doc.DetectorModel
-}
-
-// modelActor is the exe a finding only a model raised is about; zero for a rule's.
-func modelActor(f *doc.Finding) forensics.InodeKey {
-	if f.Model == nil || f.Model.About == 0 {
-		return forensics.InodeKey{}
-	}
-	return actingExe([]int64{f.Model.About}, timelineRecords(f))
-}
-
-func timelineRecords(f *doc.Finding) []forensics.Record {
-	recs := make([]forensics.Record, len(f.Timeline))
-	for i := range f.Timeline {
-		recs[i] = f.Timeline[i].Record
-	}
-	return recs
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
@@ -54,7 +55,7 @@ func openStealer(t *testing.T, c *fakeForensics, opts ForensicsOptions) tea.Mode
 func TestForensicsModel_ListSortAndFilter(t *testing.T) {
 	c := stealerDaemon()
 	m := newTestForensics(t, c, ForensicsOptions{Dataset: "ds1"})
-	if want := (&wire.Request{Op: wire.OpFindingsLs, Dataset: "ds1", Limit: view.ListLimit}); !reflect.DeepEqual(c.reqs, []*wire.Request{want}) {
+	if want := (&wire.Request{Op: wire.OpFindingsLs, Dataset: "ds1", Limit: view.PageSize}); !reflect.DeepEqual(c.reqs, []*wire.Request{want}) {
 		t.Fatalf("init sent %+v", c.reqs)
 	}
 	order := func() []string {
@@ -84,8 +85,9 @@ func TestForensicsModel_ListSortAndFilter(t *testing.T) {
 		typed("severity=high source=rule exe=259:1838 resource=ssh verdict=unmarked")...), key("enter"))...)
 	unmarked := doc.VerdictNone
 	want := &wire.Request{Op: wire.OpFindingsLs, Dataset: "ds1", Severity: doc.SeverityHigh, Source: doc.SourceRule,
-		Exe: fExeNode, Resource: "ssh", VerdictFilter: &unmarked, Limit: view.ListLimit}
-	if len(c.reqs) != 2 || !reflect.DeepEqual(c.reqs[1], want) {
+		Exe: fExeNode, Resource: "ssh", VerdictFilter: &unmarked, Limit: view.PageSize}
+	want.Sort = wire.SortScore // the order stays
+	if len(c.reqs) != 3 || !reflect.DeepEqual(c.reqs[2], want) {
 		t.Fatalf("filter sent %+v, want %+v", c.reqs[len(c.reqs)-1], want)
 	}
 	if !strings.Contains(viewOf(m), "severity=high") {
@@ -93,7 +95,7 @@ func TestForensicsModel_ListSortAndFilter(t *testing.T) {
 	}
 
 	m = drive(t, m, append(append([]tea.Msg{key("/")}, typed("severity=bogus")...), key("enter"))...)
-	if len(c.reqs) != 2 {
+	if len(c.reqs) != 3 {
 		t.Fatalf("a bad filter was sent: %+v", c.reqs[len(c.reqs)-1])
 	}
 	if !strings.Contains(viewOf(m), "bogus") {
@@ -356,5 +358,80 @@ func TestForensicsModel_ExportDataset(t *testing.T) {
 	m = drive(t, m, append(append([]tea.Msg{key("e")}, typed("json /root/ds.json")...), key("enter"))...)
 	if len(mirror.reqs) != sent || !strings.Contains(viewOf(m), "read-only") {
 		t.Fatalf("the mirror exported: %+v\n%s", mirror.reqs[sent:], viewOf(m))
+	}
+}
+
+func TestForensicsModel_LoadsMoreNearTheEnd(t *testing.T) {
+	const total = 2*view.PageSize + 5
+	c := &fakeForensics{}
+	c.reply = func(req *wire.Request) (*wire.Response, error) {
+		top := int64(total)
+		if req.Before != 0 {
+			top = req.Before - 1
+		}
+		resp := &wire.Response{Tally: &store.Tally{Total: total, Severities: map[doc.Severity]int{doc.SeverityLow: total}}}
+		for id := top; id > 0 && len(resp.Findings) < req.Limit; id-- {
+			resp.Findings = append(resp.Findings, &doc.Finding{ID: id, Severity: doc.SeverityLow, Title: "t"})
+		}
+		resp.More = top > int64(req.Limit)
+		return resp, nil
+	}
+	m := newTestForensics(t, c, ForensicsOptions{})
+	if len(c.reqs) != 1 || !strings.Contains(viewOf(m), "200 of 405 findings (405 low)") {
+		t.Fatalf("%d requests:\n%s", len(c.reqs), viewOf(m))
+	}
+	for range 40 { // more than it takes
+		m = drive(t, m, tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	if len(c.reqs) != 3 {
+		t.Fatalf("%d requests for three pages", len(c.reqs))
+	}
+	fm := m.(*forensicsModel)
+	if items := fm.list.Items(); len(items) != total || fm.listCursor != total-1 || items[total-1].ID != 1 {
+		t.Fatalf("%d findings, cursor %d", len(items), fm.listCursor)
+	}
+	if v := viewOf(m); !strings.Contains(v, "405 findings (405 low)") || strings.Contains(v, " of 405") {
+		t.Fatalf("summary once all are loaded:\n%s", v)
+	}
+}
+
+func TestForensicsModel_GroupsOpenAndClose(t *testing.T) {
+	c := stealerDaemon()
+	inner := c.reply
+	key1 := store.GroupKey{Detector: "secret-then-new-endpoint", Exe: fExeNode}
+	c.reply = func(req *wire.Request) (*wire.Response, error) {
+		if !req.Grouped {
+			return inner(req)
+		}
+		fs := fListFindings()
+		return &wire.Response{GroupTotal: 2, Groups: []store.FindingGroup{
+			{Key: store.GroupKey{Detector: "x"}, IDs: []int64{7}, Unmarked: 1, Severity: doc.SeverityHigh, Newest: fs[1]},
+			{Key: key1, IDs: []int64{3, 4821}, Unmarked: 2, Severity: doc.SeverityHigh, Newest: fs[0]},
+		}}, nil
+	}
+	m := newTestForensics(t, c, ForensicsOptions{})
+	m = drive(t, m, key("g"))
+	if last := c.reqs[len(c.reqs)-1]; !last.Grouped || last.Limit != view.GroupLimit {
+		t.Fatalf("g sent %+v", last)
+	}
+	m = selectLine(t, m, "2x node: read")
+	m = drive(t, m, key("enter"))
+	if last := c.reqs[len(c.reqs)-1]; last.Op != wire.OpFindingsLs || last.Grouped || last.Group == nil || *last.Group != key1 {
+		t.Fatalf("opening a group sent %+v", last)
+	}
+	if v := viewOf(m); !strings.Contains(v, "findings like node: read") || !strings.Contains(v, "old finding") {
+		t.Fatalf("opened group:\n%s", v)
+	}
+	m = drive(t, m, key("esc"))
+	if lines, cur := m.(*forensicsModel).paneLines(); len(lines) != 2 || cur != 1 {
+		t.Fatalf("esc left %d lines, cursor %d", len(lines), cur)
+	}
+	m = drive(t, m, key("up"), key("enter")) // a group of one is its finding
+	if last := c.reqs[len(c.reqs)-1]; last.Op != wire.OpFinding || last.Finding != 7 {
+		t.Fatalf("opening a group of one sent %+v", last)
+	}
+	m = drive(t, m, key("esc"), key("g"))
+	if lines, _ := m.(*forensicsModel).paneLines(); len(lines) != 3 {
+		t.Fatalf("ungrouped to %d lines", len(lines))
 	}
 }
