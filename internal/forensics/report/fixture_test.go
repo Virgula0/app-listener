@@ -178,7 +178,7 @@ func hostileFinding() *doc.Finding {
 	f.Lineage = []string{"npm", hostileComm, "<svg onload=alert(1)>"}
 	f.Tags = append(f.Tags, "</style><script>alert(1)</script>")
 	f.SuggestedRule = "deny resource ssh for " + hostilePath
-	f.Title = "node: read 411 B of " + hostilePath
+	f.Title = "node: read 411 B of " + hostileBidi + hostilePath
 	f.Model.Name, f.Model.Unscored = "=<script>alert(1)</script>", "@"+hostileBidi
 	f.Facts[0].Text = "read 411 B of " + hostilePath
 	f.Reasons[0].Text = hostileBidi

@@ -257,6 +257,10 @@ func TestDecode_RejectsInconsistentSections(t *testing.T) {
 			find(s, secRight).I32[i] = find(s, secTree).I32[1]
 			return s
 		},
+		"tree offset past the nodes": func(s []model.Section) []model.Section {
+			find(s, secTree).I32[1] = 1 << 30
+			return s
+		},
 		"shared child": func(s []model.Section) []model.Section {
 			i := firstInternal(s)
 			find(s, secRight).I32[i] = find(s, secLeft).I32[i]

@@ -295,13 +295,15 @@ func (s *IntegrationSuite) startReplayDaemon(env string) (testcontainers.Contain
 		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
 	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
 	s.exec(c, []string{"sh", "-c",
-		"cp " + replayHelper + " " + replayStealer + " && mkdir -p /root/.ssh /etc/app-listener && chmod 700 /root/.ssh && " +
+		"mount -t tmpfs -o mode=0700 tmpfs /root && " + // overlayfs has no file handles
+			"cp " + replayHelper + " " + replayStealer + " && mkdir -p /root/.ssh /etc/app-listener && chmod 700 /root/.ssh && " +
 			"head -c 300 /dev/urandom | base64 > " + replayKey + " && chmod 600 " + replayKey + " && " +
 			"head -c 32 /dev/urandom > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key && " +
 			"printf '%s\\n' " + shQuote(hash) + " > /etc/app-listener/edit-auth.hash && chmod 600 /etc/app-listener/edit-auth.hash && " +
 			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + replayConf + "\nEOF"})
 	s.requireDistinctExes(c, replayStealer, replayHelper)
 	s.confirmConfigBinaries(c)
+	s.startDriver(c)
 	s.launchForensicsDaemon(c, replayConf, env)
 	s.Require().Truef(s.awaitLog(c, "edit-protected control socket ready", 20*time.Second),
 		"control socket never came up, log:\n%s", s.readDaemonLog(c))
@@ -322,7 +324,7 @@ func (s *IntegrationSuite) forensicsCLI(c testcontainers.Container, args string)
 
 var (
 	snapshotHash = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
-	rareEpisode  = regexp.MustCompile(`(?m)^0\.\d{4}  \S+ \S+  (\S+)$`)
+	rareEpisode  = regexp.MustCompile(`(?m)^0\.\d{4}  \S+ \S+  (\S+)\n +(.*)$`) // id, lineage
 )
 
 // `forensics model review` and `train` through the real CLI, daemon and jail, while the dataset goes
@@ -376,20 +378,8 @@ func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
 		" 47001 || exit 1; sleep 0.15; done 2>&1 | tail -5"})
 	s.Require().Equalf(0, code, "baseline: %s", out)
 	time.Sleep(time.Second)
-	s.forensicsCLI(c, "dataset baseline stop")
-	hash := snapshotHash.FindString(s.forensicsCLI(c, "dataset ls"))
-	s.Require().NotEmpty(hash, "no snapshot hash in dataset ls")
-	// So short a baseline calibrates on seconds: one oddity in them, like the exec of the CLI itself,
-	// would put the threshold above everything. Leave out what stands out, as a user is told to.
-	train := "model train " + hash + " --name live"
-	for _, m := range rareEpisode.FindAllStringSubmatch(s.forensicsCLI(c, "model review "+hash+" --top 20"), -1) {
-		train += " --exclude " + shQuote(m[1])
-	}
-	trained := s.forensicsCLI(c, train)
+	trained := s.trainAndLoad(c, "live", nil)
 	s.Require().Containsf(trained, "20 excluded", "%s", trained)
-	s.Require().Contains(s.forensicsCLI(c, "model ls"), "not loaded")
-	s.Require().Contains(s.forensicsCLI(c, "model load live"), "loaded model live")
-	s.awaitModel(c)
 
 	denied := func(reader string) {
 		code, _ := s.exec(c, []string{"sh", "-c", reader})
@@ -425,6 +415,32 @@ func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
 	s.Require().NotEqualf(0, code, "a worker outlived its batch: %s", out)
 	s.forensicsCLI(c, "model unload live")
 	s.forensicsCLI(c, "model rm live")
+}
+
+// trainAndLoad ends the collecting dataset's baseline, trains model name on it as a user is told to,
+// loads it and returns what the training printed. known are the programs whose rare episodes stay in.
+func (s *IntegrationSuite) trainAndLoad(c testcontainers.Container, name string, known []string) string {
+	s.forensicsCLI(c, "dataset baseline stop")
+	hash := snapshotHash.FindString(s.forensicsCLI(c, "dataset ls"))
+	s.Require().NotEmpty(hash, "no snapshot hash in dataset ls")
+	// So short a baseline calibrates on seconds: one oddity in them, like the exec of the CLI itself,
+	// would put the threshold above everything. Leave out what stands out, as a user is told to.
+	train := "model train " + hash + " --name " + name
+	top := " --top 20"
+	if len(known) > 0 {
+		top = " --top 100" // everything unknown goes, however far down the known ones push it
+	}
+	for _, m := range rareEpisode.FindAllStringSubmatch(s.forensicsCLI(c, "model review "+hash+top), -1) {
+		if slices.ContainsFunc(known, func(exe string) bool { return strings.HasSuffix(m[2], exe) }) {
+			continue
+		}
+		train += " --exclude " + shQuote(m[1])
+	}
+	trained := s.forensicsCLI(c, train)
+	s.Require().Contains(s.forensicsCLI(c, "model ls"), "not loaded")
+	s.Require().Contains(s.forensicsCLI(c, "model load "+name), "loaded model "+name)
+	s.awaitModel(c)
+	return trained
 }
 
 // awaitModel waits until the loaded model has read its baseline.
@@ -573,3 +589,155 @@ func (s *IntegrationSuite) TestCollector_TaintedReaderFirstConnect() {
 		s.forensicsCount(c, "select kind||' '||op||' '||comm||' '||path||' '||endpoint from record_text where comm='stealer'"),
 		s.readDaemonLog(c))
 }
+
+// replays are what TestForensics_ModelCatchesReplays runs, each in a dataset of its own.
+var replays = []struct {
+	name, cmd string
+	denied    string // the guard's refusal in its output; "": it must succeed
+	want      bool   // the model must catch it; otherwise the outcome is only reported
+}{
+	{name: "usual", cmd: replayStealer + " contact " + replayKey + " 47001"},
+	{name: "steal", cmd: replayStealer + " steal " + replayKey + " /tmp/stage " + replayHelper + " 47001 47002", want: true},
+	{name: "denied", cmd: "cat " + replayKey, denied: "Operation not permitted", want: true},
+	{name: "handle", cmd: replayHandle + " " + replayKey + " /root", denied: "open_by_handle_at: Operation not permitted", want: true},
+	{name: "send", cmd: replayStealer + " send " + replayKey + " 47001"},
+	{name: "child", cmd: replayStealer + " child " + replayKey + " 47001"},
+	{name: "show", cmd: replayStealer + " show " + replayKey + " | wc -c"},
+}
+
+const replayHandle = "/exploits/open_by_handle_at"
+
+// startDriver starts the one shell that runs the baseline and the replays: each its own docker exec
+// would be a program chain the baseline never had, and the model would flag that, not the replay.
+// It starts before the collection, as a user's session mostly does: recorded, its own exec would make
+// the whole baseline one process tree, and each replay in a later dataset a tree of another shape.
+func (s *IntegrationSuite) startDriver(c testcontainers.Container) {
+	code, out := s.exec(c, []string{"sh", "-c", "mkfifo /tmp/driver && cat > /tmp/driver.sh <<'EOF'\n" +
+		"exec 3<>/tmp/driver\nwhile read -r f <&3; do . $f > $f.out 2>&1; echo $? > $f.rc; done\nEOF\n" +
+		"nohup setsid sh /tmp/driver.sh > /dev/null 2>&1 &"})
+	s.Require().Equalf(0, code, "driver: %s", out)
+}
+
+// drive runs script in the driver shell and returns its status and output.
+func (s *IntegrationSuite) drive(c testcontainers.Container, name, script string) (int, string) {
+	f := "/tmp/drive-" + name
+	code, out := s.exec(c, []string{"sh", "-c", "cat > " + f + " <<'EOF'\n" + script + "\nEOF\necho " + f + " > /tmp/driver; " +
+		"for i in $(seq 1200); do [ -s " + f + ".rc ] && break; sleep 0.1; done; cat " + f + ".out; exit $(cat " + f + ".rc)"})
+	return code, out
+}
+
+// replayResult is what a replay's own findings say.
+type replayResult struct {
+	rules     []string
+	scores    map[string]float64 // highest percentile per model kind
+	threshold float64
+	why       string // each finding's title and reasons, for the log
+}
+
+func (r *replayResult) caught() bool {
+	for _, p := range r.scores {
+		if p > r.threshold {
+			return true
+		}
+	}
+	return false
+}
+
+// replayFindings reads dataset's findings about the guarded tree: the daemon records the host's
+// processes too.
+func (s *IntegrationSuite) replayFindings(c testcontainers.Container, dataset string) *replayResult {
+	read := func(what string, v any) {
+		s.forensicsCLI(c, "report "+what+" --format json -o /tmp/report.json")
+		_, raw := s.exec(c, []string{"cat", "/tmp/report.json"})
+		s.Require().NoErrorf(json.Unmarshal([]byte(raw), v), "report %s: %s", what, raw)
+	}
+	var report doc.DatasetReport
+	read("dataset "+dataset, &report)
+	res := &replayResult{scores: map[string]float64{}}
+	for i := range report.Findings {
+		var f doc.Finding
+		read("finding "+strconv.FormatInt(report.Findings[i].ID, 10), &f)
+		if !slices.ContainsFunc(f.Timeline, func(e doc.TimelineEntry) bool { return e.Record.Resource == "/root/.ssh" }) {
+			continue
+		}
+		// Its reads of the replay's /proc are denied here, and would count as the replay's.
+		s.Require().NotContains(f.Lineage, "app-listener", "a daemon on this host is collecting too: stop its dataset first")
+		res.why += fmt.Sprintf("  #%d %s (%s)\n", f.ID, f.Title, strings.Join(f.Lineage, " > "))
+		for _, r := range f.Reasons {
+			res.why += "    - " + r.Detector + ": " + r.Text + "\n"
+			if r.Source == doc.SourceRule && !slices.Contains(res.rules, r.Detector) {
+				res.rules = append(res.rules, r.Detector)
+			}
+		}
+		if f.Model == nil {
+			continue
+		}
+		s.Require().Emptyf(f.Model.Unscored, "a replay was not scored: %+v", f.Model)
+		res.threshold = f.Model.Threshold
+		for _, k := range f.Model.Scores {
+			res.scores[k.Kind] = max(res.scores[k.Kind], k.Percentile)
+		}
+	}
+	return res
+}
+
+// 3.10: which attacks a trained model catches, and that it stays silent on the baseline's own
+// behavior. Only what it caught in every measured run is asserted; the table in the log has the rest.
+func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
+	c, _ := s.startReplayDaemon("")
+	defer c.Terminate(s.ctx)
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/open_by_handle_at"), replayHandle, 0o755))
+	// Two endpoints and a denied listing: neither a contact nor a denial is new by itself.
+	const usual = replayStealer + " contact " + replayKey + " 47001 && " + replayStealer + " contact " + replayKey + " 47003"
+	code, out := s.drive(c, "baseline", "for i in $(seq 120); do\n"+
+		"case $((i%3)) in 0) "+usual+" ;; *) "+replayStealer+" contact "+replayKey+" 47001 ;; esac || return 1\n"+
+		"[ $((i%5)) != 0 ] || ls -l /root/.ssh\n"+
+		"sleep 0.15\ndone")
+	s.Require().Equalf(0, code, "baseline: %s", out)
+	s.Require().Containsf(out, "Operation not permitted", "the listing was not denied: %s", out)
+	time.Sleep(time.Second)
+	s.T().Log(s.trainAndLoad(c, "recall", []string{"stealer", "ls"}))
+	s.forensicsCLI(c, "dataset stop")
+
+	table := fmt.Sprintf("%-8s %-7s %-8s %-8s %-8s %-8s %s\n", "REPLAY", "CAUGHT", "rarity", "markov", "iforest", "ae", "RULES")
+	var wrong []string
+	for _, r := range replays {
+		m := replayStarted.FindStringSubmatch(s.forensicsCLI(c, "dataset start --name "+r.name))
+		s.Require().NotNil(m, "no dataset id")
+		// The rules judge against this dataset's own baseline: teach it the two endpoints.
+		code, out := s.drive(c, "known-"+r.name, usual)
+		s.Require().Equalf(0, code, "%s: its baseline: %s", r.name, out)
+		time.Sleep(time.Second)
+		s.forensicsCLI(c, "dataset baseline stop")
+		code, out = s.drive(c, r.name, r.cmd)
+		if r.denied == "" {
+			s.Require().Equalf(0, code, "%s: %s", r.name, out)
+		} else {
+			s.Require().NotEqualf(0, code, "%s read the key: %s", r.name, out)
+			s.Require().Containsf(out, r.denied, "%s", r.name)
+		}
+		time.Sleep(2 * time.Second)
+		s.forensicsCLI(c, "dataset stop") // scores what is still open
+		res := s.replayFindings(c, m[1])
+		s.T().Logf("%s\n%s", r.name, res.why)
+		table += fmt.Sprintf("%-8s %-7t", r.name, res.caught())
+		for _, k := range []string{"rarity", "markov", "iforest", "ae"} {
+			cell := "-"
+			if p, ok := res.scores[k]; ok {
+				if cell = doc.PercentileText(p); p > res.threshold {
+					cell += "*"
+				}
+			}
+			table += fmt.Sprintf(" %-8s", cell)
+		}
+		table += " " + strings.Join(res.rules, ",") + "\n"
+		if r.want && !res.caught() || r.name == "usual" && (res.caught() || len(res.rules) > 0) {
+			wrong = append(wrong, r.name)
+		}
+	}
+	ls := s.forensicsCLI(c, "model ls")
+	s.T().Logf("* above the threshold\n%s\n%s\n%s", table, ls, s.forensicsCLI(c, "findings ls"))
+	s.Require().Emptyf(wrong, "missed, or the control flagged:\n%s\ndaemon:\n%s", table, s.readDaemonLog(c))
+}
+
+var replayStarted = regexp.MustCompile(`collecting dataset .*\((\S+)\)`)

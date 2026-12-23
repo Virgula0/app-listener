@@ -128,8 +128,8 @@ func (f *Forest) checkNodes() error {
 }
 
 func (f *Forest) checkTree(a, b int32, parents []int32) error {
-	if b <= a {
-		return bad("empty tree at %d", a)
+	if b <= a || int(b) > len(f.feat) {
+		return bad("tree at %d ends at %d", a, b)
 	}
 	if int(f.size[a]) != f.psi {
 		return bad("tree at %d root size %d", a, f.size[a])

@@ -140,7 +140,8 @@ VS Code or Steam. You set it up with `sudo app-listener install`, and change pro
 with `sudo app-listener edit-protected`.
 
 **`forensics`** has the running daemon record what happens around the protected directories into
-datasets and flag suspicious episodes, such as a secret read followed by a network connection.
+datasets and flag suspicious episodes, such as a secret read followed by a network connection. It can
+also learn what is usual on your machine and flag what isn't.
 Detection only: it never changes what the guard allows. See [forensics](docs/forensics.md).
 
 ```bash

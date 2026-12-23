@@ -176,7 +176,7 @@ shrink: SQLite reuses the freed pages for new records.
 | Retention | 90 days (detection segments) |
 | Maximum dataset size | 16 GiB on disk (the oldest sealed detection segments are pruned past it) |
 | Baseline cap | 7 days, or half the size cap |
-| Alert budget | 3 findings per day (the target model calibration aims at, phase 3) |
+| Alert budget | 3 findings per day (what [training](#what-training-does) sets a model's threshold for) |
 
 ## Findings
 
@@ -501,8 +501,8 @@ How they are computed:
   unknown. Categories match known programs (`sh`, `python3`, `curl`, `tar`, `base64`, ...) by the
   inode root installed, never by name.
 
-Schema v1 leaves out what a later version will add: the terminal and cgroup a process ran in
-(not recorded yet), and the sequence likelihoods of the Markov model.
+Schema v1 leaves out the terminal and cgroup a process ran in, which are not recorded yet. How likely
+a sequence of operations is has no feature: one of the [four models](#what-training-does) scores it.
 
 ## Limitations
 

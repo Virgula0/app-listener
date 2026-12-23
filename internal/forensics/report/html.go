@@ -97,7 +97,7 @@ func renderHTML(f *doc.Finding) ([]byte, error) {
 		Tags:          shownJoin(f.Tags, ", "),
 		Verdict:       verdictText(f.Verdict),
 		Repeats:       repeatsText(f.Repeats, f.LastRepeat),
-		Title:         f.Title,
+		Title:         shown(f.Title),
 		EpisodeID:     shown(f.Episode.ID),
 		Root:          procText(f.Episode.Root),
 		Start:         wallUTC(f.Episode.Start),

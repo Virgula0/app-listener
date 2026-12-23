@@ -375,7 +375,6 @@ can and can't see is in [forensics limitations](forensics.md#limitations).
   without both, so a kernel whose `lsm=` list leaves out `landlock` gets no training and no model
   scores. `model load` then refuses and says why. Another process running as uid 65534 (`nobody`) or root can kill the worker; the episodes
   it was scoring are then reported as unscored.
-
 - **A loaded model scores what was recorded, minutes later.** An episode is judged once it is over, so
   a model never stops anything. A slow attacker who spreads the work over many small, ordinary
   episodes can stay below the threshold. One program raises at most one finding an hour from the
