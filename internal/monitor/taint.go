@@ -12,19 +12,41 @@ import (
 // writes outside the targets, never an event on a target.
 const maxTainted = 1 << 16
 
+// maxPendingLineage bounds taintSet.pending; past it the oldest is applied early.
+const maxPendingLineage = 1 << 14
+
 // taintSet holds the processes whose writes outside the targets pass (WithTaintedWrites): those
 // with an event on a target, those Taint names, and the children they fork afterwards. Keyed by
 // pid with its start time (0 = unknown: a Taint from a guard event); an EXIT clears it.
+//
+// Forks and exits come from another ring than the events judged here, often ahead of it. They wait
+// in pending until an event of their KTime or later is judged: applied as read, an EXIT would hide
+// its process's last writes, and a FORK read before the parent's secret read would leave the child
+// untainted.
 type taintSet struct {
-	mu    sync.Mutex
-	procs map[uint32]uint64
+	mu      sync.Mutex
+	procs   map[uint32]uint64
+	pending []ebpf.LineageEvent
 }
 
 func newTaintSet() *taintSet { return &taintSet{procs: map[uint32]uint64{}} }
 
+// touch marks an event's process, as of that event's ktime.
+func (t *taintSet) touch(pid uint32, start, ktime uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.catchUpLocked(ktime)
+	t.markLocked(pid, start)
+}
+
+// mark marks pid from now on.
 func (t *taintSet) mark(pid uint32, start uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.markLocked(pid, start)
+}
+
+func (t *taintSet) markLocked(pid uint32, start uint64) {
 	if s, ok := t.procs[pid]; ok && (s == start || start == 0) {
 		return
 	}
@@ -36,26 +58,51 @@ func (t *taintSet) mark(pid uint32, start uint64) {
 	t.procs[pid] = start
 }
 
-// has: pid is tainted and, when both start times are known, is the same process.
-func (t *taintSet) has(pid uint32, start uint64) bool {
+// has: at ktime pid is tainted and, when both start times are known, is the same process.
+func (t *taintSet) has(pid uint32, start, ktime uint64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.catchUpLocked(ktime)
+	return t.hasLocked(pid, start)
+}
+
+func (t *taintSet) hasLocked(pid uint32, start uint64) bool {
 	s, ok := t.procs[pid]
 	return ok && (s == 0 || start == 0 || s == start)
 }
 
 func (t *taintSet) lineage(ev *ebpf.LineageEvent) {
-	switch ev.Type {
-	case ebpf.LineageFork:
-		if t.has(ev.PPID, ev.ParentStartTime) {
-			t.mark(ev.PID, ev.StartTime)
+	if ev.Type != ebpf.LineageFork && ev.Type != ebpf.LineageExit {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.pending) >= maxPendingLineage {
+		t.applyLocked(&t.pending[0])
+		t.pending = t.pending[1:]
+	}
+	t.pending = append(t.pending, *ev)
+}
+
+// catchUpLocked applies the lineage up to ktime.
+func (t *taintSet) catchUpLocked(ktime uint64) {
+	n := 0
+	for n < len(t.pending) && t.pending[n].KTime <= ktime {
+		t.applyLocked(&t.pending[n])
+		n++
+	}
+	t.pending = t.pending[n:]
+}
+
+func (t *taintSet) applyLocked(ev *ebpf.LineageEvent) {
+	if ev.Type == ebpf.LineageFork {
+		if t.hasLocked(ev.PPID, ev.ParentStartTime) {
+			t.markLocked(ev.PID, ev.StartTime)
 		}
-	case ebpf.LineageExit:
-		t.mu.Lock()
-		if s, ok := t.procs[ev.PID]; ok && (s == 0 || ev.StartTime == 0 || s == ev.StartTime) {
-			delete(t.procs, ev.PID)
-		}
-		t.mu.Unlock()
+		return
+	}
+	if t.hasLocked(ev.PID, ev.StartTime) {
+		delete(t.procs, ev.PID)
 	}
 }
 
@@ -79,13 +126,13 @@ func (m *Monitor) Taint(pid uint32) {
 }
 
 func (m *Monitor) taintedWrite(ev *ebpf.FileEvent) bool {
-	return m.taint != nil && outsideWrite(ev.Type) && m.taint.has(ev.PID, ev.StartTime)
+	return m.taint != nil && outsideWrite(ev.Type) && m.taint.has(ev.PID, ev.StartTime, ev.KTime)
 }
 
 // targetEvent records ev's process as tainted when ev, on a target, passes.
 func (m *Monitor) targetEvent(ev *ebpf.FileEvent, passed bool) bool {
 	if passed && m.taint != nil {
-		m.taint.mark(ev.PID, ev.StartTime)
+		m.taint.touch(ev.PID, ev.StartTime, ev.KTime)
 	}
 	return passed
 }

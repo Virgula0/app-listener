@@ -495,7 +495,7 @@ func (m *Monitor) Start() error {
 	return nil
 }
 
-// readLineage decodes a lineage record and keeps the taint set's forks and exits in step.
+// readLineage decodes a lineage record and hands the taint set its forks and exits.
 func (m *Monitor) readLineage(rd *ringbuf.Reader) (*ebpf.LineageEvent, bool) {
 	ev, ok := decodeLineage(rd)
 	if ev != nil && m.taint != nil {
