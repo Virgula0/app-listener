@@ -9,7 +9,6 @@ import (
 	"path"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -85,7 +84,8 @@ func newFinding(ep *graph.Episode, ev []forensics.Record, opts *Options,
 }
 
 // title is the actor and the most severe hit's first and last evidence, each worded exactly as
-// its fact is (so a denied operation still reads "attempted ...: denied").
+// its fact is (so a denied operation still reads "attempted ...: denied"). A first one of another
+// process names that process: the actor didn't do it.
 func title(hits []rules.Hit, byID map[int64]*forensics.Record, labels map[forensics.ProcKey]string) string {
 	var top *rules.Hit
 	for i := range hits {
@@ -96,22 +96,26 @@ func title(hits []rules.Hit, byID map[int64]*forensics.Record, labels map[forens
 	if top == nil {
 		return ""
 	}
-	ev := top.Evidence
-	var clauses []string
-	var last *forensics.Record
-	for _, id := range []int64{ev[0], ev[len(ev)-1]} {
+	var first, last *forensics.Record
+	for _, id := range []int64{top.Evidence[0], top.Evidence[len(top.Evidence)-1]} {
 		if r := byID[id]; r != nil {
-			last = r
-			if c := observed(r); !slices.Contains(clauses, c) {
-				clauses = append(clauses, c)
-			}
+			first, last = cmp.Or(first, r), r
 		}
 	}
 	if last == nil {
 		return ""
 	}
-	actor := cmp.Or(labels[last.Proc], "pid "+strconv.FormatUint(uint64(last.Proc.PID), 10))
-	return actor + ": " + strings.Join(clauses, ", then ")
+	name := func(r *forensics.Record) string {
+		return cmp.Or(labels[r.Proc], "pid "+strconv.FormatUint(uint64(r.Proc.PID), 10))
+	}
+	did, before := observed(last), observed(first)
+	switch {
+	case first.Proc != last.Proc:
+		did += ", after " + name(first) + " " + before
+	case before != did:
+		did = before + ", then " + did
+	}
+	return name(last) + ": " + did
 }
 
 // facts: one line per evidence record, in time order; a new-endpoint hit's contact line also

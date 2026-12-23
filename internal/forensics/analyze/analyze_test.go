@@ -190,3 +190,29 @@ func TestAnalyze_IgnoreExeSuppressesLaterFindings(t *testing.T) {
 		t.Fatalf("child of an ignored sh: %d findings, want 1 rooted at sh", len(got))
 	}
 }
+
+// A run can judge an episode after a later one's finding was saved: it repeats that finding all the same.
+func TestAnalyze_EarlierHitsJoinALaterFinding(t *testing.T) {
+	f := newFixture(t)
+	hit := func(i, wall int64) []forensics.Record {
+		p := forensics.ProcKey{BootID: "b1", PID: uint32(600 + i), StartTime: uint64(600 + i)}
+		return []forensics.Record{secretRead(p, exeA, wall), send(p, exeA, wall+sec, "203.0.113.9:443")}
+	}
+	from, to := t0, t0+5*60*mn
+	f.add(t, hit(0, t0+200*mn)...)
+	f.run(t, from, to)
+	for i := range int64(5) {
+		f.add(t, hit(i+1, t0+(150+i)*mn)...) // within the hour before it
+	}
+	f.run(t, from, to)
+	if n := len(f.findings(t)); n != 1 {
+		t.Fatalf("%d findings, want 1 with 5 repeats", n)
+	}
+	for i := range int64(5) {
+		f.add(t, hit(i+6, t0+(20+i)*mn)...) // hours before it: one more finding, not five
+	}
+	f.run(t, from, to)
+	if n := len(f.findings(t)); n != 2 {
+		t.Fatalf("%d findings, want 2", n)
+	}
+}

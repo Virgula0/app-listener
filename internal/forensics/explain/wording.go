@@ -191,19 +191,23 @@ func windowText(w doc.Window) string {
 func stagingText(h *rules.Hit, byID map[int64]*forensics.Record, classify graph.ClassifyFunc) string {
 	var read, wrote int64
 	var target string
+	how, writer := "reading", byID[h.Evidence[len(h.Evidence)-1]]
 	for _, id := range h.Evidence {
 		r := byID[id]
 		switch {
 		case r == nil:
 		case graph.IsSecretRead(r, classify):
 			read += r.Bytes
+			if writer != nil && r.Proc != writer.Proc {
+				how = "another process read"
+			}
 		default:
 			wrote += r.Bytes
 			target = object(r)
 		}
 	}
 	return "wrote " + strconv.FormatInt(wrote, 10) + " B to " + target +
-		" outside the protected resources after reading " + strconv.FormatInt(read, 10) + " B of secrets"
+		" outside the protected resources after " + how + " " + strconv.FormatInt(read, 10) + " B of secrets"
 }
 
 var inferences = map[string]doc.Inference{

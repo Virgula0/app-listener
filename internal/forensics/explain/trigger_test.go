@@ -9,6 +9,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/episode"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
 )
 
@@ -141,4 +142,25 @@ func TestEpisodeRules_SelfDeleteAndStagingAfterTriggerClose(t *testing.T) {
 	recs := append(treeWithRead(), contact(5, "SEND", 200, node, knownEndpoint), del, stage)
 	requireHit(t, hitsThroughBuild(recs, knownHistory(), episode.Options{}, rules.DetectorSelfDelete), 4, 6)
 	requireHit(t, hitsThroughBuild(recs, knownHistory(), episode.Options{}, rules.DetectorStagingWrite), 4, 7)
+}
+
+// The title and the reason never credit the acting program with another one's read.
+func TestExplain_AnotherProgramsReadIsNamed(t *testing.T) {
+	b64 := forensics.InodeKey{Dev: 259, Ino: 4242}
+	write := at(6, forensics.KindFile, "WRITE", 300, curl)
+	write.Exe, write.ExePath, write.Bytes = b64, "/usr/bin/base64", 548
+	write.File, write.Path = forensics.InodeKey{Dev: 259, Ino: 555}, "/tmp/.x"
+	recs := append(treeWithRead(), write)
+	ep := graph.Episode{ID: "ep", Root: node}
+	for i := range recs {
+		ep.Records = append(ep.Records, recs[i].ID)
+	}
+	f := Build(&ep, recs, rules.Evaluate(&ep, recs, rules.Options{}), Options{})
+	if want := "base64: wrote 548 B to /tmp/.x, after node read 411 B of " + keyPath; f.Title != want {
+		t.Errorf("title %q, want %q", f.Title, want)
+	}
+	if want := "wrote 548 B to /tmp/.x outside the protected resources after another process read 411 B of secrets"; len(f.Reasons) != 1 ||
+		f.Reasons[0].Text != want {
+		t.Errorf("reasons %+v, want %q", f.Reasons, want)
+	}
 }

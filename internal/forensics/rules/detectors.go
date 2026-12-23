@@ -2,7 +2,6 @@ package rules
 
 import (
 	"cmp"
-	"maps"
 	"slices"
 	"time"
 
@@ -21,12 +20,39 @@ type exeEndpoint struct {
 // procExes remembers each process's exe from any record that names it, for records that don't.
 type procExes map[forensics.ProcKey]forensics.InodeKey
 
+// at is r's exe when it happened: its own, else the process's.
+func (p procExes) at(r *forensics.Record) forensics.InodeKey {
+	if !r.Exe.IsZero() {
+		return r.Exe
+	}
+	return p[r.Proc]
+}
+
 func (p procExes) of(r *forensics.Record) forensics.InodeKey {
 	if !r.Exe.IsZero() {
 		p[r.Proc] = r.Exe
 		return r.Exe
 	}
 	return p[r.Proc]
+}
+
+// handOver is how far from a process's start an older program can read a secret and still pass it on
+// (a pipe opened around the start). Pipes and arguments are not recorded.
+const handOver = uint64(time.Second)
+
+// couldHold: act's process could have the bytes of read, an earlier read in its episode. An episode
+// also holds what the programs that led to it read, however long before: an older program's read
+// counts only near the process's start, or when the process is a forked copy of it. A younger one's
+// always does (`x=$(cat key)`), and so does one whose times aren't known.
+func couldHold(act, read *forensics.Record, exes procExes) bool {
+	p, q := act.Proc, read.Proc
+	if p.BootID != q.BootID || p.StartTime == 0 || q.StartTime == 0 || read.KTime == 0 || p == q ||
+		q.StartTime+handOver >= p.StartTime {
+		return true
+	}
+	exe := exes.at(act)
+	return !exe.IsZero() && RealKey(exe) == RealKey(exes.at(read)) ||
+		max(read.KTime, p.StartTime)-min(read.KTime, p.StartTime) <= handOver
 }
 
 func isContact(r *forensics.Record) bool {
@@ -280,22 +306,30 @@ func removesFile(r *forensics.Record) bool {
 	return r.Op == "DELETE" || r.Op == "RENAME" && r.Kind == forensics.KindFile && r.Hook == RenameVictimHook
 }
 
-// selfDelete: after a secret read, a process unlinks or renames over its own executable (same real
-// dev:ino).
+// selfDelete: a process that could hold a secret read before (couldHold) unlinks or renames over its
+// own executable (same real dev:ino).
 func selfDelete(ev []forensics.Record, o *Options) []Hit {
 	exes := procExes{}
-	var lastRead *forensics.Record
+	var reads []*forensics.Record
 	var hits []Hit
 	for i := range ev {
 		r := &ev[i]
 		exe := exes.of(r)
 		switch {
 		case graph.IsSecretRead(r, o.Classify):
-			lastRead = latestRead(lastRead, r)
-		case lastRead != nil && removesFile(r) && r.Outcome == forensics.OutcomeAllowed &&
+			reads = append(reads, r)
+		case removesFile(r) && r.Outcome == forensics.OutcomeAllowed &&
 			!r.File.IsZero() && !exe.IsZero() && RealKey(r.File) == RealKey(exe):
-			hits = append(hits, Hit{Detector: DetectorSelfDelete, Severity: doc.SeverityHigh,
-				Tags: []string{tagDefenseEvasion}, Evidence: []int64{lastRead.ID, r.ID}})
+			var last *forensics.Record
+			for _, read := range reads {
+				if couldHold(r, read, exes) {
+					last = latestRead(last, read)
+				}
+			}
+			if last != nil {
+				hits = append(hits, Hit{Detector: DetectorSelfDelete, Severity: doc.SeverityHigh,
+					Tags: []string{tagDefenseEvasion}, Evidence: []int64{last.ID, r.ID}})
+			}
 		}
 	}
 	return hits
@@ -334,16 +368,35 @@ func (s *sizeSum) unknown() bool {
 	return false
 }
 
-func (s *sizeSum) clone() sizeSum {
-	return sizeSum{ids: slices.Clone(s.ids), bytes: s.bytes, sized: maps.Clone(s.sized)}
+// staged is one file's writes and the number of secret reads that preceded its first write.
+type staged struct {
+	before int
+	writes sizeSum
+	by     []*forensics.Record // a write of each writer
 }
 
-// staged is one file's writes and the secret reads that preceded its first write.
-type staged struct{ reads, writes sizeSum }
+func (f *staged) add(r *forensics.Record) {
+	f.writes.add(r)
+	if !slices.ContainsFunc(f.by, func(w *forensics.Record) bool { return w.Proc == r.Proc && w.Exe == r.Exe }) {
+		f.by = append(f.by, r)
+	}
+}
 
-func (f *staged) matches(o *Options) bool {
-	s, w := float64(f.reads.bytes), float64(f.writes.bytes)
-	return !f.reads.unknown() && !f.writes.unknown() && w >= s*o.StagingMinRatio && w <= s*o.StagingMaxRatio
+// readsOf totals the reads a writer of f could hold.
+func (f *staged) readsOf(reads []*forensics.Record, exes procExes) sizeSum {
+	var sum sizeSum
+	for _, read := range reads[:f.before] {
+		if slices.ContainsFunc(f.by, func(w *forensics.Record) bool { return couldHold(w, read, exes) }) {
+			sum.add(read)
+		}
+	}
+	return sum
+}
+
+func stagedSize(reads, writes *sizeSum, o *Options) bool {
+	s, w := float64(reads.bytes), float64(writes.bytes)
+	return len(reads.ids) > 0 && !reads.unknown() && !writes.unknown() &&
+		w >= s*o.StagingMinRatio && w <= s*o.StagingMaxRatio
 }
 
 func isStagingWrite(r *forensics.Record, o *Options) bool {
@@ -396,35 +449,37 @@ func (s spliceTwins) twin(r *forensics.Record) bool {
 }
 
 // stagingWrites: a file outside the secret class whose allowed writes total about the secret bytes
-// read before its first write. Any unknown size on either side: no claim.
+// its writers could hold (couldHold) from before its first write. Any unknown size: no claim.
 func stagingWrites(ev []forensics.Record, o *Options) []Hit {
-	var reads sizeSum
-	twins := spliceTwins{}
+	var reads []*forensics.Record
+	exes, twins := procExes{}, spliceTwins{}
 	files := map[forensics.InodeKey]*staged{}
 	var order []*staged
 	for i := range ev {
 		r := &ev[i]
+		exes.of(r)
 		switch {
 		case graph.IsSecretRead(r, o.Classify):
 			if !twins.twin(r) {
-				reads.add(r)
+				reads = append(reads, r)
 			}
-		case len(reads.ids) > 0 && isStagingWrite(r, o):
+		case len(reads) > 0 && isStagingWrite(r, o):
 			f := files[r.File]
 			if f == nil {
-				f = &staged{reads: reads.clone()}
+				f = &staged{before: len(reads)}
 				files[r.File] = f
 				order = append(order, f)
 			}
-			f.writes.add(r)
+			f.add(r)
 		}
 	}
 	var hits []Hit
 	for _, f := range order {
-		if !f.matches(o) {
+		held := f.readsOf(reads, exes)
+		if !stagedSize(&held, &f.writes, o) {
 			continue
 		}
-		ids := append(slices.Clone(f.reads.ids), f.writes.ids...)
+		ids := slices.Concat(held.ids, f.writes.ids)
 		slices.SortFunc(ids, cmp.Compare[int64])
 		hits = append(hits, Hit{Detector: DetectorStagingWrite, Severity: doc.SeverityMedium,
 			Tags: []string{"collection"}, Evidence: ids})

@@ -228,14 +228,15 @@ new inode.
 Each row shows the finding's id, the start time of its episode, severity, source (`rule`,
 `model` or both), score (the highest percentile a [model](#scoring-new-activity) gave its episode, `-`
 without one), verdict (`benign` in green, `malicious` in red, `ignore-exe` in grey, `unmarked` in yellow
-when writing to a terminal) and its title, named after the program's executable. Verdict sits before
+when writing to a terminal) and its title, named after the program's executable. When another process read the secret, the title names
+it too: `base64: wrote 548 B to /tmp/x, after cat read 411 B of ...`. Verdict sits before
 title so long titles never push verdicts off-screen. Paths, names and process names in the output come
 from the monitored programs, so control characters in them are shown as `?`.
 
-Repeats are grouped: once a rule fired for an executable, the same rule firing again for the same
-executable within the next hour is counted on that finding instead of raising a new one. Its title
-then starts with the count, `(+7 similar)`, and reports name the newest. A different executable,
-or the same one after the hour, raises its own. A finding marked [`benign`](#verdicts) takes only repeats
+Repeats are grouped: once a rule fired for an executable, the same rule firing for the same
+executable within an hour of it, before or after, is counted on that finding instead of raising a
+new one. Its title then starts with the count, `(+7 similar)`, and reports name the newest. A
+different executable, or the same one more than an hour away, raises its own. A finding marked [`benign`](#verdicts) takes only repeats
 of the same behavior, however much later.
 
 A program that reached at least 32 distinct endpoints during the baseline (a browser) is an
@@ -605,6 +606,12 @@ lists:
   it is lowercased and any byte outside letters, digits, `-` and `_` is shown as `\DDD`; it is
   display only. A program tunnelling data out through DNS puts that data in the names, so a
   dataset can hold pieces of what it sent.
+- **Whose read it was.** The staging and self-delete rules count a read by another process only when
+  the secret could have been handed over: the reader started less than a second before the acting
+  process or after it (`cat key | base64 > x`), it runs the same executable (a forked copy), or it read within a second
+  of the acting process's start. A program that reads a secret, waits longer, and only then starts
+  another program to write it out is not reported by these two rules. The "new endpoint" rule still
+  counts every read in the process tree.
 - **Self-delete.** An executable unlinking itself, or renaming a file over itself, after a secret
   read is reported. Moving it to another name is not a deletion and is not reported as one.
 - **Copy syscalls.** The guard reports a denied `splice`, `sendfile` or `copy_file_range` (and an

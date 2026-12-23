@@ -26,7 +26,7 @@ const (
 	lookback = episode.DefaultMaxWindow
 	// historyBatch bounds one load of baseline rows into the history index.
 	historyBatch = 50_000
-	// groupWindow: a hit within this long after a finding of the same detector and acting exe is
+	// groupWindow: a hit within this long of a finding of the same detector and acting exe is
 	// counted on that finding (store.Repeat) instead of raising its own.
 	groupWindow = time.Hour
 )
@@ -329,8 +329,8 @@ type group struct {
 	rank    int // the finding's severity, a model's only
 }
 
-// groups is the newest finding per groupKey; a hit within groupWindow of its start repeats it.
-type groups map[groupKey]group
+// groups are the findings each groupKey's hits repeat, oldest first.
+type groups map[groupKey][]group
 
 func (g groups) note(f *doc.Finding) {
 	recs := f.TimelineRecords()
@@ -342,18 +342,30 @@ func (g groups) note(f *doc.Finding) {
 		if k.exe.IsZero() {
 			continue
 		}
-		if cur, ok := g[k]; !ok || f.Episode.Start >= cur.start+int64(groupWindow) {
-			g[k] = group{finding: f.ID, start: f.Episode.Start}
+		if _, ok := g.covering(k.detector, k.exe, f.Episode.Start); !ok {
+			g[k] = append(g[k], group{finding: f.ID, start: f.Episode.Start})
 		}
 	}
 }
 
+// covering is the finding exe's hit at start is one more of: the latest that began within groupWindow
+// before it, else after it (a run can judge an episode once a later one's finding is saved).
 func (g groups) covering(detector string, exe forensics.InodeKey, start int64) (group, bool) {
+	var best group
+	found := false
 	if exe.IsZero() {
-		return group{}, false
+		return best, false
 	}
-	cur, ok := g[groupKey{detector, exe}]
-	return cur, ok && start >= cur.start && start < cur.start+int64(groupWindow)
+	for _, c := range g[groupKey{detector, exe}] {
+		if max(start-c.start, c.start-start) >= int64(groupWindow) {
+			continue
+		}
+		before, bestBefore := c.start <= start, best.start <= start
+		if !found || before && (!bestBefore || c.start > best.start) || !before && !bestBefore && c.start < best.start {
+			best, found = c, true
+		}
+	}
+	return best, found
 }
 
 // marks is which records are allowed secret reads (secret) or either that or a denial (useful).

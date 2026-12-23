@@ -60,8 +60,8 @@ func SaveJudged(ctx context.Context, st ModelStore, dataset string, js []Judged)
 
 // modelPast is what earlier runs, of the rules and of the model, left that this one must respect.
 type modelPast struct {
-	judged  map[string]bool // episode ids
-	groups  groups
+	judged  map[string]bool    // episode ids
+	groups  map[groupKey]group // the newest or most severe finding of each
 	ignored map[forensics.InodeKey]bool
 	// byRule is the finding whose rule rests on a record: the hit's last evidence, what happened.
 	byRule map[int64]*doc.Finding
@@ -78,7 +78,7 @@ func (a *analyzer) loadModelPast(ctx context.Context, st store.Store, dataset st
 	if err != nil {
 		return nil, err
 	}
-	p := &modelPast{judged: map[string]bool{}, groups: groups{}, byRule: map[int64]*doc.Finding{}}
+	p := &modelPast{judged: map[string]bool{}, groups: map[groupKey]group{}, byRule: map[int64]*doc.Finding{}}
 	if p.ignored, err = ignoredExes(ctx, st, dataset); err != nil {
 		return nil, err
 	}

@@ -307,3 +307,70 @@ func TestRule_CopyClassDeniedFires(t *testing.T) {
 		}
 	}
 }
+
+// inherited is a read by an older program of the same tree, and what the program it started 30 s
+// later does: their episode holds the read, that program never had it.
+func inherited(kind forensics.Kind, op string) (read, act forensics.Record) {
+	reader := forensics.ProcKey{BootID: "b1", PID: 5, StartTime: 1}
+	actor := forensics.ProcKey{BootID: "b1", PID: 40, StartTime: uint64(40 * sec)}
+	read, act = secretRead(1, 10*sec), base(2, kind, op, 41*sec)
+	read.Proc, read.Exe, read.KTime = reader, forensics.InodeKey{Dev: 259, Ino: 9}, uint64(10*sec)
+	act.Proc, act.KTime = actor, uint64(41*sec)
+	return read, act
+}
+
+func TestRule_OlderProgramsReadIsNotTheActors(t *testing.T) {
+	read, write := inherited(forensics.KindFile, "WRITE")
+	write.File, write.Path, write.Bytes = forensics.InodeKey{Dev: 40, Ino: 7}, "/tmp/test.db", 411
+	if h := hitsOf([]forensics.Record{read, write}, Options{}, DetectorStagingWrite); len(h) != 0 {
+		t.Errorf("staging hit %+v: the writer never read the secret", h)
+	}
+	read, del := inherited(forensics.KindFile, "DELETE")
+	del.File = exe
+	if h := hitsOf([]forensics.Record{read, del}, Options{}, DetectorSelfDelete); len(h) != 0 {
+		t.Errorf("self-delete hit %+v: the program never read the secret", h)
+	}
+}
+
+// The ways a secret reaches a process that did not read it itself.
+func TestRule_SecretHandedOverStillCounts(t *testing.T) {
+	for name, change := range map[string]func(read, act *forensics.Record){
+		"cat key | base64 > x": func(read, act *forensics.Record) {
+			read.Proc.StartTime, read.KTime = act.Proc.StartTime-uint64(2*time.Millisecond), act.Proc.StartTime+1
+		},
+		"x=$(cat key); echo $x > f": func(read, act *forensics.Record) {
+			read.Proc.StartTime, read.KTime = act.Proc.StartTime+uint64(sec/2), act.Proc.StartTime+uint64(sec/2)+1
+		},
+		"read, then popen": func(read, act *forensics.Record) { read.KTime = act.Proc.StartTime - uint64(sec/10) },
+		"popen, then read": func(read, act *forensics.Record) { read.KTime = act.Proc.StartTime + uint64(sec/10) },
+		"forked copy":      func(read, act *forensics.Record) { read.Exe = act.Exe },
+		"start unknown":    func(read, act *forensics.Record) { read.Proc.StartTime = 0 },
+		"time unknown":     func(read, act *forensics.Record) { read.KTime = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			read, write := inherited(forensics.KindFile, "WRITE")
+			write.File, write.Bytes = forensics.InodeKey{Dev: 40, Ino: 7}, 548
+			change(&read, &write)
+			if h := hitsOf([]forensics.Record{read, write}, Options{}, DetectorStagingWrite); len(h) != 1 {
+				t.Errorf("staging hits %+v, want 1", h)
+			}
+			read, del := inherited(forensics.KindFile, "DELETE")
+			del.File = exe
+			change(&read, &del)
+			if h := hitsOf([]forensics.Record{read, del}, Options{}, DetectorSelfDelete); len(h) != 1 {
+				t.Errorf("self-delete hits %+v, want 1", h)
+			}
+		})
+	}
+}
+
+// A process that never read it writing to the file first must not hide the one that did.
+func TestRule_StagingCountsEveryWriter(t *testing.T) {
+	read, write := inherited(forensics.KindFile, "WRITE")
+	write.File, write.Bytes = forensics.InodeKey{Dev: 40, Ino: 7}, 10
+	own := write
+	own.ID, own.Proc, own.Exe, own.Bytes = 3, read.Proc, read.Exe, 411
+	if h := hitsOf([]forensics.Record{read, write, own}, Options{}, DetectorStagingWrite); len(h) != 1 {
+		t.Fatalf("hits %+v, want 1", h)
+	}
+}
