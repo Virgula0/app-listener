@@ -45,8 +45,8 @@ app-listener forensics
 ├── findings ls [--since T] [--severity S] list findings, newest first
 ├── verdict FINDING benign|malicious|ignore-exe
 ├── model
-│   ├── review SNAPSHOT [--top N]          list a baseline's rarest episodes
-│   ├── train SNAPSHOT [--name N] [--exclude EPISODE]...
+│   ├── review DATASET|SNAPSHOT [--top N]  list a baseline's rarest episodes
+│   ├── train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...
 │   │                                      learn what is normal from a baseline
 │   ├── ls                                 list the stored models and what the loaded one is doing
 │   ├── load MODEL                         score new activity with a model
@@ -118,7 +118,7 @@ it connects.
 
 | Flag | Meaning |
 |---|---|
-| `--name N` | A display name for the dataset. |
+| `--name N` | A name for the dataset. `model review` and `model train` accept it. |
 | `--retention D` | How long sealed detection segments are kept: a Go duration (`36h`) or whole days (`90d`). At least one second. Default `90d`. Baseline segments are kept for the dataset's lifetime. |
 | `--baseline-max D` | The baseline's total collection time: a Go duration or whole days. Default `7d`. |
 
@@ -345,16 +345,20 @@ unusual can be raised even when no rule describes it. They learn from a dataset'
 no labels. A trained model does nothing until you load it.
 
 ```bash
-sudo app-listener forensics dataset ls                      # the HASH column names a snapshot
-sudo app-listener forensics model review 3fa9c1d2           # what stands out in its baseline?
-sudo app-listener forensics model train 3fa9c1d2 --name laptop --exclude 'EPISODE'
-sudo app-listener forensics model load laptop               # score new activity with it
+sudo app-listener forensics model review laptop             # what stands out in the dataset's baseline?
+sudo app-listener forensics model train laptop --name laptop-1 --exclude 'EPISODE'
+sudo app-listener forensics model load laptop-1             # score new activity with it
 ```
 
 A **snapshot** is a dataset up to one sealed segment, named by that segment's hash (or at least its
-first 8 digits). Only its baseline segments are used. End the baseline or stop the dataset first: a
-segment still being written has no hash. Each row is checked against the sealed hash while it is
-read, and if one doesn't match, the training fails and nothing is stored.
+first 8 digits; `dataset ls` shows the newest one's). A dataset's name or id stands for its newest
+sealed segment: `review` and `train` print the hash they used, and the model keeps it. If two datasets
+share a name, use the id. A dataset that goes on collecting seals new segments, so to train on exactly
+what you reviewed, pass the hash `review` printed.
+
+Only the snapshot's baseline segments are used. End the baseline or stop the dataset first: a segment
+still being written has no hash and is left out. Each row is checked against the sealed hash while it
+is read, and if one doesn't match, the training fails and nothing is stored.
 
 ### Review before training
 
@@ -401,7 +405,7 @@ learn. The first tenth of the baseline, when everything was new, doesn't train t
 ### Scoring new activity
 
 ```bash
-sudo app-listener forensics model load laptop
+sudo app-listener forensics model load laptop-1
 sudo app-listener forensics model ls
 ```
 

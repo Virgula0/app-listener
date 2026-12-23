@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,5 +131,74 @@ func TestSnapshot_CollectedTimeSkipsGaps(t *testing.T) {
 		if got := snap.At(tc.share); got != tc.want*h {
 			t.Errorf("At(%v) = %vh, want %vh", tc.share, float64(got)/float64(h), tc.want)
 		}
+	}
+}
+
+// A dataset stands for its newest sealed segment, by name or id.
+func TestFindSnapshot_ByDataset(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTest(t)
+	create := func(name string) string {
+		t.Helper()
+		ds, err := s.CreateDataset(ctx, DatasetConfig{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ds.ID
+	}
+	find := func(ref, want string) {
+		t.Helper()
+		if snap, err := s.FindSnapshot(ctx, ref); err != nil || snap.Hash != want {
+			t.Errorf("FindSnapshot(%q) = %+v, %v; want %s", ref, snap, err, want)
+		}
+	}
+	refuse := func(ref, want string) {
+		t.Helper()
+		if _, err := s.FindSnapshot(ctx, ref); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("FindSnapshot(%q) = %v, want an error with %q", ref, err, want)
+		}
+	}
+	laptop, unnamed := create("laptop"), create("")
+	refuse("laptop", "no sealed segment")
+	a := collect(t, s, laptop, records(2))
+	find("laptop", a.Hash)
+	b := collectPhase(t, s, laptop, PhaseDetection, records(1))
+	other := collect(t, s, unnamed, records(1))
+	find("laptop", b.Hash)
+	find(laptop, b.Hash)
+	find(unnamed, other.Hash)
+	find(a.Hash[:8], a.Hash)
+	refuse("", "not found")
+	refuse("Laptop", "not found")
+
+	// The open segment has no hash yet.
+	if _, err := s.OpenSegment(ctx, laptop, PhaseBaseline); err != nil {
+		t.Fatal(err)
+	}
+	find("laptop", b.Hash)
+
+	twin := create("laptop")
+	refuse("laptop", twin)
+	find(laptop, b.Hash)
+
+	// A name is only a way in: one moved to another dataset fails that dataset's MAC.
+	rawExec(t, path, `UPDATE datasets SET name = 'moved' WHERE id = ?`, unnamed)
+	if _, err := s.FindSnapshot(ctx, "moved"); !errors.Is(err, ErrIntegrity) {
+		t.Errorf("a renamed dataset row: %v, want ErrIntegrity", err)
+	}
+}
+
+// Snapshot is what a stored model's card is resolved with: no dataset name may answer for a hash.
+func TestSnapshot_IgnoresDatasetNames(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTest(t)
+	a := collect(t, s, newDataset(t, s).ID, records(1))
+	ds, err := s.CreateDataset(ctx, DatasetConfig{Name: a.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect(t, s, ds.ID, records(1))
+	if snap := snapshotOf(t, s, a.Hash); snap.Hash != a.Hash || snap.Dataset == ds.ID {
+		t.Errorf("Snapshot(hash) = %+v", snap)
 	}
 }

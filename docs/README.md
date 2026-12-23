@@ -62,8 +62,9 @@ app-listener
 │   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
 │   ├── findings ls [--since T] [--severity S]
 │   ├── verdict FINDING benign|malicious|ignore-exe
-│   ├── model review SNAPSHOT [--top N] a baseline's rarest episodes
-│   ├── model train SNAPSHOT [--name N] [--exclude EPISODE]...
+│   ├── model review DATASET|SNAPSHOT [--top N]
+│   │                                   a baseline's rarest episodes
+│   ├── model train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...
 │   ├── model ls                        stored models, with the loaded one's status
 │   ├── model load MODEL                score new activity with it
 │   ├── model unload MODEL

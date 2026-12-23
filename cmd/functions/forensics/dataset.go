@@ -28,7 +28,7 @@ func newDatasetCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE:  runDatasetStart,
 	}
-	start.Flags().String(flagName, "", "Dataset name (display only)")
+	start.Flags().String(flagName, "", "Dataset name (model review and train accept it)")
 	start.Flags().String(flagRetention, "",
 		"Keep sealed detection segments this long: a Go duration or days, e.g. 90d, 36h (default 90d)")
 	start.Flags().String(flagBaselineMax, "",

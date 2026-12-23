@@ -87,8 +87,9 @@ type Request struct {
 	Limit         int                `json:"limit,omitempty"`
 	// Format is OpReport's html | csv | json | yaml; the client writes the bytes (safeio).
 	Format string `json:"format,omitempty"`
-	// Snapshot is a sealed segment's hash, or 8 or more digits of it, for the model ops; Top how many
-	// rare episodes to list (0 = 10); Exclude the episode ids OpModelTrain must not learn. Its model is Name.
+	// Snapshot is a sealed segment's hash, or 8 or more digits of it, or a dataset's name or id (its
+	// newest sealed segment), for the model ops; Top how many rare episodes to list (0 = 10); Exclude
+	// the episode ids OpModelTrain must not learn. Its model is Name.
 	Snapshot string   `json:"snapshot,omitempty"`
 	Top      int      `json:"top,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"`

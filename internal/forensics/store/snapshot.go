@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -52,6 +53,9 @@ type SnapshotStore interface {
 	// Snapshot resolves a sealed segment's hash (or >= 8 hex of it) and checks every MAC and
 	// chain link up to it; ErrNotFound when none matches.
 	Snapshot(ctx context.Context, ref string) (*Snapshot, error)
+	// FindSnapshot also takes a dataset's name or id, for its newest sealed segment. What is stored
+	// is a hash: resolve that with Snapshot, which no dataset name can answer for.
+	FindSnapshot(ctx context.Context, ref string) (*Snapshot, error)
 	// SnapshotRecords calls fn with the baseline's rows in id order, hashing them as they are
 	// read; ErrIntegrity when they are not what was sealed.
 	SnapshotRecords(ctx context.Context, snap *Snapshot, fn func([]forensics.Record) error) error
@@ -132,6 +136,50 @@ func (s *DB) Snapshot(ctx context.Context, ref string) (*Snapshot, error) {
 		return nil, errors.New("the snapshot has no baseline segment to learn from")
 	}
 	return snap, nil
+}
+
+func (s *DB) FindSnapshot(ctx context.Context, ref string) (*Snapshot, error) {
+	ids, err := s.datasetIDs(ctx, ref)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(ids) > 1:
+		return nil, fmt.Errorf("%d datasets are named %q: give the id of one (%s)", len(ids), ref, strings.Join(ids, ", "))
+	case len(ids) == 0 && !isHashRef(ref):
+		return nil, fmt.Errorf("dataset or snapshot %q (want a dataset's name or id, or %d or more digits of a hash): %w",
+			ref, minHashRef, ErrNotFound)
+	case len(ids) == 0:
+		return s.Snapshot(ctx, ref)
+	}
+	d, err := s.verifiedDataset(ctx, s.db, ids[0])
+	if err != nil {
+		return nil, err
+	}
+	if len(d.head) == 0 {
+		return nil, fmt.Errorf("dataset %q has no sealed segment yet: end its baseline or stop it first", ref)
+	}
+	return s.Snapshot(ctx, hex.EncodeToString(d.head))
+}
+
+// datasetIDs are the datasets with ref as id or name; an unnamed one only by id.
+func (s *DB) datasetIDs(ctx context.Context, ref string) ([]string, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM datasets WHERE id = ?1 OR name = ?1 ORDER BY created_ns, rowid`, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *DB) SnapshotRecords(ctx context.Context, snap *Snapshot, fn func([]forensics.Record) error) error {

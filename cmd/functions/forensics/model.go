@@ -27,29 +27,33 @@ func newModelCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 	review := &cobra.Command{
-		Use:   "review SNAPSHOT",
+		Use:   "review DATASET|SNAPSHOT",
 		Short: "List a snapshot's rarest episodes, to find what must not count as normal",
 		Long: `List the episodes of a snapshot's baseline that stand out most among the
 others. Whatever ran during the baseline would be learned as normal: look
 here for anything you don't recognize, and leave it out of the training.
 
-SNAPSHOT is a sealed segment's hash (dataset ls), or at least 8 digits of it.
+DATASET is a dataset's name or id: its newest sealed segment is used, and
+its hash printed. SNAPSHOT is a sealed segment's hash (dataset ls), or at
+least 8 digits of it.
 Nothing is stored.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runModelReview,
 	}
 	review.Flags().Int(flagTop, 10, fmt.Sprintf("Episodes to list (at most %d)", trainer.MaxTop))
 	train := &cobra.Command{
-		Use:   "train SNAPSHOT",
+		Use:   "train DATASET|SNAPSHOT",
 		Short: "Fit the anomaly models on a snapshot's baseline and store them",
 		Long: `Fit the anomaly models on the baseline of a snapshot, in a jailed worker,
 and store the result. The newest fifth of the baseline is not learned: it
 sets the threshold to the findings a day the dataset was started with.
 
-SNAPSHOT is a sealed segment's hash (dataset ls), or at least 8 digits of it.
+DATASET is a dataset's name or id: its newest sealed segment is used, and
+its hash printed. SNAPSHOT is a sealed segment's hash (dataset ls), or at
+least 8 digits of it.
 Review it first. Ctrl-C stops the training.`,
-		Example: `  sudo app-listener forensics model review 3fa9c1d2
-  sudo app-listener forensics model train 3fa9c1d2 --name laptop --exclude 'EPISODE'`,
+		Example: `  sudo app-listener forensics model review laptop
+  sudo app-listener forensics model train laptop --name laptop-1 --exclude 'EPISODE'`,
 		Args: cobra.ExactArgs(1),
 		RunE: runModelTrain,
 	}

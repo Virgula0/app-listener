@@ -434,3 +434,24 @@ func TestTrain_RepeatsProgress(t *testing.T) {
 		t.Error("progress was reported after the answer")
 	}
 }
+
+// A dataset's name is its newest sealed segment; the answer and the card carry that hash.
+func TestTrain_ByDatasetName(t *testing.T) {
+	f := newFixture(t)
+	ds, err := f.st.Dataset(t.Context(), f.ds.ID)
+	if err != nil || ds.Hash == f.hash {
+		t.Fatalf("dataset head %s, %v: want the detection segment's", ds.Hash, err)
+	}
+	for _, op := range []string{wire.OpModelReview, wire.OpModelTrain} {
+		resp, err := f.train(t.Context(), func(r *wire.Request) { r.Op, r.Snapshot = op, f.ds.Config.Name })
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		if resp.Snapshot.Hash != ds.Hash {
+			t.Errorf("%s: answered snapshot %s, want %s", op, resp.Snapshot.Hash, ds.Hash)
+		}
+	}
+	if ms := f.stored(t); len(ms) != 1 || ms[0].Card.Snapshot != ds.Hash {
+		t.Errorf("stored %+v, want one model of snapshot %s", ms, ds.Hash)
+	}
+}

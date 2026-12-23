@@ -206,7 +206,7 @@ type run struct {
 
 func (r *run) prepare(ctx context.Context) error {
 	var err error
-	if r.snap, err = r.st.Snapshot(ctx, r.req.Snapshot); err != nil {
+	if r.snap, err = r.st.FindSnapshot(ctx, r.req.Snapshot); err != nil {
 		return err
 	}
 	collected := r.snap.Collected()
