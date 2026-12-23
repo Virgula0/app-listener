@@ -555,8 +555,9 @@ lists:
   io_uring read) as a denied read. It counts as that bypass class only when the file monitor saw
   the same process's copy fail with `EPERM` on the same file.
 - **Open by handle.** A denied `open_by_handle_at` is recorded as a plain denied open: no probe
-  names that syscall, so it does not count as a bypass class. Inside a pid namespace, a denied
-  open of `/proc/<pid>/mem` counts as `ptrace`, not as process memory.
+  names that syscall, so it does not count as a bypass class.
+- **Reading another process's memory.** A denied `process_vm_readv` counts as `ptrace`: the kernel
+  asks the guard the same question for both. A denied `/proc/<pid>/mem` counts as process memory.
 - **Event times.** Every record (guard, file monitor, network, lineage) takes its time from the
   kernel's stamp, so their order holds across buffers the daemon drains at different speeds, and an
   interval between two of them is exact. The guard stamps an access when it decides on it, the file

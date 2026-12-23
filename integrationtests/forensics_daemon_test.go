@@ -270,11 +270,10 @@ const (
 )
 
 // replayClasses maps stealer_replay's bypass ops to the bypass class their denial is reported as.
-// In a pid namespace /proc/<pid>/mem names the namespaced pid, which the file_open gate's taint
-// lookup misses: ptrace_access_check denies that open, so it reports as ptrace.
+// The guard can't tell process_vm_readv from ptrace: both reach only ptrace_access_check.
 var replayClasses = map[string]string{
 	"sendfile": rules.ClassCopy, "io_uring": rules.ClassIOUring, "process_vm_readv": rules.ClassPtrace,
-	"proc_mem": rules.ClassPtrace,
+	"proc_mem": rules.ClassProcessVM,
 }
 
 var (
@@ -519,6 +518,9 @@ func (s *IntegrationSuite) TestForensics_DetectsStealerReplay() {
 		"' '||comm||' '||path||' '||endpoint||' out='||outcome||' hook='||hook||' reason='||reason||' n='||count "+
 		"from record_text where comm like 'stealer%' order by wall, id")
 
+	s.Require().NotEqualf("0", s.forensicsCount(c, "select count(*) from record_text where op='PROC_MEM' and comm like 'stealer%'"),
+		"the refused /proc/<pid>/mem open was not recorded as PROC_MEM:\n%s", rows)
+
 	exfil := replayFinding(&report, rules.DetectorSecretThenNewEndpoint)
 	s.Require().NotNilf(exfil, "no %s finding: %s\ndaemon:\n%s", rules.DetectorSecretThenNewEndpoint, findings, s.readDaemonLog(c))
 	reason := replayReason(exfil, rules.DetectorSecretThenNewEndpoint)
@@ -535,7 +537,7 @@ func (s *IntegrationSuite) TestForensics_DetectsStealerReplay() {
 	bypass := replayFinding(&report, rules.DetectorBypassClasses)
 	s.Require().NotNilf(bypass, "no %s finding: %s\nrecords:\n%s", rules.DetectorBypassClasses, findings, rows)
 	s.Require().Equalf(fmt.Sprintf("%d distinct bypass classes denied: %s", len(classes), strings.Join(classes, ", ")),
-		replayReason(bypass, rules.DetectorBypassClasses).Text, "%+v", bypass.Facts)
+		replayReason(bypass, rules.DetectorBypassClasses).Text, "%+v\nrecords:\n%s", bypass.Facts, rows)
 	// Each attempt is the guard's denial or the monitor's probe failing with its EPERM.
 	for _, f := range bypass.Facts {
 		switch f.Outcome {

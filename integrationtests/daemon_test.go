@@ -2525,12 +2525,8 @@ sleep 2`})
 // READ-class one (/proc/<pid>/maps, environ, exe; what journald does to label log lines) is
 // allowed, else each logged denial makes journald look it up and fail again.
 //
-// In a pid namespace the denial can only come from ptrace_access_check, which reads child->tgid
-// (init-namespace). The second gate, is_proc_mem_of_tainted() in file_open/file_permission, parses
-// the /proc directory NAME (the container's pid) and compares it to guard_tainted_pids, keyed on
-// the init-namespace tgid by mark_tainted(), so it can't match in a namespace. Both agree on the
-// host (the target); the namespace asymmetry only costs the secondary catch for reads on a
-// /proc/<pid>/mem fd opened before tainting.
+// Two gates refuse the memory: file_open's proc_mem_gate (every use of a mem fd passes it again) and
+// ptrace_access_check, which mem_open runs after it.
 func (s *IntegrationSuite) TestDaemon_OwnMetadataReadableMemoryNot() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
@@ -2547,10 +2543,8 @@ need_encryption: false
 
 	// ATTACH-class: still refused; this also proves the daemon IS tainted, so the READ assertion
 	// below isn't vacuous (an untainted process would open it and give an I/O error at offset 0).
-	// The refusal is EACCES, not the gate's EPERM: opening /proc/<pid>/mem calls
-	// mm_access(PTRACE_MODE_ATTACH), which maps any LSM denial to -EACCES before
-	// security_file_open. Keyed on that message, not the exec exit code (docker exec has reported 0
-	// for a refused command).
+	// The gate answers EPERM, the kernel's own ptrace check EACCES: either is a refusal. Keyed on the
+	// message, not the exec exit code (docker exec has reported 0 for a refused command).
 	_, out := s.exec(c, []string{"sh", "-c", "head -c1 /proc/" + pid + "/mem 2>&1"})
 	s.Require().Regexpf("Permission denied|not permitted", out,
 		"memory of the daemon must stay unreadable to an unwhitelisted process: %s", out)
