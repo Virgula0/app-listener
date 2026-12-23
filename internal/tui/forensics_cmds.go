@@ -38,29 +38,26 @@ type (
 
 func (m *forensicsModel) loadList() tea.Cmd {
 	s, f := m.s, m.filter
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("loading findings", func() tea.Msg {
 		items, notes, err := s.List(f)
 		return fListMsg{items: items, notes: notes, err: err}
-	}
+	})
 }
 
 func (m *forensicsModel) loadFinding(id int64) tea.Cmd {
 	s := m.s
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin(fmt.Sprintf("opening finding %d", id), func() tea.Msg {
 		f, err := s.Finding(id)
 		if err != nil {
 			return fPageMsg{err: fmt.Errorf("loading finding %d: %w", id, err)}
 		}
 		return fPageMsg{page: findingPage(f)}
-	}
+	})
 }
 
 func (m *forensicsModel) pivot(dataset string, row view.Row) tea.Cmd {
 	s, node := m.s, row.Node
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("collecting all activity of "+string(node), func() tea.Msg {
 		res, err := s.Pivot(dataset, node)
 		if err != nil {
 			return fPageMsg{err: fmt.Errorf("pivot: %w", err)}
@@ -69,19 +66,18 @@ func (m *forensicsModel) pivot(dataset string, row view.Row) tea.Cmd {
 			res.Graph = &graph.Graph{}
 		}
 		return fPageMsg{page: pivotPage(dataset, res), notes: res.Notes}
-	}
+	})
 }
 
 func (m *forensicsModel) drill(dataset string, row view.Row) tea.Cmd {
 	s, e, title := m.s, row.Edge, "events of "+row.Text
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("loading events", func() tea.Msg {
 		recs, notes, err := s.Drill(dataset, e)
 		if err != nil {
 			return fPageMsg{err: fmt.Errorf("drill-down: %w", err)}
 		}
 		return fPageMsg{page: recordsPage(title, dataset, recs), notes: notes}
-	}
+	})
 }
 
 // evidence opens the records a line rests on: those in the finding's timeline at once, the rest
@@ -98,30 +94,27 @@ func (m *forensicsModel) evidence(p *fpage, line *view.Line) tea.Cmd {
 		return nil
 	}
 	s, dataset := m.s, p.dataset
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("loading evidence", func() tea.Msg {
 		more, notes, err := s.Records(dataset, missing)
 		if err != nil {
 			return fPageMsg{err: fmt.Errorf("loading evidence: %w", err)}
 		}
 		return fPageMsg{page: recordsPage(title, dataset, append(append([]forensics.Record(nil), found...), more...)),
 			notes: notes}
-	}
+	})
 }
 
 func (m *forensicsModel) setVerdict(id int64, v doc.Verdict) tea.Cmd {
 	s := m.s
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("saving the verdict", func() tea.Msg {
 		f, err := s.SetVerdict(id, v)
 		return fVerdictMsg{f: f, err: err}
-	}
+	})
 }
 
 func (m *forensicsModel) exportFinding(id int64, format, path string) tea.Cmd {
 	s, write := m.s, m.opts.Export
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("rendering the report", func() tea.Msg {
 		data, err := s.Export(id, format)
 		if err != nil {
 			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
@@ -133,13 +126,12 @@ func (m *forensicsModel) exportFinding(id int64, format, path string) tea.Cmd {
 			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
 		}
 		return fStatusMsg{text: fmt.Sprintf("wrote %s report of finding %d to %s (%d bytes)", format, id, path, len(data))}
-	}
+	})
 }
 
 func (m *forensicsModel) exportDatasetCmd(dataset, format, path string) tea.Cmd {
 	s, write := m.s, m.opts.Export
-	m.busy = true
-	return func() tea.Msg {
+	return m.begin("verifying the dataset and rendering its report", func() tea.Msg {
 		data, notes, err := s.ExportDataset(dataset, format)
 		if err != nil {
 			return fStatusMsg{err: fmt.Errorf("export: %w", err)}
@@ -155,5 +147,5 @@ func (m *forensicsModel) exportDatasetCmd(dataset, format, path string) tea.Cmd 
 			text += "; note: " + strings.Join(notes, "; ")
 		}
 		return fStatusMsg{text: text}
-	}
+	})
 }

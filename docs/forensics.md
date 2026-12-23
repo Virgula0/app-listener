@@ -130,7 +130,9 @@ without it).
 daemon works: stopping the probes, analyzing the last events, sealing (rows hashed so far against
 the segment's rows), applying retention. A stop takes longer the bigger the segment, since sealing
 hashes every row. The command waits as long as the daemon keeps reporting; it gives up only after
-5 minutes without a report. Progress goes to stderr, and only when stderr is a terminal.
+5 minutes without a report. Progress goes to stderr: a bar or a
+spinner on a terminal, plain ASCII with `TERM=dumb`, and one line per stage when stderr is a file or
+a pipe.
 
 `dataset ls` lists each dataset's name, id, status, creation time, phase (`baseline` or
 `detection`), the baseline time so far against its cap (`2h5m/7d`), segments, rows, size, hash,
@@ -269,6 +271,9 @@ Rows are colored by outcome and also say it in text: `[allowed]`, `DENIED`, `[fa
 whose subtree holds a denial is marked `[has DENIED]`. A denied operation is never shown as done.
 Paths, names and process names come from the monitored programs, so control characters in them
 are shown as `?`.
+
+While a request runs, a spinner names what is loading and for how long. The list holds up to 1000
+findings.
 
 An idle session pings the daemon every 60 seconds, so it stays open however long the view does.
 

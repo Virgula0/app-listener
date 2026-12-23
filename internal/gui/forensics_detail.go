@@ -20,7 +20,6 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
-	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/logging"
 )
@@ -28,70 +27,50 @@ import (
 // reportFormats are `report --format` values.
 var reportFormats = []string{"html", "csv", "json", "yaml"}
 
-// findingView is the selected finding: header, verdict and export, and its graph, lineage,
-// timeline and explain tabs.
+// findingView is the opened finding: header, verdict and export, over its overview, graph and timeline.
 type findingView struct {
-	detail      *fyne.Container
-	hint        fyne.CanvasObject
 	findingRoot fyne.CanvasObject
+	findingPane *loadingPane
 
-	cur       *doc.Finding
-	tree      *view.Tree
-	lineage   *lineageList
-	graph     *graphCanvas
-	timeline  []view.EventRow
-	timelineT *dataTable
-	explain   *fyne.Container
-	tabs      *tabBar
+	cur      *doc.Finding
+	activity *activityView
+	overview *fyne.Container
 
-	title    *widget.Label
-	meta     *widget.Label
-	verdict  *pill
-	verdicts []*handButton
-	export   *handButton
-	pivotBtn *handButton
-	// sel is the node the lineage selection picked for a pivot.
-	sel graph.NodeID
+	prev, next *handButton
+	number     *widget.Label
+	severity   *pill
+	title      *widget.Label
+	meta       *widget.Label
+	verdict    *pill
+	verdicts   []*handButton
+	export     *handButton
 }
 
 func (p *forensicsPage) buildFinding() {
 	p.title = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	p.title.Wrapping = fyne.TextWrapWord
-	p.meta = mutedText("")
-	p.verdict = newPill("unmarked", colorMuted)
+	p.meta = widget.NewLabel("")
+	p.meta.Importance, p.meta.Truncation = widget.LowImportance, fyne.TextTruncateEllipsis
+	p.number = boldLabel("")
+	p.severity, p.verdict = newPill("", colorMuted), newPill(verdictUnmarked, colorMuted)
+	back := newTextButton("< Findings", p.showList)
+	p.prev = newTextButton("Previous", func() { p.stepFinding(-1) })
+	p.next = newTextButton("Next", func() { p.stepFinding(1) })
+	bar := newWrapRow(back, p.prev, p.next, p.number, p.severity, boldLabel(labelVerdict), p.verdict)
+	p.verdicts = nil
 	for _, v := range []doc.Verdict{doc.VerdictBenign, doc.VerdictMalicious, doc.VerdictIgnoreExe} {
 		b := newTextButton(verdictButtonLabel(v), func() { p.setVerdict(v) })
 		p.verdicts = append(p.verdicts, b)
+		bar.Add(b)
 	}
-	p.export = newButton("Export…", icon("export"), p.exportDialog)
-	p.pivotBtn = newButton("Pivot", icon("magnifying-glass"), func() { p.pivotOn(p.sel) })
-	p.pivotBtn.Disable()
+	p.export = newButton("Export", icon("export"), p.exportDialog)
+	bar.Add(p.export)
 
-	p.graph = newGraphCanvas(p.drillEdge, p.pivotOn)
-	p.lineage = newLineageList(func(e *graph.Edge) {
-		p.pick(e.Dst)
-		p.drillEdge(e)
-	}, p.pick)
-	p.timelineT = newEventTable(&p.timeline)
-	p.explain = container.NewVBox()
-	p.tabs = newTabBar(
-		tabItem{"Graph", iconGraph, newFadeScroll(p.graph)},
-		tabItem{"Lineage", iconTree, container.NewBorder(nil, mutedText("The caret folds a process. "+
-			"Select an activity to list its events, or a process to Pivot on it."), nil, nil, p.lineage.list)},
-		tabItem{"Timeline", "pulse", p.timelineT},
-		tabItem{"Explain", "info", newFadeVScroll(p.explain)},
-	)
-	actions := container.NewHBox(boldLabel(labelVerdict), container.NewCenter(p.verdict))
-	for _, b := range p.verdicts {
-		actions.Add(b)
-	}
-	actions.Add(layout.NewSpacer())
-	actions.Add(p.pivotBtn)
-	actions.Add(p.export)
-	head := container.NewVBox(p.title, p.meta, actions)
-	p.findingRoot = container.NewBorder(head, nil, nil, nil, p.tabs.root)
-	p.hint = container.NewCenter(mutedText("Select a finding to see its graph, lineage, timeline and explanation."))
-	p.detail = container.NewStack(newPanel(p.hint))
+	p.overview = container.NewVBox()
+	p.activity = newActivityView(p, tabItem{"Overview", "info", newFadeVScroll(p.overview)})
+	head := container.New(layout.NewCustomPaddedVBoxLayout(-4), bar, p.title, p.meta)
+	p.findingPane = newLoadingPane(container.NewBorder(head, nil, nil, nil, p.activity.root))
+	p.findingRoot = p.findingPane.root
 }
 
 func verdictButtonLabel(v doc.Verdict) string {
@@ -104,48 +83,55 @@ func verdictButtonLabel(v doc.Verdict) string {
 	return "Ignore exe"
 }
 
-func (p *forensicsPage) showDetail(o fyne.CanvasObject) {
-	p.detail.Objects = []fyne.CanvasObject{newPanel(o)}
-	p.detail.Refresh()
-}
-
-func (p *forensicsPage) clearFinding() {
-	p.cur, p.tree, p.pivot, p.sel = nil, nil, nil, ""
-	if p.detail != nil {
-		p.showDetail(p.hint)
-		p.clearDrill()
-	}
-}
-
 func (p *forensicsPage) showFinding(f *doc.Finding) {
-	p.cur, p.pivot, p.sel = f, nil, ""
-	p.pivotBtn.Disable()
-	p.tree = view.NewTree(&f.Graph, f.Episode.Root)
-	p.lineage.set(p.tree)
-	p.graph.set(&f.Graph, f.Episode.Root)
-	p.timeline = view.Timeline(f)
-	p.timelineT.reset()
-	p.renderExplain()
+	p.cur = f
+	recs := make([]forensics.Record, len(f.Timeline))
+	for i := range f.Timeline {
+		recs[i] = f.Timeline[i].Record
+	}
+	p.activity.set(f.Dataset, &f.Graph, f.Episode.Root, view.CitedBy(f), recs)
+	p.renderOverview()
 	p.renderHeader()
-	p.clearDrill()
-	p.showDetail(p.findingRoot)
+	p.showScreen(p.findingRoot)
+}
+
+// curIndex is the open finding's place in the list, -1 when it is not listed.
+func (p *forensicsPage) curIndex() int {
+	return slices.IndexFunc(p.list.Items(), func(f *doc.Finding) bool { return p.cur != nil && f.ID == p.cur.ID })
+}
+
+// stepFinding opens the finding by places further down the list.
+func (p *forensicsPage) stepFinding(by int) {
+	if i := p.curIndex(); i >= 0 {
+		p.selectFinding(i + by)
+	}
 }
 
 func (p *forensicsPage) renderHeader() {
-	f := p.cur
-	p.title.SetText(fmt.Sprintf("Finding #%d  %s", f.ID, logging.SanitizeText(view.FindingTitle(f))))
-	r := view.ListRowOf(f)
-	meta := []string{"severity " + r.Severity, "score " + r.Score, "source " + r.Sources,
-		"dataset " + logging.SanitizeText(f.Dataset)}
+	f, r := p.cur, view.ListRowOf(p.cur)
+	i, n := p.curIndex(), len(p.list.Items())
+	p.number.SetText(fmt.Sprintf("#%d", f.ID))
+	enable(p.prev, i > 0)
+	enable(p.next, i >= 0 && i < n-1)
+	c := colorMuted
+	switch severityImportance(f.Severity) {
+	case widget.DangerImportance:
+		c = theme.ColorNameError
+	case widget.WarningImportance:
+		c = theme.ColorNameWarning
+	}
+	p.severity.Set(r.Severity, c)
+	p.title.SetText(logging.SanitizeText(view.FindingTitle(f)))
+	meta := []string{}
+	if f.Episode.Start != 0 {
+		meta = append(meta, r.Time)
+	}
+	meta = append(meta, logging.SanitizeText(strings.Join(f.Lineage, " > ")), "source "+r.Sources)
 	if len(f.Tags) > 0 {
 		meta = append(meta, logging.SanitizeText(strings.Join(f.Tags, ", ")))
 	}
-	ep := "episode " + logging.SanitizeText(strings.Join(f.Lineage, " <- "))
-	if f.Episode.Start != 0 {
-		ep += "   " + wallTime(f.Episode.Start) + " - " + wallTime(f.Episode.End)
-	}
-	p.meta.SetText(strings.Join(meta, "   ") + "\n" + ep)
-	c := colorMuted
+	p.meta.SetText(strings.Join(meta, "   "))
+	c = colorMuted
 	switch f.Verdict {
 	case doc.VerdictMalicious:
 		c = theme.ColorNameError
@@ -153,32 +139,41 @@ func (p *forensicsPage) renderHeader() {
 		c = theme.ColorNameSuccess
 	}
 	p.verdict.Set(r.Verdict, c)
-	ro := p.sess == nil || p.sess.ReadOnly()
 	for _, b := range append(slices.Clone(p.verdicts), p.export) {
-		if ro {
-			b.Disable()
-		} else {
-			b.Enable()
-		}
+		enable(b, p.sess != nil && !p.sess.ReadOnly())
 	}
 }
 
-func wallTime(ns int64) string { return time.Unix(0, ns).Local().Format(view.TimeLayout) }
+func enable(b *handButton, on bool) {
+	if on {
+		b.Enable()
+	} else {
+		b.Disable()
+	}
+}
 
-// renderExplain lists the facts, reasons, inferences and rule proposal; each line's Evidence lists
-// the records it rests on.
-func (p *forensicsPage) renderExplain() {
-	p.explain.RemoveAll()
+// renderOverview lists the facts, reasons, inferences and rule proposal, each with the records it
+// rests on, then what the header has no room for.
+func (p *forensicsPage) renderOverview() {
+	p.overview.RemoveAll()
 	for _, b := range view.Explain(p.cur) {
-		p.explain.Add(sectionTitle(strings.ToUpper(b.Title)))
+		p.overview.Add(sectionTitle(strings.ToUpper(b.Title)))
 		for _, ln := range b.Lines {
-			p.explain.Add(p.explainLine(ln))
+			p.overview.Add(p.overviewLine(ln))
 		}
 	}
-	p.explain.Refresh()
+	f := p.cur
+	details := []string{"dataset " + f.Dataset, "score " + view.ListRowOf(f).Score,
+		plural(len(f.Episode.Records), "event") + ", " + plural(len(f.Graph.Nodes), "graph item")}
+	if f.Episode.Start != 0 {
+		details = append(details, "episode "+f.Episode.ID+" "+span(f.Episode.Start, f.Episode.End))
+	}
+	p.overview.Add(sectionTitle("DETAILS"))
+	p.overview.Add(mutedText(sanitizeLines(strings.Join(details, "\n"))))
+	p.overview.Refresh()
 }
 
-func (p *forensicsPage) explainLine(ln view.Line) fyne.CanvasObject {
+func (p *forensicsPage) overviewLine(ln view.Line) fyne.CanvasObject {
 	text := logging.SanitizeText(ln.Text)
 	if ln.Wall != 0 {
 		text = wallTime(ln.Wall) + "  " + text
@@ -192,21 +187,10 @@ func (p *forensicsPage) explainLine(ln view.Line) fyne.CanvasObject {
 		lead = container.NewCenter(container.NewGridWrap(fyne.NewSquareSize(10), dot))
 	}
 	if len(ln.Evidence) > 0 {
-		ids := ln.Evidence
-		trail = container.NewCenter(newTextButton("Evidence ("+strconv.Itoa(len(ids))+")",
-			func() { p.showEvidence(ln.Text, ids) }))
+		trail = container.NewCenter(newTextButton("Evidence ("+strconv.Itoa(len(ln.Evidence))+")",
+			func() { p.activity.showEvidence(ln.Text, ln.Evidence) }))
 	}
 	return container.NewBorder(nil, nil, lead, trail, label)
-}
-
-// pick selects node for Pivot on selection.
-func (p *forensicsPage) pick(node graph.NodeID) {
-	p.sel = node
-	if view.Pivotable(node) {
-		p.pivotBtn.Enable()
-	} else {
-		p.pivotBtn.Disable()
-	}
 }
 
 // setVerdict marks the finding; ignore-exe asks first, since it hides that exe's later findings.
@@ -238,6 +222,7 @@ func (p *forensicsPage) sendVerdict(v doc.Verdict) {
 			return
 		}
 		p.list.Replace(f)
+		p.findings.selected = p.curIndex()
 		p.findings.Refresh()
 		if p.cur != nil && p.cur.ID == f.ID {
 			p.cur.Verdict = f.Verdict
@@ -301,10 +286,10 @@ func (p *forensicsPage) exportTo(format, path string) {
 	})
 }
 
-// datasetToExport is the shown finding's dataset, else the first listed finding's.
+// datasetToExport is the dataset filtered on, else the first listed finding's.
 func (p *forensicsPage) datasetToExport() string {
-	if p.cur != nil {
-		return p.cur.Dataset
+	if d := p.dataset(); d != "" {
+		return d
 	}
 	if items := p.list.Items(); len(items) > 0 {
 		return items[0].Dataset

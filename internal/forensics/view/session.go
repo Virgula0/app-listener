@@ -46,10 +46,14 @@ func NewSession(c Client, readOnly bool) *Session { return &Session{c: c, readOn
 // ReadOnly reports whether verdicts and exports are refused.
 func (s *Session) ReadOnly() bool { return s.readOnly }
 
-// List returns the findings f selects, newest first, and the daemon's notes (truncation).
+// ListLimit is how many findings List asks for.
+const ListLimit = 1000
+
+// List returns the findings f selects, newest first, and the daemon's notes (truncation). They are
+// summaries: no graph, timeline or record ids (load those with Finding).
 func (s *Session) List(f Filter) ([]*doc.Finding, []string, error) { //nolint:gocritic // value filter, built per call
 	resp, err := s.c.Do(&wire.Request{Op: wire.OpFindingsLs, Dataset: f.Dataset, Since: f.Since,
-		Severity: f.Severity, Source: f.Source, Exe: f.Exe, Resource: f.Resource, VerdictFilter: f.Verdict})
+		Severity: f.Severity, Source: f.Source, Exe: f.Exe, Resource: f.Resource, VerdictFilter: f.Verdict, Limit: ListLimit})
 	if err != nil {
 		return nil, nil, err
 	}

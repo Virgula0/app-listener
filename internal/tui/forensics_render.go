@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -111,7 +112,10 @@ func (m *forensicsModel) renderBody(b *strings.Builder) {
 	lines, cur := m.paneLines()
 	h := m.bodyHeight()
 	if len(lines) == 0 {
-		b.WriteString(fStatusStyle.Render("  (nothing to show)") + "\n")
+		if m.pending == 0 { // else the status line says what is loading
+			b.WriteString(fStatusStyle.Render("  (nothing to show)"))
+		}
+		b.WriteString("\n")
 		for range h - 1 {
 			b.WriteString("\n")
 		}
@@ -146,14 +150,21 @@ func (m *forensicsModel) statusText() string {
 	if m.prompt != promptNone {
 		return m.input.View()
 	}
-	text := sanitizeTerminalText(m.status)
-	if m.busy {
-		text = "loading..."
+	if m.pending > 0 {
+		return m.loadingText()
 	}
+	text := sanitizeTerminalText(m.status)
 	if m.isErr {
 		return fErrStyle.Render(text)
 	}
 	return fStatusStyle.Render(text)
+}
+
+var fLoadingStyle = newLoadingStyle(lipgloss.DefaultRenderer())
+
+func (m *forensicsModel) loadingText() string {
+	w, _ := m.size()
+	return fLoadingStyle.line(m.spin.View(), forensics.Progress{Stage: m.loading}, time.Since(m.since), w)
 }
 
 func (m *forensicsModel) helpText() string {

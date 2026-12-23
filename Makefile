@@ -261,7 +261,7 @@ test:
 # or display. SNAPSHOTS=<dir> / DEMO=<dir> keep the PNGs / the walkthrough's frames.
 test-e2e:
 	APPLISTENER_GUI_SNAPSHOTS=$(SNAPSHOTS) APPLISTENER_GUI_DEMO=$(DEMO) CGO_ENABLED=1 \
-		go test -tags gui,e2e ./internal/gui/ -run 'TestSnapshots|TestIconGallery|TestDemoReel' -v --count=1
+		go test -tags gui,e2e ./internal/gui/ -run 'Snapshots|TestIconGallery|TestDemoReel' -v --count=1
 .PHONY: test-e2e
 
 # APPLISTENER_BROWSER_TESTS=1 runs TestDaemon_RealBrowserProfiles: it downloads Firefox and Chrome

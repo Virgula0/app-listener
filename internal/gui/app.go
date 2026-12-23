@@ -59,7 +59,7 @@ var pageDefs = []pageDef{
 	{pageNetwork, "globe-hemisphere-west", "Network", "Watch binaries' network activity and enforce a network guard"},
 	{pageProtected, "lock-simple", "Protected", "Edit protected directories, grant temporary access, edit the daemon's configuration"},
 	{pageTrust, iconShieldCheck, "Trust", "Confirm whitelisted binaries the daemon refused because their content changed or is new"},
-	{pageForensics, "magnifying-glass", "Forensics", "Investigate the daemon's findings: process tree, graph, timeline, verdicts"},
+	{pageForensics, "magnifying-glass", "Forensics", "Investigate the daemon's findings: what happened, graph, timeline, verdicts"},
 	{pageUpdate, "arrow-clockwise", "Update", "Update the installed daemon to the latest signed release"},
 	{pageInstall, "download-simple", "Install", "Set up the protection daemon"},
 	{pageDaemon, iconPulse, "Daemon", "Start or stop the protection daemon with systemctl"},

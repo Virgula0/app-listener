@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 
 	"github.com/Virgula0/app-listener/internal/editbackend"
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -157,17 +159,15 @@ func snapFinding() *doc.Finding {
 	return f
 }
 
-func (r gRect) center() fyne.Position { return fyne.NewPos(r.x+r.w/2, r.y+r.h/2) }
+// tapBox taps the graph box i, away from its caret.
+func tapBox(c *flowView, i int) {
+	r := c.rect(i)
+	c.Tapped(&fyne.PointEvent{Position: fyne.NewPos(r.x+r.w-4, r.mid())})
+}
 
-func (c *graphCanvas) boxOf(id graph.NodeID) *graphBox { return c.byNode[id] }
-
-func (c *graphCanvas) chipOf(e *graph.Edge) *graphChip {
-	for _, ch := range c.chips {
-		if ch.edge == e {
-			return ch
-		}
-	}
-	return nil
+// boxOf is the box of e, -1 when none.
+func boxOf(c *flowView, e *graph.Edge) int {
+	return slices.IndexFunc(c.nodes(), func(n view.FlowNode) bool { return slices.Contains(n.Edges, e) })
 }
 
 func forensicsShell(t *testing.T, link *forensicsLink) (*shell, *forensicsPage) {
@@ -227,18 +227,26 @@ func TestForensicsPage_SortAndFilters(t *testing.T) {
 	if p.list.Sort() != 1 {
 		t.Fatal("sort select did not reorder the list")
 	}
-	p.sevSel.SetSelected(string(doc.SeverityHigh))
-	p.srcSel.SetSelected(string(doc.SourceRule))
-	p.verdictSel.SetSelected(verdictUnmarked)
-	p.exeEntry.SetText("259:1838")
+	n := len(link.forensicsOps())
+	p.sevSel.SetSelected("High or higher")
+	if len(link.forensicsOps()) != n+1 {
+		t.Fatal("a filter does not apply when it changes")
+	}
+	p.srcSel.SetSelected("Rules")
+	p.verdictSel.SetSelected("Unmarked")
+	p.datasetSel.SetSelected("Dataset ds-7f3a")
 	p.resEntry.SetText("ssh")
-	p.applyFilter()
+	p.exeEntry.SetText("259:1838")
+	p.exeEntry.OnSubmitted("")
 	fr := link.lastFrame(wire.OpFindingsLs)
-	if fr.Severity != doc.SeverityHigh || fr.Source != doc.SourceRule || fr.Resource != "ssh" ||
+	if fr.Severity != doc.SeverityHigh || fr.Source != doc.SourceRule || fr.Resource != "ssh" || fr.Dataset != "ds-7f3a" ||
 		fr.Exe != (forensics.InodeKey{Dev: 259, Ino: 1838}) || fr.VerdictFilter == nil || *fr.VerdictFilter != doc.VerdictNone {
 		t.Fatalf("filter frame = %+v", fr)
 	}
-	n := len(link.forensicsOps())
+	if p.datasetSel.Selected != "Dataset ds-7f3a" {
+		t.Fatalf("the list reset the dataset filter to %q", p.datasetSel.Selected)
+	}
+	n = len(link.forensicsOps())
 	p.exeEntry.SetText("/usr/bin/node")
 	p.applyFilter()
 	if len(link.forensicsOps()) != n {
@@ -246,76 +254,113 @@ func TestForensicsPage_SortAndFilters(t *testing.T) {
 	}
 }
 
-func TestForensicsPage_TreeToggleAndGraph(t *testing.T) {
-	s, p := forensicsShell(t, newForensicsLink())
-	openSession(t, s, p)
-	rows := p.tree.Rows()
-	if len(rows) == 0 || rows[0].Kind != view.RowProc {
-		t.Fatalf("tree rows = %+v", rows)
-	}
-	p.lineage.toggle(0)
-	if len(p.tree.Rows()) != 1 {
-		t.Fatalf("collapsed root still shows %d rows", len(p.tree.Rows()))
-	}
-	p.lineage.toggle(0)
-	if len(p.tree.Rows()) != len(rows) {
-		t.Fatal("expand did not restore the rows")
-	}
-	if len(p.graph.boxes) != len(p.cur.Graph.Nodes) || len(p.graph.chips) == 0 {
-		t.Fatalf("graph: %d boxes for %d nodes, %d chips", len(p.graph.boxes), len(p.cur.Graph.Nodes), len(p.graph.chips))
-	}
-}
-
-func TestForensicsPage_EdgeDrillDownAndNodePivot(t *testing.T) {
+func TestForensicsPage_GraphSelectPivotAndBack(t *testing.T) {
 	link := newForensicsLink()
 	s, p := forensicsShell(t, link)
 	openSession(t, s, p)
+	a := p.activity
+	a.tabs.SelectIndex(a.graphTab)
 	var denied *graph.Edge
 	for _, e := range p.cur.Graph.Edges {
 		if e.Outcome == forensics.OutcomeDenied {
 			denied = e
 		}
 	}
-	chip := p.graph.chipOf(denied)
-	if chip == nil {
-		t.Fatal("no chip for the denied edge")
+	tapBox(a.graph.flow, boxOf(a.graph.flow, denied))
+	if rows := a.insp.rows; len(rows) != 1 || rows[0].ID != 7 || rows[0].OutcomeText != "DENIED" {
+		t.Fatalf("events of the denied open = %+v", rows)
 	}
-	p.graph.Tapped(&fyne.PointEvent{Position: chip.rect.center()})
-	if len(p.drillRows) != 1 || p.drillRows[0].ID != 7 || p.drillRows[0].OutcomeText != "DENIED" {
-		t.Fatalf("drill-down = %+v", p.drillRows)
+	if a.insp.title.Text != "/home/alice/.ssh/id_ed25519" || a.insp.title.Importance != widget.DangerImportance {
+		t.Fatalf("side panel title %q", a.insp.title.Text)
 	}
-
-	nodeID := graph.ExeID(forensics.InodeKey{Dev: 259, Ino: 1838})
-	box := p.graph.boxOf(nodeID)
-	p.graph.Tapped(&fyne.PointEvent{Position: box.rect.center()})
-	fr := link.lastFrame(wire.OpPivot)
-	if fr == nil || fr.Node != nodeID || fr.Dataset != "ds-7f3a" {
+	if link.lastFrame(wire.OpPivot) != nil {
+		t.Fatal("selecting an item started a pivot")
+	}
+	a.insp.pivot.OnTapped()
+	if fr := link.lastFrame(wire.OpPivot); fr == nil || fr.Node != denied.Dst || fr.Dataset != "ds-7f3a" {
 		t.Fatalf("pivot frame = %+v", fr)
 	}
-	if p.pivot == nil || len(p.pivotRows) != len(p.cur.Timeline) {
-		t.Fatalf("pivot = %+v", p.pivot)
+	if p.screen.Objects[0] != p.pivotRoot || len(p.pivot.events) != len(p.cur.Timeline) {
+		t.Fatalf("pivot page: %d events", len(p.pivot.events))
 	}
-	p.closePivot()
-	if p.pivot != nil {
-		t.Fatal("back did not leave the pivot")
+	p.showScreen(p.findingRoot)
+	a.deselect()
+	if !a.split.empty || a.graph.flow.selected != -1 || len(a.insp.rows) != 0 {
+		t.Fatal("closing the side panel left its selection")
 	}
 }
 
-func TestForensicsPage_ExplainEvidence(t *testing.T) {
+func TestForensicsPage_EvidenceAndShowInGraph(t *testing.T) {
 	link := newForensicsLink()
 	s, p := forensicsShell(t, link)
 	openSession(t, s, p)
-	before := len(link.forensicsOps())
-	p.showEvidence("fact", []int64{6, 8})
-	if len(p.drillRows) != 2 || p.drillRows[0].ID != 6 {
-		t.Fatalf("evidence = %+v", p.drillRows)
+	a, before := p.activity, len(link.forensicsOps())
+	a.showEvidence("fact", []int64{6, 8})
+	if len(a.insp.rows) != 2 || a.insp.rows[0].ID != 6 {
+		t.Fatalf("evidence = %+v", a.insp.rows)
 	}
 	if len(link.forensicsOps()) != before {
 		t.Fatal("evidence in the timeline was fetched again")
 	}
-	p.showEvidence("fact", []int64{6, 99})
+	a.graph.flow.toggle(0)
+	a.insp.show.OnTapped()
+	sel := a.graph.flow.selected
+	if a.tabs.SelectedIndex() != a.graphTab || sel < 0 || !slices.Contains(a.graph.flow.nodes()[sel].Events(), int64(6)) {
+		t.Fatalf("show in graph selected box %d on tab %d", sel, a.tabs.SelectedIndex())
+	}
+	a.showEvidence("fact", []int64{6, 99})
 	if fr := link.lastFrame(wire.OpRecords); fr == nil || !slices.Equal(fr.IDs, []int64{99}) {
 		t.Fatalf("missing evidence not fetched: %+v", fr)
+	}
+}
+
+func TestForensicsPage_TimelineFilter(t *testing.T) {
+	s, p := forensicsShell(t, newForensicsLink())
+	openSession(t, s, p)
+	a := p.activity
+	a.outcome.SetSelected(labelDenied)
+	if len(a.events) != 1 || a.events[0].ID != 7 {
+		t.Fatalf("denied events = %+v", a.events)
+	}
+	a.table.OnSelected(widget.TableCellID{Row: 0})
+	if a.insp.title.Text != "/home/alice/.ssh/id_ed25519" || !strings.Contains(a.insp.info.Text, "open_by_handle_at") {
+		t.Fatalf("side panel %q %q", a.insp.title.Text, a.insp.info.Text)
+	}
+	a.outcome.SetSelected(labelAllOutcomes)
+	a.search.SetText("1.2.3.4")
+	if len(a.events) != 1 || a.events[0].ID != 8 {
+		t.Fatalf("search = %+v", a.events)
+	}
+}
+
+func TestForensicsPage_PreviousNext(t *testing.T) {
+	s, p := forensicsShell(t, newForensicsLink())
+	openSession(t, s, p)
+	if !p.prev.Disabled() || p.next.Disabled() {
+		t.Fatal("at the first finding: Previous must be off and Next on")
+	}
+	n := len(p.list.Items())
+	p.stepFinding(1)
+	p.stepFinding(n) // past the end: ignored
+	p.showList()
+	if p.screen.Objects[0] != p.listRoot || p.findings.selected != 1 {
+		t.Fatalf("back on the list at row %d", p.findings.selected)
+	}
+}
+
+// An answer that arrives after a newer request took the pane, or after the session ended, is dropped.
+func TestForensicsPage_StaleAnswersDropped(t *testing.T) {
+	s, p := forensicsShell(t, newForensicsLink())
+	openSession(t, s, p)
+	ran := 0
+	p.run(p.listPane, "old", func() { p.listPane.begin("new") }, func() { ran++ })
+	if ran != 0 || !p.listPane.cover.Visible() {
+		t.Fatal("an answer out of date was shown, or stopped the newer request's spinner")
+	}
+	p.listPane.cancel()
+	p.run(p.listPane, "ends", func() { p.sess = nil }, func() { ran++ })
+	if ran != 0 || p.listPane.cover.Visible() {
+		t.Fatal("an answer came through after the session ended, or the spinner stayed")
 	}
 }
 
@@ -358,28 +403,6 @@ func TestForensicsPage_EndClosesTheBackend(t *testing.T) {
 	// The session's backend, then the overview's re-probe (the fake is both).
 	if p.link != nil || link.closes != before+2 || p.cur != nil || len(p.list.Items()) != 0 {
 		t.Fatalf("after end: link=%v closes=%d (was %d)", p.link, link.closes, before)
-	}
-}
-
-// Every edge line runs through its own chip, also when the chip was moved below the straight
-// line off another chip: a line passing under a chip never reads as that chip's edge.
-func TestForensicsGraph_EdgesRunThroughTheirChips(t *testing.T) {
-	s, p := forensicsShell(t, newForensicsLink())
-	openSession(t, s, p)
-	moved := 0
-	for _, ch := range p.graph.chips {
-		seg := ch.segments()
-		mid := ch.rect.y + ch.rect.h/2
-		if seg[0][0] != ch.from || seg[1][1] != ch.to ||
-			seg[0][1] != fyne.NewPos(ch.rect.x, mid) || seg[1][0] != fyne.NewPos(ch.rect.x+ch.rect.w, mid) {
-			t.Fatalf("chip %q: segments %v do not run through it (%+v)", ch.text, seg, ch.rect)
-		}
-		if mid != (ch.from.Y+ch.to.Y)/2 {
-			moved++
-		}
-	}
-	if moved == 0 {
-		t.Fatal("fixture has no chip moved off its straight line: the test proves nothing")
 	}
 }
 

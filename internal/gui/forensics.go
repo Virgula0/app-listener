@@ -5,6 +5,7 @@ package gui
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Virgula0/app-listener/internal/editbackend"
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
@@ -24,10 +26,19 @@ import (
 // forensicsPingInterval keeps an idle session inside the daemon's 5-minute per-frame deadline.
 const forensicsPingInterval = time.Minute
 
-const (
-	filterAny       = "any"
-	verdictUnmarked = "unmarked"
+const verdictUnmarked = "unmarked"
+
+// The filters' choices, in display order; the first one doesn't filter.
+var (
+	severityLabels = []string{"All severities", "Medium or higher", "High or higher", "Critical"}
+	severityValues = []doc.Severity{"", doc.SeverityMedium, doc.SeverityHigh, doc.SeverityCritical}
+	sourceLabels   = []string{"All sources", "Rules", "Models"}
+	sourceValues   = []doc.Source{"", doc.SourceRule, doc.SourceModel}
+	verdictLabels  = []string{labelAllVerdicts, "Unmarked", "Benign", "Malicious", "Ignored exe"}
+	verdictValues  = []doc.Verdict{"", doc.VerdictNone, doc.VerdictBenign, doc.VerdictMalicious, doc.VerdictIgnoreExe}
 )
+
+const labelAllDatasets = "All datasets"
 
 var sortLabels = []string{view.SortTime: "Newest first", view.SortScore: "Highest score first"}
 
@@ -51,9 +62,17 @@ type forensicsPage struct {
 	stopPing chan struct{}
 	ended    *fyne.Container
 
-	list       view.List
-	findings   *dataTable
-	listNote   *widget.Label
+	// screen holds what the open session shows: the list, a finding or a pivot, one at a time.
+	screen *fyne.Container
+
+	list     view.List
+	listRoot fyne.CanvasObject
+	listPane *loadingPane
+	findings *dataTable
+	listNote *widget.Label
+	// datasets are those seen in the listed findings; labels are their options.
+	datasets   []string
+	datasetSel *handSelect
 	sortSel    *handSelect
 	sevSel     *handSelect
 	srcSel     *handSelect
@@ -63,7 +82,6 @@ type forensicsPage struct {
 	filterNote *widget.Label
 
 	findingView
-	drillView
 	pivotView
 }
 
@@ -76,8 +94,8 @@ func (p *forensicsPage) view() fyne.CanvasObject {
 	open.Importance = widget.HighImportance
 	p.openGate.btn, p.openGate.note = open, warnText()
 	p.openGate.box = container.NewVBox(
-		mutedText("Browse the daemon's findings, follow each one's process tree, graph and timeline down to "+
-			"the recorded events, pivot on any executable, file or endpoint, mark a verdict and export a "+
+		mutedText("Browse the daemon's findings, follow each one's graph and timeline down to the recorded "+
+			"events, pivot on any executable, file or endpoint, mark a verdict and export a "+
 			"report. Collect a dataset first with sudo app-listener forensics dataset start."),
 		p.openGate.note, container.NewHBox(open))
 	p.over = newFadeVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), newGapVBox(
@@ -177,7 +195,7 @@ func (p *forensicsPage) open() {
 
 func (p *forensicsPage) firstLoad() {
 	p.ended.Hide()
-	p.clearFinding()
+	p.showList()
 	p.showSession(true)
 	p.watch(p.link)
 	p.load()
@@ -226,11 +244,11 @@ func (p *forensicsPage) end() {
 		close(p.stopPing)
 		p.stopPing = nil
 	}
-	p.clearFinding()
+	p.cur, p.datasets = nil, nil
 	p.list.Set(nil)
-	if p.findings != nil {
-		p.findings.reset()
-	}
+	p.findings.reset()
+	p.renderDatasets()
+	p.showList()
 	p.showSession(false)
 	if link != nil {
 		p.s.background(link.Close, p.probe)
@@ -248,14 +266,27 @@ func (p *forensicsPage) load() {
 	sess := p.sess
 	var fs []*doc.Finding
 	var notes []string
-	p.s.background(func() { fs, notes, err = sess.List(f) }, func() {
+	p.run(p.listPane, "loading findings", func() { fs, notes, err = sess.List(f) }, func() {
 		if err != nil {
 			p.s.showError("Forensics", err)
 			return
 		}
 		p.list.Set(fs)
 		p.findings.reset()
+		p.findings.ScrollToTop()
+		p.renderDatasets()
 		p.listNote.SetText(listSummary(len(fs), "finding", notes))
+	})
+}
+
+// run does work off the UI goroutine under pane's spinner, then done; the answer is dropped when a
+// newer request took the pane or the session ended meanwhile.
+func (p *forensicsPage) run(pane *loadingPane, label string, work, done func()) {
+	n, sess := pane.begin(label), p.sess
+	p.s.background(work, func() {
+		if pane.end(n) && p.sess == sess {
+			done()
+		}
 	})
 }
 
@@ -281,78 +312,103 @@ func (p *forensicsPage) filterFromInputs() (view.Filter, error) {
 	if err != nil {
 		return f, err
 	}
-	f.Exe, f.Resource = exe, strings.TrimSpace(p.resEntry.Text)
-	if v := p.sevSel.Selected; v != filterAny {
-		f.Severity = doc.Severity(v)
-	}
-	if v := p.srcSel.Selected; v != filterAny {
-		f.Source = doc.Source(v)
-	}
-	switch v := p.verdictSel.Selected; v {
-	case filterAny:
-	case verdictUnmarked:
-		none := doc.VerdictNone
-		f.Verdict = &none
-	default:
-		verdict := doc.Verdict(v)
-		f.Verdict = &verdict
+	f.Exe, f.Resource, f.Dataset = exe, strings.TrimSpace(p.resEntry.Text), p.dataset()
+	f.Severity = severityValues[p.sevSel.SelectedIndex()]
+	f.Source = sourceValues[p.srcSel.SelectedIndex()]
+	if i := p.verdictSel.SelectedIndex(); i > 0 {
+		f.Verdict = &verdictValues[i]
 	}
 	return f, nil
 }
 
-// investigation is the open session's layout: filters and findings on the left, the selected
-// finding (or a pivot) on the right, the drill-down under it.
+// dataset is the one filtered on, "" for all.
+func (p *forensicsPage) dataset() string {
+	if i := p.datasetSel.SelectedIndex(); i > 0 {
+		return p.datasets[i-1]
+	}
+	return ""
+}
+
+// renderDatasets offers the listed findings' datasets, and keeps those seen under an earlier filter.
+func (p *forensicsPage) renderDatasets() {
+	cur := p.dataset()
+	for _, f := range p.list.Items() {
+		if !slices.Contains(p.datasets, f.Dataset) {
+			p.datasets = append(p.datasets, f.Dataset)
+		}
+	}
+	p.datasetSel.Options = []string{labelAllDatasets}
+	for _, d := range p.datasets {
+		p.datasetSel.Options = append(p.datasetSel.Options, "Dataset "+logging.SanitizeText(d))
+	}
+	// Assigned, not SetSelected: the callback would load again.
+	p.datasetSel.Selected = p.datasetSel.Options[1+slices.Index(p.datasets, cur)]
+	p.datasetSel.Refresh()
+}
+
+// investigation is the open session: one screen at a time, the full width of the page.
 func (p *forensicsPage) investigation() fyne.CanvasObject {
 	p.ended = container.NewVBox()
 	p.ended.Hide()
-	p.findings = newDataTable([]column{{"Severity", 72}, {"Finding", 240}, {labelVerdict, 90}, {"Score", 60},
-		{labelTime, 150}}, func() int { return len(p.list.Items()) }, p.findingCell, p.selectFinding)
+	p.buildList()
+	p.buildFinding()
+	p.buildPivot()
+	p.screen = container.NewStack(p.listRoot)
+	return container.NewBorder(p.ended, nil, nil, nil, p.screen)
+}
+
+func (p *forensicsPage) showScreen(o fyne.CanvasObject) {
+	p.screen.Objects = []fyne.CanvasObject{o}
+	p.screen.Refresh()
+}
+
+func (p *forensicsPage) showList() {
+	p.findingPane.cancel()
+	p.showScreen(p.listRoot)
+}
+
+func (p *forensicsPage) buildList() {
+	p.findings = newDataTable([]column{{"Severity", 76}, {"Finding", 0}, {labelVerdict, 88}, {"Score", 60},
+		{labelTime, 124}}, func() int { return len(p.list.Items()) }, p.findingCell, p.selectFinding)
 	p.listNote = mutedText("")
 	p.sortSel = newSelect(sortLabels, func(v string) {
 		p.list.SetSort(view.SortKey(slices.Index(sortLabels, v)))
 		p.findings.reset()
 	})
 	p.sortSel.Selected = sortLabels[p.list.Sort()]
-	p.sevSel = newSelect([]string{filterAny, string(doc.SeverityLow), string(doc.SeverityMedium),
-		string(doc.SeverityHigh), string(doc.SeverityCritical)}, nil)
-	p.srcSel = newSelect([]string{filterAny, string(doc.SourceRule), string(doc.SourceModel)}, nil)
-	p.verdictSel = newSelect([]string{filterAny, verdictUnmarked, string(doc.VerdictBenign),
-		string(doc.VerdictMalicious), string(doc.VerdictIgnoreExe)}, nil)
-	for _, sel := range []*handSelect{p.sevSel, p.srcSel, p.verdictSel} {
-		sel.Selected = filterAny
+	filter := func(labels []string) *handSelect {
+		sel := newSelect(labels, nil)
+		sel.Selected = labels[0]
+		sel.OnChanged = func(string) { p.applyFilter() }
+		return sel
 	}
+	p.datasetSel = filter([]string{labelAllDatasets})
+	p.sevSel, p.srcSel, p.verdictSel = filter(severityLabels), filter(sourceLabels), filter(verdictLabels)
 	p.exeEntry, p.resEntry = widget.NewEntry(), widget.NewEntry()
-	p.exeEntry.SetPlaceHolder("exe dev:ino")
-	p.resEntry.SetPlaceHolder("resource")
+	p.exeEntry.SetPlaceHolder("Executable dev:ino, then Enter")
+	p.resEntry.SetPlaceHolder("Resource, then Enter")
 	p.exeEntry.OnSubmitted = func(string) { p.applyFilter() }
 	p.resEntry.OnSubmitted = func(string) { p.applyFilter() }
 	p.filterNote = warnText()
-	apply := newButton("Apply", icon("funnel"), p.applyFilter)
-	exportDS := newButton("Export dataset…", icon("export"), p.exportDatasetDialog)
+	more := newAdaptiveGrid(2, p.exeEntry, p.resEntry)
+	more.Hide()
+	var moreBtn *handButton
+	moreBtn = newButton("More filters", icon("funnel"), func() {
+		if more.Visible() {
+			more.Hide()
+			moreBtn.SetText("More filters")
+			return
+		}
+		more.Show()
+		moreBtn.SetText("Fewer filters")
+	})
+	exportDS := newButton("Export dataset", icon("export"), p.exportDatasetDialog)
 	endBtn := newButton("End session", icon("x"), p.end)
-	filters := container.NewVBox(
-		container.NewGridWithColumns(2, labeled("Sort", p.sortSel), labeled("Min. severity", p.sevSel)),
-		container.NewGridWithColumns(2, labeled("Source", p.srcSel), labeled(labelVerdict, p.verdictSel)),
-		container.NewGridWithColumns(2, p.exeEntry, p.resEntry),
-		container.NewHBox(apply, exportDS, layout.NewSpacer(), endBtn),
-		p.filterNote)
-	left := container.NewBorder(container.NewVBox(sectionTitle("FINDINGS"), filters), p.listNote, nil, nil,
-		p.findings)
-
-	p.buildFinding()
-	p.buildDrill()
-	p.buildPivot()
-	top := container.NewHSplit(newPanel(left), p.detail)
-	top.SetOffset(0.34)
-	split := container.NewVSplit(top, p.drillBox)
-	split.SetOffset(0.75)
-	return container.NewBorder(p.ended, nil, nil, nil, split)
-}
-
-func labeled(name string, o fyne.CanvasObject) fyne.CanvasObject {
-	l := mutedText(name)
-	l.SizeName = theme.SizeNameCaptionText
-	return container.New(layout.NewCustomPaddedVBoxLayout(-6), l, o)
+	head := container.NewVBox(
+		newWrapRow(p.datasetSel, p.sevSel, p.srcSel, p.verdictSel, p.sortSel, moreBtn),
+		more, p.filterNote)
+	p.listPane = newLoadingPane(p.findings)
+	p.listRoot = container.NewBorder(head, hfill(p.listNote, exportDS, endBtn), nil, nil, p.listPane.root)
 }
 
 func (p *forensicsPage) findingCell(row, col int) cell {
@@ -373,7 +429,7 @@ func (p *forensicsPage) findingCell(row, col int) cell {
 	case 3:
 		c.text = r.Score
 	default:
-		c.text = r.Time
+		c.text = strings.TrimPrefix(r.Time, strconv.Itoa(time.Now().Year())+"-") // another year's stays
 	}
 	return c
 }
@@ -394,10 +450,16 @@ func (p *forensicsPage) selectFinding(i int) {
 	if i < 0 || i >= len(items) || p.sess == nil {
 		return
 	}
+	p.findings.selected = i
+	p.findings.Refresh()
 	id, sess := items[i].ID, p.sess
+	pane := p.listPane
+	if p.screen.Objects[0] == p.findingRoot {
+		pane = p.findingPane
+	}
 	var f *doc.Finding
 	var err error
-	p.s.background(func() { f, err = sess.Finding(id) }, func() {
+	p.run(pane, "opening finding "+strconv.FormatInt(id, 10), func() { f, err = sess.Finding(id) }, func() {
 		if err != nil {
 			p.s.showError("Forensics", err)
 			return
@@ -406,19 +468,48 @@ func (p *forensicsPage) selectFinding(i int) {
 	})
 }
 
-// pivotOn loads all activity of node across the finding's dataset.
-func (p *forensicsPage) pivotOn(node graph.NodeID) {
-	if p.cur == nil || p.sess == nil || !view.Pivotable(node) {
+// pivotView is every record of one graph item across the dataset, a page of its own.
+type pivotView struct {
+	pivotRoot  fyne.CanvasObject
+	pivot      *activityView
+	pivotTitle *widget.Label
+	pivotNote  *widget.Label
+}
+
+func (p *forensicsPage) buildPivot() {
+	p.pivotTitle = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	p.pivotTitle.Wrapping = fyne.TextWrapWord
+	p.pivotNote = mutedText("")
+	p.pivot = newActivityView(p)
+	back := newTextButton("< Back to the finding", func() { p.showScreen(p.findingRoot) })
+	p.pivotRoot = container.NewBorder(container.New(layout.NewCustomPaddedVBoxLayout(-4), newWrapRow(back), p.pivotTitle, p.pivotNote),
+		nil, nil, nil, p.pivot.root)
+}
+
+// pivotOn loads all activity of node across dataset.
+func (p *forensicsPage) pivotOn(dataset string, node graph.NodeID) {
+	if p.sess == nil || !view.Pivotable(node) {
 		return
 	}
-	dataset, sess := p.cur.Dataset, p.sess
+	pane := p.activity.insp.pane
+	if p.screen.Objects[0] == p.pivotRoot {
+		pane = p.pivot.insp.pane
+	}
+	sess := p.sess
 	var res *view.PivotResult
 	var err error
-	p.s.background(func() { res, err = sess.Pivot(dataset, node) }, func() {
+	p.run(pane, "collecting its activity", func() { res, err = sess.Pivot(dataset, node) }, func() {
 		if err != nil {
 			p.s.showError("Pivot", err)
 			return
 		}
-		p.showPivot(res)
+		label := string(res.Node)
+		if res.Graph != nil && res.Graph.Nodes[res.Node] != nil && res.Graph.Nodes[res.Node].Label != "" {
+			label = res.Graph.Nodes[res.Node].Label
+		}
+		p.pivotTitle.SetText("All activity of " + logging.SanitizeText(label))
+		p.pivotNote.SetText(listSummary(len(res.Records), "event", res.Notes) + " in dataset " + logging.SanitizeText(dataset))
+		p.pivot.set(dataset, res.Graph, forensics.ProcKey{}, nil, res.Records)
+		p.showScreen(p.pivotRoot)
 	})
 }

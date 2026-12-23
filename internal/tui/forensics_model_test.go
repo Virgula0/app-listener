@@ -54,7 +54,7 @@ func openStealer(t *testing.T, c *fakeForensics, opts ForensicsOptions) tea.Mode
 func TestForensicsModel_ListSortAndFilter(t *testing.T) {
 	c := stealerDaemon()
 	m := newTestForensics(t, c, ForensicsOptions{Dataset: "ds1"})
-	if want := (&wire.Request{Op: wire.OpFindingsLs, Dataset: "ds1"}); !reflect.DeepEqual(c.reqs, []*wire.Request{want}) {
+	if want := (&wire.Request{Op: wire.OpFindingsLs, Dataset: "ds1", Limit: view.ListLimit}); !reflect.DeepEqual(c.reqs, []*wire.Request{want}) {
 		t.Fatalf("init sent %+v", c.reqs)
 	}
 	order := func() []string {
@@ -84,7 +84,7 @@ func TestForensicsModel_ListSortAndFilter(t *testing.T) {
 		typed("severity=high source=rule exe=259:1838 resource=ssh verdict=unmarked")...), key("enter"))...)
 	unmarked := doc.VerdictNone
 	want := &wire.Request{Op: wire.OpFindingsLs, Dataset: "ds1", Severity: doc.SeverityHigh, Source: doc.SourceRule,
-		Exe: fExeNode, Resource: "ssh", VerdictFilter: &unmarked}
+		Exe: fExeNode, Resource: "ssh", VerdictFilter: &unmarked, Limit: view.ListLimit}
 	if len(c.reqs) != 2 || !reflect.DeepEqual(c.reqs[1], want) {
 		t.Fatalf("filter sent %+v, want %+v", c.reqs[len(c.reqs)-1], want)
 	}
@@ -104,7 +104,9 @@ func TestForensicsModel_ListSortAndFilter(t *testing.T) {
 func TestForensicsModel_OpenFindingFromFlag(t *testing.T) {
 	c := stealerDaemon()
 	m := newTestForensics(t, c, ForensicsOptions{Finding: 4821})
-	if got := c.ops(); !reflect.DeepEqual(got, []string{wire.OpFindingsLs, wire.OpFinding}) || c.reqs[1].Finding != 4821 {
+	// The two requests run concurrently: either may be first.
+	i := slices.Index(c.ops(), wire.OpFinding)
+	if got := c.ops(); len(got) != 2 || !slices.Contains(got, wire.OpFindingsLs) || i < 0 || c.reqs[i].Finding != 4821 {
 		t.Fatalf("sent %v", got)
 	}
 	if !strings.Contains(viewOf(m), "finding 4821") {

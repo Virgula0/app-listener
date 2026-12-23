@@ -240,16 +240,6 @@ func TestForensicsCmd_Verbs(t *testing.T) {
 	}
 }
 
-func TestRenderProgress(t *testing.T) {
-	if got := renderProgress("sealing segment 3", 600, 1200, 0, 3*time.Second); got !=
-		"sealing segment 3  [############            ]  50%  600/1200  3s" {
-		t.Fatalf("bar: %q", got)
-	}
-	if got := renderProgress("stopping the probes", 0, 0, 1, 0); got != "/ stopping the probes  0s" {
-		t.Fatalf("spinner: %q", got)
-	}
-}
-
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func TestFindingsLs_ColorsAndAlignment(t *testing.T) {

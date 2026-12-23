@@ -12,7 +12,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-// column is one dataTable column.
+// column is one dataTable column; width 0 takes the width the others leave (one per table).
 type column struct {
 	title string
 	width float32
@@ -23,7 +23,12 @@ type cell struct {
 	text       string
 	importance widget.Importance
 	bold       bool
+	// tail cuts text too wide for the column at its start: the end of a path names the file.
+	tail bool
 }
+
+// flexMin is the narrowest a width-0 column gets; past it the table scrolls sideways.
+const flexMin = 140
 
 // dataTable is a header-row table over a row count and a cell function, with whole-row selection:
 // fyne selects a single cell, so the selection is kept here and painted behind every cell of the row.
@@ -34,10 +39,11 @@ type dataTable struct {
 	cell     func(row, col int) cell
 	selected int
 	onSelect func(row int)
+	widths   []float32
 }
 
 func newDataTable(cols []column, rows func() int, cellFn func(row, col int) cell, onSelect func(row int)) *dataTable {
-	d := &dataTable{cols: cols, rows: rows, cell: cellFn, selected: -1, onSelect: onSelect}
+	d := &dataTable{cols: cols, rows: rows, cell: cellFn, selected: -1, onSelect: onSelect, widths: make([]float32, len(cols))}
 	d.Table = widget.NewTableWithHeaders(
 		func() (int, int) { return d.rows(), len(d.cols) },
 		func() fyne.CanvasObject {
@@ -63,6 +69,9 @@ func newDataTable(cols []column, rows func() int, cellFn func(row, col int) cell
 			c := d.cell(id.Row, id.Col)
 			l.Importance = c.importance
 			l.TextStyle = fyne.TextStyle{Bold: c.bold}
+			if c.tail {
+				c.text = fitTail(c.text, d.widths[id.Col]-2*theme.InnerPadding(), theme.TextSize(), l.TextStyle)
+			}
 			l.SetText(c.text)
 		})
 	d.ShowHeaderColumn = false
@@ -78,9 +87,7 @@ func newDataTable(cols []column, rows func() int, cellFn func(row, col int) cell
 			o.(*widget.Label).SetText(d.cols[id.Col].title)
 		}
 	}
-	for i, c := range cols {
-		d.SetColumnWidth(i, c.width)
-	}
+	d.fitColumns(0)
 	d.OnSelected = func(id widget.TableCellID) {
 		d.selected = id.Row
 		// Drop fyne's single-cell highlight: the row background marks the selection.
@@ -91,6 +98,28 @@ func newDataTable(cols []column, rows func() int, cellFn func(row, col int) cell
 		}
 	}
 	return d
+}
+
+func (d *dataTable) Resize(size fyne.Size) {
+	d.fitColumns(size.Width)
+	d.Table.Resize(size)
+}
+
+func (d *dataTable) fitColumns(width float32) {
+	free := width - theme.Padding()*float32(len(d.cols))
+	for _, c := range d.cols {
+		free -= c.width
+	}
+	for i, c := range d.cols {
+		w := c.width
+		if w == 0 {
+			w = max(flexMin, free)
+		}
+		if d.widths[i] != w {
+			d.widths[i] = w
+			d.SetColumnWidth(i, w)
+		}
+	}
 }
 
 // reset clears the selection after the rows were replaced.

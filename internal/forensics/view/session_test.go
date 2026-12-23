@@ -24,7 +24,7 @@ func TestSession_ListSendsFilter(t *testing.T) {
 		t.Fatalf("list: %v %v %v", fs, notes, err)
 	}
 	want := &wire.Request{Op: wire.OpFindingsLs, Dataset: "d", Since: since, Severity: doc.SeverityHigh,
-		Source: doc.SourceRule, Exe: exeNode, Resource: "ssh", VerdictFilter: &benign}
+		Source: doc.SourceRule, Exe: exeNode, Resource: "ssh", VerdictFilter: &benign, Limit: ListLimit}
 	if !reflect.DeepEqual(c.reqs, []*wire.Request{want}) {
 		t.Fatalf("sent %+v, want %+v", c.reqs[0], want)
 	}

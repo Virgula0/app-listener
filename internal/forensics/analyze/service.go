@@ -164,7 +164,8 @@ func checkSeverity(sev doc.Severity) error {
 	return refuse("unknown severity %q", sev)
 }
 
-// findings lists findings newest first, narrowed by the request's filters.
+// findings lists findings newest first, narrowed by the request's filters. They are summaries, without
+// their activity: a few large findings would fill the frame. OpFinding returns a whole one.
 func (s *Service) findings(ctx context.Context, req *wire.Request) (*wire.Response, error) {
 	if err := checkSeverity(req.Severity); err != nil {
 		return nil, err
@@ -183,7 +184,7 @@ func (s *Service) findings(ctx context.Context, req *wire.Request) (*wire.Respon
 	lim := limit(req, defaultFindingLimit, resp)
 	fs, err := s.st.Findings(ctx, store.FindingFilter{Dataset: req.Dataset, Since: req.Since,
 		Severity: req.Severity, Source: req.Source, Exe: req.Exe, Resource: req.Resource,
-		Verdict: req.VerdictFilter, Limit: lim + 1})
+		Verdict: req.VerdictFilter, Limit: lim + 1, Summary: true})
 	if err != nil {
 		return nil, err
 	}

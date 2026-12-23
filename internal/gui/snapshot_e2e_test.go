@@ -5,6 +5,7 @@ package gui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/Virgula0/app-listener/internal/editbackend"
 	"image/png"
 	"maps"
@@ -22,8 +23,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/Virgula0/app-listener/internal/forensics"
-	"github.com/Virgula0/app-listener/internal/forensics/graph"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/viewtest"
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/journal"
@@ -50,92 +51,93 @@ func TestSnapshots(t *testing.T) {
 		name    string
 		variant fyne.ThemeVariant
 	}{{"dark", theme.VariantDark}, {"light", theme.VariantLight}} {
-		a := test.NewApp()
-		a.Settings().SetTheme(&appTheme{variant: v.variant})
-		if v.variant == theme.VariantLight {
-			a.Preferences().SetString("theme", "light")
-		}
-		w := a.NewWindow("app-listener")
-		s := newShell(a, w, &Options{Version: "dev"})
-		s.syncBackground = true
-		fe := &snapEngines{}
-		s.files = workbench.NewFiles(fe.engines())
-		ne := &snapNet{}
-		s.network = workbench.NewNetwork(ne.engines())
-		snapLink := newFakeLink(true)
-		snapLink.trust = snapTrustRows()
-		s.startBackend = func() (backendLink, error) { return snapLink, nil }
-		w.SetContent(s.view())
-		w.Resize(fyne.NewSize(1280, 820))
-		s.setStatus(sysStatus{root: true, lsmErr: errors.New("bpf not in /sys/kernel/security/lsm")})
-		for _, p := range pageDefs {
-			s.show(p.id)
-			save(t, filepath.Join(dir, v.name+"-"+p.title+".png"), w)
-		}
+		t.Run(v.name, func(t *testing.T) {
+			a := test.NewApp()
+			a.Settings().SetTheme(&appTheme{variant: v.variant})
+			if v.variant == theme.VariantLight {
+				a.Preferences().SetString("theme", "light")
+			}
+			w := a.NewWindow("app-listener")
+			s := newShell(a, w, &Options{Version: "dev"})
+			s.syncBackground = true
+			fe := &snapEngines{}
+			s.files = workbench.NewFiles(fe.engines())
+			ne := &snapNet{}
+			s.network = workbench.NewNetwork(ne.engines())
+			snapLink := newFakeLink(true)
+			snapLink.trust = snapTrustRows()
+			s.startBackend = func() (backendLink, error) { return snapLink, nil }
+			w.SetContent(s.view())
+			w.Resize(fyne.NewSize(1280, 820))
+			s.setStatus(sysStatus{root: true, lsmErr: errors.New("bpf not in /sys/kernel/security/lsm")})
+			for _, p := range pageDefs {
+				s.show(p.id)
+				save(t, filepath.Join(dir, v.name+"-"+p.title+".png"), w)
+			}
 
-		s.setStatus(sysStatus{root: true})
-		fillFiles(t, s, fe)
-		fp := newFilesPage(s, s.files)
-		s.views[pageFiles] = container.NewScroll(fp.view())
-		s.show(pageFiles)
-		fp.reloadTargets(s.files.Targets()[0])
-		for i, tab := range []string{"Activity", "Processes", "Guard"} {
-			fp.current.tabs.SelectIndex(i)
-			fp.current.refresh(true)
-			save(t, filepath.Join(dir, v.name+"-Files-"+tab+".png"), w)
-		}
-		fp.current.tabs.SelectIndex(0)
-		fp.current.activity.table.Select(widget.TableCellID{Row: 1, Col: 2})
-		save(t, filepath.Join(dir, v.name+"-Files-RowSelected.png"), w)
-		fp.toggleTargets()
-		save(t, filepath.Join(dir, v.name+"-Files-TargetsCollapsed.png"), w)
-		fp.toggleTargets()
+			s.setStatus(sysStatus{root: true})
+			fillFiles(t, s, fe)
+			fp := newFilesPage(s, s.files)
+			s.views[pageFiles] = container.NewScroll(fp.view())
+			s.show(pageFiles)
+			fp.reloadTargets(s.files.Targets()[0])
+			for i, tab := range []string{"Activity", "Processes", "Guard"} {
+				fp.current.tabs.SelectIndex(i)
+				fp.current.refresh(true)
+				save(t, filepath.Join(dir, v.name+"-Files-"+tab+".png"), w)
+			}
+			fp.current.tabs.SelectIndex(0)
+			fp.current.activity.table.Select(widget.TableCellID{Row: 1, Col: 2})
+			save(t, filepath.Join(dir, v.name+"-Files-RowSelected.png"), w)
+			fp.toggleTargets()
+			save(t, filepath.Join(dir, v.name+"-Files-TargetsCollapsed.png"), w)
+			fp.toggleTargets()
 
-		fillNetwork(t, s, ne)
-		np := newNetworkPage(s, s.network)
-		s.views[pageNetwork] = container.NewScroll(np.view())
-		s.show(pageNetwork)
-		for i, tab := range []string{"Watched", "Activity", "Processes", "Guard"} {
-			np.tabs.SelectIndex(i)
-			np.refresh(true)
-			save(t, filepath.Join(dir, v.name+"-Network-"+tab+".png"), w)
-		}
+			fillNetwork(t, s, ne)
+			np := newNetworkPage(s, s.network)
+			s.views[pageNetwork] = container.NewScroll(np.view())
+			s.show(pageNetwork)
+			for i, tab := range []string{"Watched", "Activity", "Processes", "Guard"} {
+				np.tabs.SelectIndex(i)
+				np.refresh(true)
+				save(t, filepath.Join(dir, v.name+"-Network-"+tab+".png"), w)
+			}
 
-		s.toggleSidebar()
-		save(t, filepath.Join(dir, v.name+"-Collapsed.png"), w)
-		s.toggleSidebar()
+			s.toggleSidebar()
+			save(t, filepath.Join(dir, v.name+"-Collapsed.png"), w)
+			s.toggleSidebar()
 
-		w.Resize(fyne.NewSize(860, 600))
-		s.show(pageHome)
-		save(t, filepath.Join(dir, v.name+"-Narrow-Home.png"), w)
-		s.show(pageNetwork)
-		np.tabs.SelectIndex(1)
-		s.exportTable("network-events", np.feed.table)
-		save(t, filepath.Join(dir, v.name+"-Narrow-Export.png"), w)
-		w.Canvas().Overlays().Top().Hide()
-		np.tabs.SelectIndex(0)
-		np.watch.bins.pick()
-		save(t, filepath.Join(dir, v.name+"-Narrow-AddExecutable.png"), w)
-		w.Canvas().Overlays().Top().Hide()
-		s.show(pageFiles)
-		fp.addTarget()
-		save(t, filepath.Join(dir, v.name+"-Narrow-AddTarget.png"), w)
-		w.Canvas().Overlays().Top().Hide()
-		w.Resize(fyne.NewSize(1280, 820))
+			w.Resize(fyne.NewSize(860, 600))
+			s.show(pageHome)
+			save(t, filepath.Join(dir, v.name+"-Narrow-Home.png"), w)
+			s.show(pageNetwork)
+			np.tabs.SelectIndex(1)
+			s.exportTable("network-events", np.feed.table)
+			save(t, filepath.Join(dir, v.name+"-Narrow-Export.png"), w)
+			w.Canvas().Overlays().Top().Hide()
+			np.tabs.SelectIndex(0)
+			np.watch.bins.pick()
+			save(t, filepath.Join(dir, v.name+"-Narrow-AddExecutable.png"), w)
+			w.Canvas().Overlays().Top().Hide()
+			s.show(pageFiles)
+			fp.addTarget()
+			save(t, filepath.Join(dir, v.name+"-Narrow-AddTarget.png"), w)
+			w.Canvas().Overlays().Top().Hide()
+			w.Resize(fyne.NewSize(1280, 820))
 
-		s.pickPath(pickFile, "File to monitor", pickerTree(t), func(string) {})
-		s.picker.deep = true
-		test.Type(s.picker.search, "alpha")
-		s.picker.search.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
-		save(t, filepath.Join(dir, v.name+"-Picker.png"), w)
-		s.picker.close()
+			s.pickPath(pickFile, "File to monitor", pickerTree(t), func(string) {})
+			s.picker.deep = true
+			test.Type(s.picker.search, "alpha")
+			s.picker.search.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+			save(t, filepath.Join(dir, v.name+"-Picker.png"), w)
+			s.picker.close()
 
-		snapInstall(t, s, filepath.Join(dir, v.name+"-Install-"))
-		snapUpdate(t, s, filepath.Join(dir, v.name+"-Update-"))
-		snapProtected(t, s, snapLink, filepath.Join(dir, v.name+"-Protected-"))
-		snapDaemonLogs(t, s, filepath.Join(dir, v.name+"-Daemon-"))
-		snapForensics(t, s, filepath.Join(dir, v.name+"-Forensics-"))
-		w.Close()
+			snapInstall(t, s, filepath.Join(dir, v.name+"-Install-"))
+			snapUpdate(t, s, filepath.Join(dir, v.name+"-Update-"))
+			snapProtected(t, s, snapLink, filepath.Join(dir, v.name+"-Protected-"))
+			snapDaemonLogs(t, s, filepath.Join(dir, v.name+"-Daemon-"))
+			w.Close()
+		})
 	}
 }
 
@@ -508,14 +510,30 @@ func snapProtected(t *testing.T, s *shell, link *fakeLink, prefix string) {
 	p.show(p.over)
 }
 
-// snapForensics renders the Forensics page's session: the list, a finding's tabs, an edge's
-// drill-down, a pivot and the export dialogs.
-func snapForensics(t *testing.T, s *shell, prefix string) {
+// TestForensicsSnapshots renders the Forensics page's session at three window sizes, over a small
+// finding and one the size a build tool makes: the list, a finding's tabs with and without the side
+// panel, a pivot and the export dialogs.
+func TestForensicsSnapshots(t *testing.T) {
+	dir := e2eDir(t, "APPLISTENER_GUI_SNAPSHOTS")
+	for _, v := range []fyne.ThemeVariant{theme.VariantDark, theme.VariantLight} {
+		for _, f := range []*doc.Finding{snapFinding(), viewtest.LargeFinding()} {
+			name := []string{"dark", "light"}[v] + "-Forensics-" + map[bool]string{true: "Large", false: "Small"}[len(f.Timeline) > 100]
+			t.Run(name, func(t *testing.T) {
+				link := newForensicsLink()
+				link.finding = f
+				s, _ := forensicsShell(t, link)
+				s.app.Settings().SetTheme(&appTheme{variant: v})
+				for _, size := range []fyne.Size{{Width: 860, Height: 600}, {Width: 1258, Height: 792}, {Width: 1280, Height: 820}} {
+					s.win.Resize(size)
+					snapSession(t, s, fmt.Sprintf("%s-%.0f-", filepath.Join(dir, name), size.Width))
+				}
+			})
+		}
+	}
+}
+
+func snapSession(t *testing.T, s *shell, prefix string) {
 	t.Helper()
-	link := newForensicsLink()
-	prev := s.startBackend
-	s.startBackend = func() (backendLink, error) { return link, nil }
-	defer func() { s.startBackend = prev }()
 	s.show(pageForensics)
 	p := s.forensics
 	// Earlier snapshots leave hidden dialogs in s.dialogs: confirm only the password prompt.
@@ -528,22 +546,28 @@ func snapForensics(t *testing.T, s *shell, prefix string) {
 		}
 	}
 	save(t, prefix+"List.png", s.win)
+	p.listPane.begin("opening finding 407")
+	save(t, prefix+"Loading.png", s.win)
+	p.listPane.cancel()
 	p.findings.Select(widget.TableCellID{Row: 0, Col: 0})
-	for i, tab := range []string{"Graph", "Lineage", "Timeline", "Explain"} {
-		p.tabs.SelectIndex(i)
-		save(t, prefix+"Finding-"+tab+".png", s.win)
+	a := p.activity
+	for i, tab := range []string{"Overview", "Graph", "Timeline"} {
+		a.tabs.SelectIndex(i)
+		save(t, prefix+tab+".png", s.win)
 	}
-	p.tabs.SelectIndex(0)
-	for _, e := range p.cur.Graph.Edges {
-		if e.Outcome == forensics.OutcomeDenied {
-			p.graph.Tapped(&fyne.PointEvent{Position: p.graph.chipOf(e).rect.center()})
-		}
-	}
-	save(t, prefix+"DrillDown.png", s.win)
-	p.graph.Tapped(&fyne.PointEvent{Position: p.graph.boxOf(
-		graph.ExeID(forensics.InodeKey{Dev: 259, Ino: 1838})).rect.center()})
+	a.table.OnSelected(widget.TableCellID{Row: len(a.events) - 2})
+	save(t, prefix+"Timeline-Selected.png", s.win)
+	a.tabs.SelectIndex(0)
+	a.showEvidence(p.cur.Reasons[0].Text, p.cur.Reasons[0].Evidence)
+	save(t, prefix+"Overview-Evidence.png", s.win)
+	a.insp.show.OnTapped()
+	a.graph.cited.OnTapped()
+	save(t, prefix+"Graph-Selected.png", s.win)
+	a.graph.flow.fit()
+	save(t, prefix+"Graph-Fit.png", s.win)
+	a.insp.pivot.OnTapped()
 	save(t, prefix+"Pivot.png", s.win)
-	p.closePivot()
+	p.showScreen(p.findingRoot)
 	p.exportDialog()
 	save(t, prefix+"Export.png", s.win)
 	s.win.Canvas().Overlays().Top().Hide()

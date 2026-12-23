@@ -167,3 +167,104 @@ func (g *checkGrid) selected() []string {
 	}
 	return out
 }
+
+// wrapRow lays objects out left to right at their own size, onto further rows when the width runs out:
+// a button row that never sets the page's minimum width. Its height follows the last laid-out width.
+type wrapRow struct{ width float32 }
+
+func newWrapRow(objs ...fyne.CanvasObject) *fyne.Container {
+	return container.New(&wrapRow{}, objs...)
+}
+
+// place positions objs for width (nil move: only measures) and returns the height they take.
+func (r *wrapRow) place(objs []fyne.CanvasObject, width float32, move func(fyne.CanvasObject, fyne.Position, fyne.Size)) float32 {
+	gap := theme.Padding()
+	objs = visible(objs)
+	y := float32(0)
+	for i := 0; i < len(objs); {
+		end, x, h := i, float32(0), float32(0)
+		for ; end < len(objs); end++ {
+			m := objs[end].MinSize()
+			if end > i && width > 0 && x+m.Width > width {
+				break
+			}
+			x, h = x+m.Width+gap, max(h, m.Height)
+		}
+		x = 0
+		for ; i < end; i++ {
+			m := objs[i].MinSize()
+			if move != nil {
+				move(objs[i], fyne.NewPos(x, y+(h-m.Height)/2), m)
+			}
+			x += m.Width + gap
+		}
+		y += h + gap
+	}
+	return max(0, y-gap)
+}
+
+func (r *wrapRow) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	r.width = size.Width
+	r.place(objs, size.Width, func(o fyne.CanvasObject, p fyne.Position, s fyne.Size) {
+		o.Move(p)
+		o.Resize(s)
+	})
+}
+
+func (r *wrapRow) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(cellMin(visible(objs)).Width, r.place(objs, r.width, nil))
+}
+
+const (
+	sidePanelWidth = 330
+	sideMinPage    = 800 // narrower than this, the side panel goes below
+	sideShare      = 0.45
+)
+
+// sideSplit lays out a main object and a side panel: beside it, or below it when narrow. An empty side
+// panel takes no room, except beside the main object when keepEmpty is set.
+type sideSplit struct {
+	empty, keepEmpty bool
+	wide             bool
+}
+
+func (s *sideSplit) shown() bool { return !s.empty || (s.wide && s.keepEmpty) }
+
+func (s *sideSplit) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	main, side := objs[0], objs[1]
+	s.wide = size.Width >= sideMinPage
+	main.Move(fyne.Position{})
+	if on := s.shown(); on != side.Visible() {
+		if on {
+			side.Show()
+		} else {
+			side.Hide()
+		}
+	}
+	switch {
+	case !s.shown():
+		main.Resize(size)
+	case s.wide:
+		w := size.Width - sidePanelWidth - cardGap
+		main.Resize(fyne.NewSize(w, size.Height))
+		side.Move(fyne.NewPos(w+cardGap, 0))
+		side.Resize(fyne.NewSize(sidePanelWidth, size.Height))
+	default:
+		h := max(side.MinSize().Height, size.Height*sideShare)
+		main.Resize(fyne.NewSize(size.Width, max(0, size.Height-h-theme.Padding())))
+		side.Move(fyne.NewPos(0, size.Height-h))
+		side.Resize(fyne.NewSize(size.Width, h))
+	}
+}
+
+func (s *sideSplit) MinSize(objs []fyne.CanvasObject) fyne.Size {
+	m, side := objs[0].MinSize(), objs[1].MinSize()
+	switch {
+	case !s.shown():
+	case s.wide: // the width alone decides where the panel goes: it adds none
+		m.Height = max(m.Height, side.Height)
+	default:
+		m = fyne.NewSize(max(m.Width, side.Width), m.Height+side.Height+theme.Padding())
+	}
+	return m
+}

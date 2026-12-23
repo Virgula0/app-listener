@@ -274,40 +274,46 @@ control socket; the window never opens the socket or `forensics.db` itself. The 
 until **End session** or the window closes (the window keeps it alive meanwhile). Collecting a
 dataset stays on the command line (`forensics dataset start`).
 
+The page shows one thing at a time over its full width: the findings list, the finding you open, or
+a pivot. A spinner names what is loading.
+
 | Action | CLI equivalent |
 |---|---|
-| The findings list: **Sort** (newest first, highest score first), **Min. severity**, **Source**, **Verdict**, exe and resource filters, then **Apply** | `forensics findings ls --severity S` |
-| Selecting a finding: its **Graph**, **Lineage**, **Timeline** and **Explain** tabs | `forensics analyze --finding N` |
+| The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S` |
+| Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
-| **Export...** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
-| **Export dataset...** under the filters: the shown finding's dataset, else the first listed one's (editable) | `forensics report dataset ID --format F -o FILE` |
+| **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
+| **Export dataset** under the list: the dataset filtered on, else the first listed finding's (editable) | `forensics report dataset ID --format F -o FILE` |
 
-The exe filter takes the executable's `dev:ino` (as the findings show it), never a path: a path
-names whatever file is there now, the inode names the binary that ran. The severity filter is a
-minimum.
+Filters apply as you change them; the two text fields apply on Enter. The executable filter takes the
+executable's `dev:ino` (as the findings show it), never a path: a path names whatever file is there
+now, the inode names the binary that ran. The severity filter is a minimum. The dataset filter offers
+the datasets of the findings listed so far. The list holds up to 1000 findings.
 
-- **Graph**: processes on the left, nested under the process that forked them; every executable,
-  resource, file, domain, endpoint and unix socket they touched on the right. Each line is one
-  edge, green when allowed and red when denied, labeled with its type, count and bytes (a size not
-  reported for every event is shown as a lower bound). Clicking a label (or its line) lists that
-  edge's raw events under the graph; clicking a node pivots on it.
-- **Lineage**: the same processes as a tree, each with its activity. The caret folds a process; a
-  process whose subtree was denied anything is red. Selecting an activity lists its events,
-  selecting a process enables **Pivot**.
-- **Timeline**: every event of the episode in time order: file, network, denial and lineage.
-- **Explain**: the observed facts, why the finding is unusual (with the history window a "never
+- **Overview**: the observed facts, why the finding is unusual (with the history window a "never
   seen" claim rests on), the labelled inferences and any suggested rule. **Evidence** lists the
   records a line rests on. A suggested rule is only a proposal: apply it through
   [Daemon configuration](#protected) after review.
-- **Pivot**: every record of that executable, process, file, resource, endpoint or domain across
-  the finding's dataset, with its own graph, lineage and event list; **Back to finding** returns.
+- **Graph**: the process tree, left to right. Under each process, in time order, is what it touched
+  and the processes it started. A box says what happened to one target (`OPEN, READ x17 (at least
+  142.3 KiB)`), with a separate red box for what was denied; a target several processes touched has a
+  box under each, and selecting one highlights the others. A red process has a denial under it. The
+  thick borders are what the finding rests on: the graph opens there, and **Next cited** goes through
+  them. Drag or use the wheel to move, Ctrl+wheel, **-**, **+** and **Fit** to zoom, the caret to fold a
+  process. **Search the graph** marks the matches and Enter goes to the next. A process stays in view
+  while you scroll through what it did. Its name is its executable's file name.
+- **Timeline**: every event of the episode in time order, with a search and an outcome filter.
+- **The side panel** shows the selected box or event in full: path, outcome, size, times, hook or
+  reason, and its raw events. **Pivot** collects every record of that process, file, resource,
+  endpoint or domain across the finding's dataset, on a page with its own graph and timeline.
+  **Show in graph** goes from an event to its box, and **Copy** copies the path. The panel moves below
+  on a narrow window.
 
-The events table shows each event's time, process, kind, operation, object, bytes (`-` when not
-reported), outcome (a denial reads `DENIED`) and the hook or reason. **Ignore exe** asks first: it
-suppresses later findings whose acting executable has the same `dev:ino`. An export is rendered by
-the daemon and written like a table export (no symlinks followed, owned by the user who ran
-`sudo`). Paths and process names come from the monitored programs and are shown as plain text,
-control characters as `?`.
+A size reads `-`, or is left out, when it was not reported, and `at least` when it was reported for
+only some of the events. **Ignore exe** asks first: it suppresses later findings whose acting
+executable has the same `dev:ino`. An export is rendered by the daemon and written like a table
+export (no symlinks followed, owned by the user who ran `sudo`). Paths and process names come from
+the monitored programs and are shown as plain text, control characters as `?`.
 
 ## Update
 

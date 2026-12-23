@@ -124,10 +124,17 @@ func episodeRecords(ctx context.Context, tx *sql.Tx, f *doc.Finding) ([]forensic
 	return out, rows.Err()
 }
 
-const findingSelect = `SELECT f.body, COALESCE(v.verdict, ''),
+const (
+	findingBody    = `f.body`
+	findingSummary = `json_remove(f.body, '$.graph', '$.timeline', '$.episode.records', '$.episode.procs')`
+)
+
+func findingSelect(body string) string {
+	return `SELECT ` + body + `, COALESCE(v.verdict, ''),
 	(SELECT COUNT(DISTINCT r.episode) FROM finding_repeats r WHERE r.finding = f.id),
 	(SELECT COALESCE(MAX(r.wall), 0) FROM finding_repeats r WHERE r.finding = f.id)
 	FROM findings f LEFT JOIN verdicts v ON v.finding = f.id`
+}
 
 func scanFinding(sc interface{ Scan(...any) error }) (*doc.Finding, error) {
 	var (
@@ -149,7 +156,7 @@ func scanFinding(sc interface{ Scan(...any) error }) (*doc.Finding, error) {
 
 // Finding returns one finding with its current verdict.
 func (s *DB) Finding(ctx context.Context, id int64) (*doc.Finding, error) {
-	f, err := scanFinding(s.db.QueryRowContext(ctx, findingSelect+` WHERE f.id = ?`, id))
+	f, err := scanFinding(s.db.QueryRowContext(ctx, findingSelect(findingBody)+` WHERE f.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("finding %d: %w", id, ErrNotFound)
 	}
@@ -178,7 +185,11 @@ func (s *DB) Findings(ctx context.Context, filter FindingFilter) ([]*doc.Finding
 	if filter.Severity != "" && filter.Severity.Rank() == 0 {
 		return nil, fmt.Errorf("unknown severity %q", filter.Severity)
 	}
-	stmt := findingSelect + where + ` ORDER BY f.wall DESC, f.id DESC` //nolint:gosec // see joinConds
+	body := findingBody
+	if filter.Summary {
+		body = findingSummary
+	}
+	stmt := findingSelect(body) + where + ` ORDER BY f.wall DESC, f.id DESC` //nolint:gosec // see joinConds
 	if filter.Limit > 0 {
 		stmt += ` LIMIT ` + strconv.Itoa(filter.Limit)
 	}

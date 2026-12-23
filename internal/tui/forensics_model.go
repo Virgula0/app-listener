@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -58,7 +60,22 @@ type forensicsModel struct {
 	input         textinput.Model
 	status        string
 	isErr         bool
-	busy          bool
+
+	// pending counts the requests under way; loading names the last one started.
+	pending int
+	loading string
+	since   time.Time
+	spin    spinner.Model
+}
+
+// begin runs request off the UI goroutine and shows label with a spinner until its message arrives.
+func (m *forensicsModel) begin(label string, request tea.Cmd) tea.Cmd {
+	m.pending++
+	m.loading, m.since = label, time.Now()
+	if m.pending > 1 {
+		return request // the spinner runs already
+	}
+	return tea.Batch(request, m.spin.Tick)
 }
 
 // NewForensicsModel is the analyze view over s; a read-only s (the served mirror) refuses
@@ -67,7 +84,8 @@ func NewForensicsModel(s *view.Session, opts ForensicsOptions) tea.Model {
 	in := textinput.New()
 	in.CharLimit = 512
 	in.Cursor.SetMode(cursor.CursorStatic)
-	return &forensicsModel{s: s, opts: opts, input: in, filter: view.Filter{Dataset: opts.Dataset}}
+	return &forensicsModel{s: s, opts: opts, input: in, filter: view.Filter{Dataset: opts.Dataset},
+		spin: newLoadingSpinner()}
 }
 
 // RunForensics runs m full-screen until the user quits.
@@ -77,7 +95,6 @@ func RunForensics(m tea.Model) error {
 }
 
 func (m *forensicsModel) Init() tea.Cmd {
-	m.busy = true
 	cmds := []tea.Cmd{m.loadList()}
 	if m.opts.Finding > 0 {
 		cmds = append(cmds, m.loadFinding(m.opts.Finding))
@@ -93,7 +110,6 @@ func (m *forensicsModel) page() *fpage {
 }
 
 func (m *forensicsModel) setStatus(text string, err error) {
-	m.busy = false
 	m.isErr = err != nil
 	if err != nil {
 		text = err.Error()
@@ -108,13 +124,24 @@ func (m *forensicsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		cmd := m.handleKey(msg)
 		return m, cmd
+	case spinner.TickMsg:
+		if m.pending == 0 {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.spin, cmd = m.spin.Update(msg)
+		return m, cmd
 	case fListMsg:
+		m.pending--
 		m.onList(msg)
 	case fPageMsg:
+		m.pending--
 		m.onPage(msg)
 	case fVerdictMsg:
+		m.pending--
 		m.onVerdict(msg)
 	case fStatusMsg:
+		m.pending--
 		m.setStatus(msg.text, msg.err)
 	}
 	return m, nil

@@ -161,6 +161,9 @@ type FindingFilter struct {
 	Resource string
 	Verdict  *doc.Verdict
 	Limit    int
+	// Summary leaves out the graph, the timeline and the episode's record and process ids, which make
+	// up nearly all of a finding.
+	Summary bool
 }
 
 // Store is the forensics database. Implementations are safe for concurrent use.

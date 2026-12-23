@@ -15,6 +15,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/logging"
 	"github.com/Virgula0/app-listener/internal/protected"
+	"github.com/Virgula0/app-listener/internal/tui"
 )
 
 const (
@@ -77,8 +78,8 @@ func exchange(cmd *cobra.Command, req *wire.Request) (*wire.Response, error) {
 	return exchangeWith(cmd, req, false)
 }
 
-// exchangeProgress is exchange for a long dataset op: the daemon reports its stages, drawn on a
-// terminal stderr, and each report keeps the session inside its deadline.
+// exchangeProgress is exchange for a long op: the daemon reports its stages, shown on stderr, and each
+// report keeps the session inside its deadline.
 func exchangeProgress(cmd *cobra.Command, req *wire.Request) (*wire.Response, error) {
 	return exchangeWith(cmd, req, true)
 }
@@ -102,9 +103,9 @@ func exchangeWith(cmd *cobra.Command, req *wire.Request, progress bool) (*wire.R
 	defer func() { _ = s.Close() }()
 	var resp *wire.Response
 	if progress {
-		line := newProgressLine(cmd.ErrOrStderr())
-		resp, err = s.DoProgress(req, line.update)
-		line.finish()
+		line := tui.NewProgressDisplay(cmd.ErrOrStderr())
+		resp, err = s.DoProgress(req, line.Update)
+		line.Finish()
 	} else {
 		resp, err = s.Do(req)
 	}
