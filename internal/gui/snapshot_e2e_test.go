@@ -577,6 +577,45 @@ func snapSession(t *testing.T, s *shell, prefix string) {
 	p.end()
 }
 
+// TestForensicsModelsSnapshots renders the Models tab, the training screen at each step and a job's
+// progress over the findings, at three window sizes.
+func TestForensicsModelsSnapshots(t *testing.T) {
+	dir := e2eDir(t, "APPLISTENER_GUI_SNAPSHOTS")
+	for _, v := range []fyne.ThemeVariant{theme.VariantDark, theme.VariantLight} {
+		name := []string{"dark", "light"}[v] + "-Models"
+		t.Run(name, func(t *testing.T) {
+			for _, size := range []fyne.Size{{Width: 860, Height: 600}, {Width: 1258, Height: 792}, {Width: 1280, Height: 820}} {
+				link := newModelsLink()
+				s, p := openModels(t, link)
+				s.app.Settings().SetTheme(&appTheme{variant: v})
+				s.win.Resize(size)
+				snap := func(state string) {
+					save(t, fmt.Sprintf("%s-%.0f-%s.png", filepath.Join(dir, name), size.Width, state), s.win)
+				}
+				snap("List")
+				p.models.testSelect("laptop-abababab")
+				snap("Selected")
+				p.models.trainBtn.OnTapped()
+				snap("Train")
+				p.models.datasetSel.SetSelectedIndex(1)
+				p.models.reviewBtn.OnTapped()
+				p.models.checks[1].SetChecked(true)
+				snap("Review")
+				p.models.trainGo.OnTapped()
+				snap("Trained")
+				p.showList()
+				finish := heldJob(t, link, p)
+				snap("Running")
+				p.showList()
+				p.tabs.SelectIndex(0)
+				snap("Running-Findings")
+				p.models.stripBtn.OnTapped()
+				finish()
+			}
+		})
+	}
+}
+
 func snapTrustRows() []editbackend.TrustRow {
 	seen := time.Date(2026, 10, 28, 9, 12, 0, 0, time.UTC)
 	return []editbackend.TrustRow{

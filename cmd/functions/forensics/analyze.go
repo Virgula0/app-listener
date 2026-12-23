@@ -1,6 +1,7 @@
 package forensics
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -11,7 +12,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/cmd/common"
+	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/tui"
 )
 
@@ -35,10 +39,12 @@ func newAnalyzeCmd() *cobra.Command {
 		Short: "Investigate findings interactively, optionally mirrored read-only to a browser",
 		Long: `Open the findings in a terminal view: sort and filter the list, walk a finding's
 lineage tree, pivot on a node, drill into an edge's raw events, read the timeline
-and the explanation with its evidence, mark a verdict and export a report.
+and the explanation with its evidence, mark a verdict and export a report. The
+models page (m) reviews a baseline, trains a model on it, and loads, unloads or
+removes stored ones.
 
 --serve mirrors the view to a browser read-only: it can browse but never mark a
-verdict or export. Outside loopback the mirror is served over TLS only, with
+verdict, export or change a model. Outside loopback the mirror is served over TLS only, with
 --tls-cert/--tls-key or a generated self-signed certificate whose SHA-256
 fingerprint is printed. The --password for the browser must differ from the
 edit-protected password.`,
@@ -124,9 +130,17 @@ func (o *analyzeOptions) servePlan(daemonPassword string) (servePlan, error) {
 }
 
 // analyzeSessions are the local view's session and the mirror's: both share c (frames are
-// serialized), the mirror's client refuses every op that writes.
-func analyzeSessions(c view.Client) (local, mirror *view.Session) {
-	return view.NewSession(c, false), view.NewSession(view.ReadOnlyClient(c), true)
+// serialized), the mirror's client refuses every op that writes. Only the local one gets run.
+func analyzeSessions(c view.Client, run view.JobRunner) (local, mirror *view.Session) {
+	return view.NewSession(c, false).WithJobs(run), view.NewSession(view.ReadOnlyClient(c), true)
+}
+
+// jobRunner opens a connection per review or training, so the password is asked once.
+func jobRunner(password string) view.JobRunner {
+	return func(ctx context.Context, req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error) {
+		return editprotected.RunForensicsJob(ctx, func() (editprotected.JobSession, error) { return sys.dial(password) },
+			req, onProgress)
+	}
 }
 
 func runAnalyze(cmd *cobra.Command, _ []string) error {
@@ -165,7 +179,12 @@ func analyze(cmd *cobra.Command, o *analyzeOptions) error {
 	defer close(stop)
 	go client.keepAlive(stop, ticker.C)
 
-	localSession, mirrorSession := analyzeSessions(client)
+	localSession, mirrorSession := analyzeSessions(client, jobRunner(password))
+	defer func() {
+		if j := localSession.Job(); j != nil {
+			j.Cancel()
+		}
+	}()
 	local := tui.NewForensicsModel(localSession, tui.ForensicsOptions{Dataset: o.dataset, Finding: o.finding,
 		Export: writeExport, Banner: plan.notice})
 	if !o.serve.Enabled {

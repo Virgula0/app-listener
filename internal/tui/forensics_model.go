@@ -14,6 +14,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/report"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 )
 
@@ -39,6 +40,10 @@ const (
 	promptVerdict
 	promptExport
 	promptExportDataset
+	promptTrainName
+	// The next two take one key: y, or anything else to go back.
+	promptRemoveModel
+	promptQuit
 )
 
 type forensicsModel struct {
@@ -66,13 +71,23 @@ type forensicsModel struct {
 	loading string
 	since   time.Time
 	spin    spinner.Model
+
+	// job is the review or training under way, review the last one finished and not yet trained on,
+	// reviewing the dataset a review was started for.
+	job       *view.Job
+	review    *modelReview
+	reviewing string
+	// training is the review promptTrainName asks for.
+	training *modelReview
+	// removing is the model promptRemoveModel asks about.
+	removing store.ModelInfo
 }
 
 // begin runs request off the UI goroutine and shows label with a spinner until its message arrives.
 func (m *forensicsModel) begin(label string, request tea.Cmd) tea.Cmd {
 	m.pending++
 	m.loading, m.since = label, time.Now()
-	if m.pending > 1 {
+	if m.pending > 1 || m.job != nil {
 		return request // the spinner runs already
 	}
 	return tea.Batch(request, m.spin.Tick)
@@ -125,7 +140,7 @@ func (m *forensicsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.handleKey(msg)
 		return m, cmd
 	case spinner.TickMsg:
-		if m.pending == 0 {
+		if m.pending == 0 && m.job == nil {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -143,6 +158,9 @@ func (m *forensicsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case fStatusMsg:
 		m.pending--
 		m.setStatus(msg.text, msg.err)
+	default:
+		cmd := m.updateModels(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -201,10 +219,10 @@ func (m *forensicsModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	switch msg.String() {
 	case quitKey, "q":
-		if m.opts.Mirror {
-			return nil
-		}
-		return tea.Quit
+		return m.quit()
+	case "c":
+		m.stopJob()
+		return nil
 	case "esc", "backspace":
 		if len(m.pages) > 0 {
 			m.pages = m.pages[:len(m.pages)-1]
@@ -216,10 +234,24 @@ func (m *forensicsModel) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.move(delta)
 		return nil
 	}
-	if p := m.page(); p != nil {
+	if p := m.page(); p.onModels() {
+		return m.modelKey(p, msg.String())
+	} else if p != nil {
 		return m.pageKey(p, msg.String())
 	}
 	return m.listKey(msg.String())
+}
+
+// quit asks first while a job runs: it ends with the program.
+func (m *forensicsModel) quit() tea.Cmd {
+	switch {
+	case m.opts.Mirror:
+		return nil
+	case m.job != nil:
+		m.openPrompt(promptQuit, sanitizeTerminalText(m.job.Label+" stops if you quit: [y]es, any other key stays"), "")
+		return nil
+	}
+	return tea.Quit
 }
 
 // navDelta is how far an arrow, page or j/k key moves the cursor.
@@ -247,7 +279,7 @@ func (m *forensicsModel) navDelta(msg tea.KeyMsg) (int, bool) {
 func (m *forensicsModel) listKey(k string) tea.Cmd {
 	items := m.list.Items()
 	switch k {
-	case "enter":
+	case keyEnter:
 		if m.listCursor < len(items) {
 			return m.loadFinding(items[m.listCursor].ID)
 		}
@@ -263,6 +295,8 @@ func (m *forensicsModel) listKey(k string) tea.Cmd {
 		return m.loadList()
 	case "e":
 		m.startDatasetExport()
+	case "m":
+		return m.loadModels(true)
 	}
 	return nil
 }
@@ -287,7 +321,7 @@ func (m *forensicsModel) pageKey(p *fpage, k string) tea.Cmd {
 		p.pane = (p.pane + 1) % len(p.panes)
 	case "shift+tab":
 		p.pane = (p.pane + len(p.panes) - 1) % len(p.panes)
-	case "enter":
+	case keyEnter:
 		return m.activate(p)
 	case " ":
 		if row, ok := p.treeRow(); ok && row.Kind == view.RowProc {
@@ -387,6 +421,9 @@ func (m *forensicsModel) closePrompt() {
 }
 
 func (m *forensicsModel) promptKey(msg tea.KeyMsg) tea.Cmd {
+	if m.prompt == promptRemoveModel || m.prompt == promptQuit {
+		return m.confirmKey(msg.String())
+	}
 	if msg.Type == tea.KeyEsc || msg.Type == tea.KeyCtrlC {
 		m.closePrompt()
 		return nil
@@ -401,10 +438,25 @@ func (m *forensicsModel) promptKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	kind, value := m.prompt, strings.TrimSpace(m.input.Value())
 	m.closePrompt()
-	if kind == promptFilter {
+	switch kind {
+	case promptFilter:
 		return m.applyFilter(value)
+	case promptTrainName:
+		return m.train(value)
 	}
 	return m.export(kind, value)
+}
+
+func (m *forensicsModel) confirmKey(k string) tea.Cmd {
+	kind := m.prompt
+	m.closePrompt()
+	switch {
+	case kind == promptQuit && (k == "y" || k == quitKey):
+		return tea.Quit
+	case kind == promptRemoveModel && k == "y":
+		return m.removeModel(m.removing)
+	}
+	return nil
 }
 
 func (m *forensicsModel) verdictKey(k string) tea.Cmd {

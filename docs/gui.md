@@ -271,11 +271,11 @@ needs the daemon running with a password and asks for it when you press **Open f
 the [Protected](#protected) page it runs the installed headless binary
 (`edit-protected --backend`), which authenticates and relays each request over the daemon's
 control socket; the window never opens the socket or `forensics.db` itself. The session stays open
-until **End session** or the window closes (the window keeps it alive meanwhile). Collecting a
-dataset stays on the command line (`forensics dataset start`).
+until **End session** or the window closes (the window keeps it alive meanwhile). Starting, stopping
+and removing datasets stays on the command line (`forensics dataset`).
 
-The page shows one thing at a time over its full width: the findings list, the finding you open, or
-a pivot. A spinner names what is loading.
+The session has two tabs, **Findings** and [**Models**](#models). The page shows one thing at a time
+over its full width: a tab, the finding you open, a pivot, or the training of a model. A spinner names what is loading.
 
 | Action | CLI equivalent |
 |---|---|
@@ -283,7 +283,7 @@ a pivot. A spinner names what is loading.
 | Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe** | `forensics verdict N benign\|malicious\|ignore-exe` |
 | **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
-| **Export dataset** under the list: the dataset filtered on, else the first listed finding's (editable) | `forensics report dataset ID --format F -o FILE` |
+| **Export dataset** beside the tabs: the dataset filtered on, else the first listed finding's (editable) | `forensics report dataset ID --format F -o FILE` |
 
 Filters apply as you change them; the two text fields apply on Enter. The executable filter takes the
 executable's `dev:ino` (as the findings show it), never a path: a path names whatever file is there
@@ -314,6 +314,27 @@ only some of the events. **Ignore exe** asks first: it suppresses later findings
 executable has the same `dev:ino`. An export is rendered by the daemon and written like a table
 export (no symlinks followed, owned by the user who ran `sudo`). Paths and process names come from
 the monitored programs and are shown as plain text, control characters as `?`.
+
+### Models
+
+The **Models** tab is `forensics model` (see [Models](forensics.md#models)). At the top is the loaded
+model: whether it is scoring, and how many findings it raised in the last 7 days next to how many
+were expected.
+
+| Action | CLI equivalent |
+|---|---|
+| The list, and a selected model's details | `forensics model ls` |
+| **Load**, **Unload** | `forensics model load\|unload MODEL` |
+| **Remove** (asks first; not for the loaded model) | `forensics model rm MODEL` |
+| **Train a model**, then a dataset and **Review** | `forensics model review DATASET` |
+| **Train** below the review, with the ticked episodes left out | `forensics model train HASH --name N --exclude EPISODE` |
+| **Load it** on the result | `forensics model load MODEL` |
+
+A training learns from the very snapshot its review showed, even if the dataset sealed another one
+since. A review or training runs in the daemon on a connection of its own, so findings stay usable: a
+strip at the top of every screen shows its stage, and **Stop** ends it. One runs at a time. If it ends
+while you are on another screen, the strip offers **Open**. Ending the session or closing the window
+stops it, and both ask first.
 
 ## Update
 

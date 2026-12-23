@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/logging"
 )
 
@@ -27,6 +29,8 @@ import (
 const forensicsPingInterval = time.Minute
 
 const verdictUnmarked = "unmarked"
+
+const forensicsJobWarning = "A model review or training is running: leaving stops it."
 
 // The filters' choices, in display order; the first one doesn't filter.
 var (
@@ -64,8 +68,13 @@ type forensicsPage struct {
 
 	// screen holds what the open session shows: the list, a finding or a pivot, one at a time.
 	screen *fyne.Container
+	// session is the screen under the ended banner and the job strip.
+	session *fyne.Container
 
-	list     view.List
+	list view.List
+	// tabs are the session's Findings and Models lists; listRoot is their root.
+	tabs     *tabBar
+	models   *modelsView
 	listRoot fyne.CanvasObject
 	listPane *loadingPane
 	findings *dataTable
@@ -95,8 +104,8 @@ func (p *forensicsPage) view() fyne.CanvasObject {
 	p.openGate.btn, p.openGate.note = open, warnText()
 	p.openGate.box = container.NewVBox(
 		mutedText("Browse the daemon's findings, follow each one's graph and timeline down to the recorded "+
-			"events, pivot on any executable, file or endpoint, mark a verdict and export a "+
-			"report. Collect a dataset first with sudo app-listener forensics dataset start."),
+			"events, pivot on any executable, file or endpoint, mark a verdict, export a report, and train or "+
+			"load a model. Collect a dataset first with sudo app-listener forensics dataset start."),
 		p.openGate.note, container.NewHBox(open))
 	p.over = newFadeVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), newGapVBox(
 		p.statusT.card,
@@ -188,7 +197,10 @@ func (p *forensicsPage) open() {
 			return
 		}
 		p.link = link
-		p.sess = view.NewSession(editbackend.ForensicsClient{C: link}, false)
+		p.sess = view.NewSession(editbackend.ForensicsClient{C: link}, false).WithJobs(
+			func(ctx context.Context, req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error) {
+				return editbackend.RunForensicsJob(ctx, link, req, onProgress)
+			})
 		p.s.authenticate(link, "Forensics", 0, p.end, func([]string) { p.firstLoad() })
 	})
 }
@@ -239,6 +251,9 @@ func (p *forensicsPage) onEnded(why string) {
 // end closes the backend (it sends END to the daemon on EOF) and returns to the overview.
 func (p *forensicsPage) end() {
 	link := p.link
+	if p.jobRunning() {
+		p.sess.Job().Cancel()
+	}
 	p.link, p.sess = nil, nil
 	if p.stopPing != nil {
 		close(p.stopPing)
@@ -248,11 +263,28 @@ func (p *forensicsPage) end() {
 	p.list.Set(nil)
 	p.findings.reset()
 	p.renderDatasets()
+	p.models.reset()
+	p.tabs.SelectIndex(0)
 	p.showList()
 	p.showSession(false)
 	if link != nil {
 		p.s.background(link.Close, p.probe)
 	}
+}
+
+func (p *forensicsPage) jobRunning() bool { return p.sess != nil && p.sess.Job() != nil }
+
+// askEnd ends the session, asking first while a review or training runs: it ends with it.
+func (p *forensicsPage) askEnd() {
+	if !p.jobRunning() {
+		p.end()
+		return
+	}
+	showConfirm("End the session?", forensicsJobWarning, func(ok bool) {
+		if ok {
+			p.end()
+		}
+	}, p.s.win)
 }
 
 // load fetches the findings the current filters select.
@@ -350,11 +382,21 @@ func (p *forensicsPage) renderDatasets() {
 func (p *forensicsPage) investigation() fyne.CanvasObject {
 	p.ended = container.NewVBox()
 	p.ended.Hide()
-	p.buildList()
+	findings := p.buildList()
+	p.models = newModelsView(p)
+	p.tabs = newTabBar(tabItem{"Findings", "magnifying-glass", findings}, tabItem{titleModels, "cpu", p.models.root})
+	p.tabs.trail(newButton("Export dataset", icon("export"), p.exportDatasetDialog), newButton("End session", icon("x"), p.askEnd))
+	p.tabs.onSelect = func(i int) {
+		if i == 1 {
+			p.models.refresh()
+		}
+	}
+	p.listRoot = p.tabs.root
 	p.buildFinding()
 	p.buildPivot()
 	p.screen = container.NewStack(p.listRoot)
-	return container.NewBorder(p.ended, nil, nil, nil, p.screen)
+	p.session = container.NewBorder(container.NewVBox(p.ended, p.models.strip), nil, nil, nil, p.screen)
+	return p.session
 }
 
 func (p *forensicsPage) showScreen(o fyne.CanvasObject) {
@@ -367,7 +409,7 @@ func (p *forensicsPage) showList() {
 	p.showScreen(p.listRoot)
 }
 
-func (p *forensicsPage) buildList() {
+func (p *forensicsPage) buildList() fyne.CanvasObject {
 	p.findings = newDataTable([]column{{"Severity", 76}, {"Finding", 0}, {labelVerdict, 88}, {"Score", 60},
 		{labelTime, 124}}, func() int { return len(p.list.Items()) }, p.findingCell, p.selectFinding)
 	p.listNote = mutedText("")
@@ -402,13 +444,11 @@ func (p *forensicsPage) buildList() {
 		more.Show()
 		moreBtn.SetText("Fewer filters")
 	})
-	exportDS := newButton("Export dataset", icon("export"), p.exportDatasetDialog)
-	endBtn := newButton("End session", icon("x"), p.end)
 	head := container.NewVBox(
 		newWrapRow(p.datasetSel, p.sevSel, p.srcSel, p.verdictSel, p.sortSel, moreBtn),
 		more, p.filterNote)
 	p.listPane = newLoadingPane(p.findings)
-	p.listRoot = container.NewBorder(head, hfill(p.listNote, exportDS, endBtn), nil, nil, p.listPane.root)
+	return container.NewBorder(head, p.listNote, nil, nil, p.listPane.root)
 }
 
 func (p *forensicsPage) findingCell(row, col int) cell {

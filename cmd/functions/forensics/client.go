@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
-	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/logging"
 	"github.com/Virgula0/app-listener/internal/protected"
@@ -31,9 +30,8 @@ const (
 
 // session is one authenticated forensics connection (editprotected.ForensicsSession).
 type session interface {
+	editprotected.JobSession
 	Do(req *wire.Request) (*wire.Response, error)
-	DoProgress(req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error)
-	Close() error
 }
 
 // environment is everything the commands touch outside the process; tests swap sys.

@@ -9,7 +9,8 @@ suggest a `daemon.conf` change for you to review.
 This is phase 1 of [issue #139](https://github.com/Virgula0/app-listener/issues/139): collection,
 deterministic rules, findings, verdicts, reports and the interactive `forensics analyze` view
 (with a read-only browser mirror). The GUI page comes later in phase 1. Of phase 3, this build can
-[train models and score new activity with them](#models) from the command line.
+[train models and score new activity with them](#models), from the command line, `analyze` or the
+[window](gui.md#forensics).
 
 ## Requirements
 
@@ -258,6 +259,13 @@ The view:
 | | `s` | Sort by time (newest first) or by model score. |
 | | `/` | Filter (severity is a minimum): `severity=S source=rule\|model exe=DEV:INO resource=NAME verdict=benign\|malicious\|ignore-exe\|unmarked`, any of them; empty clears. `r` reloads. |
 | | `e` | Export the dataset report (see [Reports](#reports)): `FORMAT FILE`, for the `--dataset` dataset, else the selected finding's. Written like `report -o`. |
+| | `m` | The [models](#models). |
+| Models | `enter`, `r` | A model's details, read the list again. |
+| | `l`, `u`, `d` | Load the selected model, unload it, remove it (asks first). |
+| | `t` | Train a model: choose a dataset, and `enter` reviews its baseline (`r` reviews again). |
+| Review | `space` | Leave the selected episode out of the training, or take it back in. |
+| | `t` | Train on the reviewed snapshot, under a name you type or the default one. On the result, `l` loads the model. |
+| Anywhere | `c` | Stop the running review or training. |
 | Finding | `tab`, `shift+tab` | Switch between the lineage tree, the timeline and the explanation. |
 | Lineage tree | `enter`/`space` on a process | Expand or collapse it; `+`/`-` expand or collapse everything. |
 | | `enter` on an activity row | Drill down: the raw events behind that edge (time, pid, outcome, hook, reason). |
@@ -275,12 +283,19 @@ are shown as `?`.
 While a request runs, a spinner names what is loading and for how long. The list holds up to 1000
 findings.
 
+A review or a training runs on a second connection, opened with the password you typed at the start
+(`analyze` keeps it in memory while it is open). Findings stay usable meanwhile: the line above the
+status shows the job's stage, and a review that ends while you are elsewhere waits on the models page.
+Stopping it, or quitting (which asks first), ends the work in the daemon like Ctrl-C on
+`model train`.
+
 An idle session pings the daemon every 60 seconds, so it stays open however long the view does.
 
 ### Browser mirror
 
 `--serve` runs a second, read-only copy of the view for one browser at a time, over the same
-session. It can browse everything the terminal view can, but never mark a verdict or export: the
+session. It can browse the findings and list the models, but never mark a verdict, export, or
+review, train, load, unload or remove a model: the
 daemon client behind it refuses those operations before anything is sent, whatever the browser
 sends. Keys from the browser cannot quit the terminal view either.
 
@@ -382,6 +397,9 @@ to `--exclude` (repeatable). The models then don't learn that episode, and its e
 "seen before" for later ones. An id the snapshot doesn't have is an error. One command can span
 several episodes, so exclude each one listed. If the rules raised a finding on an episode,
 `report episode` shows it in full.
+
+The same steps are in [`analyze`](#analyze) (`m`, then `t`) and on the window's
+[Models tab](gui.md#models): review a dataset, tick what to leave out, name the model, train it, load it.
 
 ### What training does
 

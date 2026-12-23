@@ -2,6 +2,7 @@ package editprotected
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -22,6 +23,8 @@ const forensicsTimeout = 5 * time.Minute
 type ForensicsSession struct {
 	mu sync.Mutex
 	s  *liveSession
+	// conn is s's: Abort closes it without mu.
+	conn net.Conn
 	// broken: a frame failed mid-way, so the stream can't be resynced and END is not sent.
 	broken bool
 }
@@ -52,7 +55,12 @@ func startForensics(s *liveSession, password string) (*ForensicsSession, error) 
 		s.End()
 		return nil, fmt.Errorf("authentication failed: %w", err)
 	}
-	return &ForensicsSession{s: s}, nil
+	return newForensicsSession(s), nil
+}
+
+// newForensicsSession takes over s, authenticated already.
+func newForensicsSession(s *liveSession) *ForensicsSession {
+	return &ForensicsSession{s: s, conn: s.conn}
 }
 
 // Do sends one request and reads its answer. An ERR line comes back as *wire.RemoteError and
@@ -120,6 +128,37 @@ func (f *ForensicsSession) Close() error {
 	}
 	f.s.End()
 	return err
+}
+
+// Abort drops the connection now, also while a request waits for its answer (Close would wait for it
+// too): the request fails, and the daemon ends a review or training whose client is gone.
+func (f *ForensicsSession) Abort() { _ = f.conn.Close() }
+
+// JobSession is what RunForensicsJob needs of a ForensicsSession.
+type JobSession interface {
+	DoProgress(req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error)
+	Abort()
+	Close() error
+}
+
+// RunForensicsJob runs one review or training over its own connection, which dial opens. Canceling ctx
+// drops that connection; the error is then ctx's.
+func RunForensicsJob(ctx context.Context, dial func() (JobSession, error), req *wire.Request,
+	onProgress func(forensics.Progress)) (*wire.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s, err := dial()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = s.Close() }()
+	defer context.AfterFunc(ctx, s.Abort)()
+	resp, err := s.DoProgress(req, onProgress)
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return resp, err
 }
 
 // PromptForensicsPassword asks for the edit-protected password on the terminal.

@@ -1,6 +1,7 @@
 package forensics
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Virgula0/app-listener/cmd/common"
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
@@ -79,6 +81,20 @@ func TestAnalyze_RunsOverOneSession(t *testing.T) {
 	require.Equal(t, wire.OpFindingsLs, reqs[0].Op)
 	require.Equal(t, "ds1", reqs[0].Dataset)
 	require.True(t, d.ended, "the session ends with END")
+}
+
+func TestAnalyze_TrainsOnASecondConnection(t *testing.T) {
+	d := stubSystem(t, func(req *wire.Request) (*wire.Response, string) {
+		return &wire.Response{Notes: []string{req.Op}}, ""
+	})
+	resp, err := jobRunner("pw")(context.Background(), &wire.Request{Op: wire.OpModelTrain, Snapshot: "feedc0de"},
+		func(forensics.Progress) {})
+	require.NoError(t, err)
+	require.Equal(t, []string{wire.OpModelTrain}, resp.Notes)
+	require.Equal(t, []*wire.Request{{Op: wire.OpModelTrain, Snapshot: "feedc0de", Progress: true}}, d.wait())
+	require.Equal(t, 1, d.dials)
+	require.Zero(t, d.prompts, "the password was asked again")
+	require.True(t, d.ended)
 }
 
 func TestAnalyze_BadFlagsRefusedBeforePassword(t *testing.T) {
@@ -142,7 +158,7 @@ func TestAnalyze_ServePlan(t *testing.T) {
 
 func TestAnalyze_MirrorSessionReadOnly(t *testing.T) {
 	c := &countingSession{}
-	local, mirror := analyzeSessions(c)
+	local, mirror := analyzeSessions(c, nil)
 	require.False(t, local.ReadOnly())
 	require.True(t, mirror.ReadOnly())
 	_, err := mirror.SetVerdict(1, doc.VerdictBenign)

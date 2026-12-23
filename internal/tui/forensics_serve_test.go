@@ -105,7 +105,7 @@ func jsonKey(data string) ([]byte, error) {
 }
 
 func TestServe_ForensicsReadOnly(t *testing.T) {
-	c := stealerDaemon()
+	c := modelsDaemon()
 	browser := NewForensicsModel(view.NewSession(view.ReadOnlyClient(c), true), ForensicsOptions{Mirror: true})
 	conn := startServed(t, browser, ServeOptions{Input: true})
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"resize","cols":160,"rows":50}`)); err != nil {
@@ -114,15 +114,22 @@ func TestServe_ForensicsReadOnly(t *testing.T) {
 	awaitSnapshot(t, conn, "node: read 411 B")
 	// Select the stealer finding (newest first: the cursor starts on it) and open it.
 	sendKeys(t, conn, "\r")
-	awaitSnapshot(t, conn, "finding 4821")
+	awaitSnapshot(t, conn, "mirror): finding 4821") // the title: the loading line names the finding too
 	sendKeys(t, conn, "v", "m", "e")
 	sendKeys(t, conn, strings.Split("html /root/x.html", "")...)
 	sendKeys(t, conn, "\r", "q", "\x03")
 	awaitSnapshot(t, conn, "read-only view")
 	sendKeys(t, conn, "\t")
 	awaitSnapshot(t, conn, "SEND")
+	// The models are listed, and nothing more.
+	sendKeys(t, conn, "\x7f", "m")
+	awaitSnapshot(t, conn, "mirror): models")
+	sendKeys(t, conn, "l", "u", "d", "y", "t", "\r")
+	awaitSnapshot(t, conn, "threshold 0.99123")
+	sendKeys(t, conn, "l", "t", "c", "\x7f")
+	awaitSnapshot(t, conn, "mirror): models")
 	for _, op := range c.ops() {
-		if !slices.Contains([]string{wire.OpFindingsLs, wire.OpFinding, wire.OpPivot, wire.OpRecords, wire.OpPing}, op) {
+		if !slices.Contains([]string{wire.OpFindingsLs, wire.OpFinding, wire.OpPivot, wire.OpRecords, wire.OpModelLs, wire.OpPing}, op) {
 			t.Fatalf("the served mirror sent a mutating op: %v", c.ops())
 		}
 	}

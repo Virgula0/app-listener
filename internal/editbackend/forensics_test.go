@@ -3,11 +3,15 @@ package editbackend
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -92,5 +96,80 @@ func TestMessageLine_FitsAMaxFrameReply(t *testing.T) {
 	if err := newReaderSize(&line, MaxMessageLine).Read(&m); err != nil || m.Forensics == nil ||
 		len(m.Forensics.Notes) != len(resp.Notes) {
 		t.Fatalf("read back: %v", err)
+	}
+}
+
+// jobLink is a backend with one job: its reply comes once it is canceled or release closes.
+type jobLink struct {
+	events            chan Message
+	release, canceled chan struct{}
+	mu                sync.Mutex
+	started           bool
+	early             int
+	sent              *Request
+}
+
+func (l *jobLink) Events() <-chan Message { return l.events }
+
+func (l *jobLink) Call(r *Request) (Message, error) {
+	l.mu.Lock()
+	if r.Op == OpForensicsCancel {
+		defer l.mu.Unlock()
+		if !l.started {
+			l.early++
+			return Message{}, errors.New("nothing is running")
+		}
+		close(l.canceled)
+		return Message{}, nil
+	}
+	l.mu.Unlock()
+	for { // the job starts only once a cancel came too early, if the test wants that
+		l.mu.Lock()
+		if l.early > 0 || l.release != nil {
+			l.started, l.sent = true, r
+			l.mu.Unlock()
+			break
+		}
+		l.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	for i := range 3 {
+		l.events <- Message{Kind: KindProgress, ForensicsProgress: &forensics.Progress{Stage: "fitting", Done: int64(i)}}
+	}
+	select {
+	case <-l.canceled:
+		return Message{}, errors.New("use of closed network connection")
+	case <-l.release:
+		return Message{Forensics: &wire.Response{Notes: []string{"n"}}}, nil
+	}
+}
+
+func TestRunForensicsJob_ProgressThenReply(t *testing.T) {
+	l := &jobLink{events: make(chan Message, 8), release: make(chan struct{}), canceled: make(chan struct{})}
+	close(l.release)
+	var seen []int64
+	resp, err := RunForensicsJob(context.Background(), l, &wire.Request{Op: wire.OpModelTrain},
+		func(p forensics.Progress) { seen = append(seen, p.Done) })
+	if err != nil || len(resp.Notes) != 1 {
+		t.Fatalf("%+v, %v", resp, err)
+	}
+	if l.sent.Op != OpForensicsJob || l.sent.Forensics.Op != wire.OpModelTrain {
+		t.Fatalf("sent %+v", l.sent)
+	}
+	if !slices.Equal(seen, []int64{0, 1, 2}) || len(l.events) != 0 {
+		t.Fatalf("progress %v, %d left for the next job", seen, len(l.events))
+	}
+}
+
+// A cancel that overtakes the job's own request is repeated until the job is there to stop.
+func TestRunForensicsJob_CancelBeforeItStarts(t *testing.T) {
+	l := &jobLink{events: make(chan Message, 8), canceled: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := RunForensicsJob(ctx, l, &wire.Request{Op: wire.OpModelTrain}, func(forensics.Progress) {}); !errors.Is(err, ctx.Err()) || err == nil {
+		t.Fatalf("canceled job: %v", err)
+	}
+	if l.early == 0 {
+		t.Fatal("the cancel was not early: the test shows nothing")
 	}
 }

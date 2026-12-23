@@ -202,6 +202,14 @@ func (s *shell) confirmClose() {
 			}, s.win)
 		return
 	}
+	if s.forensics != nil && s.forensics.jobRunning() {
+		showConfirm("Stop the review or training?", forensicsJobWarning, func(ok bool) {
+			if ok {
+				s.win.Close()
+			}
+		}, s.win)
+		return
+	}
 	if !s.running() {
 		s.win.Close()
 		return

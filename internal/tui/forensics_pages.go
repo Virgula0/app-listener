@@ -10,6 +10,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
 type paneKind int
@@ -19,10 +20,15 @@ const (
 	paneTimeline
 	paneExplain
 	paneRecords
+	// The models pages' panes come last: see onModels.
+	paneModels
+	paneDatasets
+	paneReview
+	paneModelText
 )
 
 func (k paneKind) String() string {
-	return [...]string{"lineage", "timeline", "explain", "events"}[k]
+	return [...]string{"lineage", "timeline", "explain", "events", "models", "datasets", "review", "model"}[k]
 }
 
 // fpage is one screen above the findings list: a finding, a pivot, or a list of raw events.
@@ -34,9 +40,17 @@ type fpage struct {
 	tree    *view.Tree
 	events  []view.EventRow
 	explain []explainItem
-	panes   []paneKind
-	pane    int
-	cursor  map[paneKind]int
+	// The models pages: the stored models, the datasets to train on, a review, a model's details (with
+	// the hash its load key takes).
+	models    []wire.ModelRow
+	choices   []view.DatasetChoice
+	review    *modelReview
+	text      []string
+	modelHash string
+
+	panes  []paneKind
+	pane   int
+	cursor map[paneKind]int
 }
 
 // explainItem is a block title (no line) or one explain line.
@@ -113,6 +127,9 @@ func (p *fpage) clampCursor() {
 
 // lines is the current pane as plain display text, one entry per selectable line.
 func (p *fpage) lines() []string {
+	if p.onModels() {
+		return p.modelLines()
+	}
 	switch p.panes[p.pane] {
 	case paneTree:
 		rows := p.treeRows()

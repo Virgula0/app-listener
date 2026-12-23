@@ -16,13 +16,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/recorder"
 )
 
 // Proto is the wire version; both sides refuse a mismatch (GUI and installed binary of different
 // releases).
-const Proto = 5
+const Proto = 6
 
 // MaxLine bounds one JSON line: a write's content (base64, up to MaxWriteBytes) plus framing.
 const MaxLine = 8 << 20
@@ -74,6 +75,10 @@ const (
 	// OpForensics carries one forensics wire frame (the Forensics page) on the AUTHed connection;
 	// the first one turns it into a forensics session for good.
 	OpForensics = "forensics"
+	// OpForensicsJob is a frame that takes minutes (a model review or training): its reply comes when it
+	// ends, other requests are answered meanwhile. OpForensicsCancel stops it.
+	OpForensicsJob    = "forensics_job"
+	OpForensicsCancel = "forensics_cancel"
 )
 
 // Kinds of backend messages: a reply to one request, or an unsolicited event.
@@ -83,7 +88,7 @@ const (
 	KindEvent = "event"
 	// KindEnded: the daemon ended the session (idle timeout, reload, a granted binary changed).
 	KindEnded = "ended"
-	// KindProgress reports a long step of record_apply (an encryption's copy).
+	// KindProgress reports a long step of record_apply (an encryption's copy) or of a forensics job.
 	KindProgress = "progress"
 )
 
@@ -112,7 +117,7 @@ type Request struct {
 	// Trust is trust_confirm / trust_add's lines, each with the content the operator reviewed.
 	Trust    []TrustItem `json:"trust,omitempty"`
 	NoReload bool        `json:"no_reload,omitempty"`
-	// Forensics is OpForensics' frame, relayed as is (the daemon decodes it strictly).
+	// Forensics is OpForensics' and OpForensicsJob's frame, relayed as is (the daemon decodes it strictly).
 	Forensics *wire.Request `json:"forensics,omitempty"`
 }
 
@@ -153,7 +158,8 @@ type Message struct {
 	Trust     []TrustRow `json:"trust,omitempty"`
 	TrustDone *TrustDone `json:"trust_done,omitempty"`
 
-	Forensics *wire.Response `json:"forensics,omitempty"`
+	Forensics         *wire.Response      `json:"forensics,omitempty"`
+	ForensicsProgress *forensics.Progress `json:"forensics_progress,omitempty"`
 }
 
 // Progress is one KindProgress update.

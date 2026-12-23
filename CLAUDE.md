@@ -122,6 +122,9 @@ every change to enforcement paths as security-sensitive:
   `trust` (`backendtrust.go`, core `internal/bintrust`): `trust_list`/`trust_confirm` run pre-AUTH
   because they open only ledger-named lines; `trust_inspect`/`trust_add` take caller-named paths, so
   only after AUTH or with the daemon stopped, and record only inspected lines whose hash still matches.
+  The Forensics page relays an allowlist of frames after AUTH (`backend_forensics.go`: never a dataset
+  write). A review or training is `forensics_job`: a second connection with the password the session
+  proved, beside the request loop, dropped (the daemon then stops the work) on cancel and on EOF.
 - **The daemon self-protects.** It guards its own `/etc/app-listener` config + fscrypt
   key + `binaries.db` (password hash) (`selfguards.go`) and drops to `guard.ModeReadOnly` where appropriate — keep those
   guarantees intact.

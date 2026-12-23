@@ -30,7 +30,7 @@ var (
 const (
 	fDefaultWidth  = 100
 	fDefaultHeight = 30
-	// fChrome: title, banner or blank, tabs, blank above the body; blank, status, help below.
+	// fChrome: title, banner or blank, tabs, blank above the body; job or blank, status, help below.
 	fChrome = 7
 )
 
@@ -59,7 +59,7 @@ func (m *forensicsModel) View() string {
 	}
 	b.WriteString("\n" + m.tabsText() + "\n\n")
 	m.renderBody(&b)
-	b.WriteString("\n" + m.statusText() + "\n")
+	b.WriteString(m.jobText() + "\n" + m.statusText() + "\n")
 	b.WriteString(fTabStyle.Render(m.helpText()))
 	return lipgloss.NewStyle().MaxWidth(w).Render(b.String())
 }
@@ -178,12 +178,14 @@ func (m *forensicsModel) helpText() string {
 	}
 	p := m.page()
 	switch {
+	case p.onModels():
+		return m.modelHelp(p) + quit
 	case p == nil:
 		export := "  e export dataset"
 		if m.s.ReadOnly() {
 			export = ""
 		}
-		return "up/down move  enter open  s sort  / filter  r reload" + export + quit
+		return "up/down move  enter open  s sort  / filter  r reload  m models" + export + quit
 	case p.panes[p.pane] == paneTree:
 		return "enter toggle/drill  space toggle  +/- expand/collapse all  p pivot  tab pane  esc back" + actions + quit
 	case p.panes[p.pane] == paneExplain:

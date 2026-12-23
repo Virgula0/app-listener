@@ -2,12 +2,14 @@ package editprotected
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"net"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -105,4 +107,27 @@ func TestForensicsSession_PingSendsPingFrame(t *testing.T) {
 	require.NoError(t, s.Ping())
 	require.NoError(t, s.Close())
 	require.Equal(t, []*wire.Request{{Op: wire.OpPing}, nil}, <-got)
+}
+
+// A cancel must reach the daemon while a request waits: Close would wait for that request.
+func TestRunForensicsJob_CancelDropsTheConnection(t *testing.T) {
+	d := newJobDaemon()
+	ctx, cancel := context.WithCancel(context.Background())
+	dial := func() (JobSession, error) { return d.dial("pw") }
+	_, err := RunForensicsJob(ctx, dial, &wire.Request{Op: wire.OpModelTrain}, func(forensics.Progress) { cancel() })
+	require.ErrorIs(t, err, context.Canceled)
+	waitClosed(t, d.gone, "the daemon still has its client")
+
+	_, err = RunForensicsJob(ctx, func() (JobSession, error) {
+		t.Error("dialed for a job canceled before it began")
+		return nil, errors.New("no")
+	}, &wire.Request{Op: wire.OpModelTrain}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+
+	done := newJobDaemon()
+	close(done.release)
+	resp, err := RunForensicsJob(context.Background(), func() (JobSession, error) { return done.dial("pw") },
+		&wire.Request{Op: wire.OpModelReview}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"trained"}, resp.Notes)
 }

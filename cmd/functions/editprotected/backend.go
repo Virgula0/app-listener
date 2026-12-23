@@ -90,8 +90,13 @@ var backendOps = map[string]backendOp{
 	editbackend.OpTrustInspect: {[]backendState{stNew, stAuthed, stTrusting}, (*backend).trustInspect},
 	editbackend.OpTrustAdd:     {[]backendState{stTrusting}, (*backend).trustAdd},
 
-	editbackend.OpForensics: {[]backendState{stAuthed, stForensics}, (*backend).forensics},
+	editbackend.OpForensics:       {[]backendState{stAuthed, stForensics}, (*backend).forensics},
+	editbackend.OpForensicsJob:    {[]backendState{stForensics}, (*backend).forensicsJob},
+	editbackend.OpForensicsCancel: {[]backendState{stForensics}, (*backend).forensicsCancel},
 }
+
+// replyLater is an op's answer when its reply is sent once its work is done.
+var replyLater = &editbackend.Message{}
 
 // errSessionEnded: the daemon revoked the live grant; nothing more is written.
 var errSessionEnded = errors.New("the daemon ended the live session (idle timeout or reload) — saves made " +
@@ -120,7 +125,10 @@ type backend struct {
 	inspected []string
 	// fsess is the AUTHed connection once the first forensics frame went out.
 	fsess *ForensicsSession
-	ended atomic.Bool
+	job   *backendJob
+	// dialForensics opens a job's connection; nil: DialForensics.
+	dialForensics func(password string) (*ForensicsSession, error)
+	ended         atomic.Bool
 	// closing: our own cleanup closes the connection, which is not the daemon ending it.
 	closing   atomic.Bool
 	cleanedUp bool
@@ -196,7 +204,9 @@ func (b *backend) serve(in *editbackend.Reader) error {
 			b.send(b.end(req.ID))
 			return nil
 		}
-		b.send(b.handle(&req))
+		if m := b.handle(&req); m != nil {
+			b.send(m)
+		}
 	}
 }
 
@@ -211,6 +221,7 @@ func (b *backend) hello(id uint64) *editbackend.Message {
 	return m
 }
 
+// handle runs req and returns its reply; nil when that comes later (replyLater).
 func (b *backend) handle(req *editbackend.Request) *editbackend.Message {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -230,8 +241,11 @@ func (b *backend) handle(req *editbackend.Request) *editbackend.Message {
 	if err != nil {
 		return reply(err)
 	}
-	if m == nil {
+	switch m {
+	case nil:
 		m = &editbackend.Message{}
+	case replyLater:
+		return nil
 	}
 	m.Kind, m.ID = editbackend.KindReply, req.ID
 	return m

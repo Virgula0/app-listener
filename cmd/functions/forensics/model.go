@@ -4,15 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
-	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/trainer"
+	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -123,17 +120,12 @@ func runModelLs(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(tw, "NAME\tHASH\tDATASET\tTRAINED\tTHRESHOLD\tSTATUS\tFINDINGS %[1]dD\tEXPECTED %[1]dD\n", wire.AlertDays)
 	detail := ""
 	for i := range resp.Models {
-		m := &resp.Models[i]
-		status, expected := "not loaded", "-"
-		if m.Loaded {
-			status = clean(m.State)
-			expected = strconv.FormatFloat(m.Card.ExpectedPerDay*wire.AlertDays, 'f', 0, 64)
-			if m.Detail != "" {
-				detail = fmt.Sprintf("\n%s: %s\n", clean(m.Name), clean(m.Detail))
-			}
+		r := view.ModelRowOf(&resp.Models[i])
+		if r.Detail != "" {
+			detail = fmt.Sprintf("\n%s: %s\n", clean(r.Name), clean(r.Detail))
 		}
-		fmt.Fprintf(tw, "%s\t%.12s\t%s\t%s\t%s\t%s\t%d\t%s\n", clean(m.Name), clean(m.Hash), clean(m.Card.Dataset),
-			m.Created.Local().Format(time.DateTime), doc.PercentileText(m.Card.Threshold), status, m.Alerts, expected)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", clean(r.Name), clean(r.Hash), clean(r.Dataset), r.Trained,
+			r.Threshold, clean(r.Status), r.Findings, r.Expected)
 	}
 	if e := tw.Flush(); e != nil {
 		return e
@@ -155,7 +147,7 @@ func runModelReview(cmd *cobra.Command, args []string) error {
 		return errors.New("the daemon answered without the snapshot")
 	}
 	out := cmd.OutOrStdout()
-	printSnapshot(out, resp.Snapshot)
+	fmt.Fprintln(out, clean(view.SnapshotLine(resp.Snapshot)))
 	printRare(out, "rarest episodes:", resp.Rare)
 	fmt.Fprintf(out, "\nLeave out what should not count as normal: forensics model train %s --%s EPISODE\n",
 		clean(resp.Snapshot.Hash), flagExclude)
@@ -175,23 +167,12 @@ func runModelTrain(cmd *cobra.Command, args []string) error {
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "trained model %s (hash %s)\n", clean(m.Name), clean(m.Hash))
-	printSnapshot(out, resp.Snapshot)
-	fmt.Fprintf(out, "fitted on %d episodes, calibrated on the newest %d, %d excluded\n", m.Card.Fitted, m.Card.HeldOut,
-		len(m.Card.Excluded))
-	fmt.Fprintf(out, "threshold %.5f: about %.1f findings a day expected\n", m.Card.Threshold, m.Card.ExpectedPerDay)
+	fmt.Fprintln(out, clean(view.SnapshotLine(resp.Snapshot)))
+	for _, line := range view.TrainingLines(&m.Card) {
+		fmt.Fprintln(out, line)
+	}
 	printRare(out, "rarest episodes it learned as normal:", resp.Rare)
 	return nil
-}
-
-func printSnapshot(w io.Writer, s *wire.Snapshot) {
-	at := func(ns int64) string { return time.Unix(0, ns).Local().Format(time.DateTime) }
-	collected := time.Duration(s.CollectedSec) * time.Second
-	span := humanSpan(collected)
-	if collected < time.Minute {
-		span = collected.String()
-	}
-	fmt.Fprintf(w, "snapshot %s of dataset %s: %d episodes in %s of collection, %s to %s\n", clean(s.Hash), clean(s.Dataset),
-		s.Episodes, span, at(s.Window.From), at(s.Window.To))
 }
 
 func printRare(w io.Writer, title string, rare []wire.Rare) {
@@ -200,9 +181,9 @@ func printRare(w io.Writer, title string, rare []wire.Rare) {
 	}
 	fmt.Fprintf(w, "\n%s\n", title)
 	for i := range rare {
-		r := &rare[i]
-		fmt.Fprintf(w, "%.4f  %s  %s\n", r.Score, time.Unix(0, r.Start).Local().Format(time.DateTime), clean(r.Episode))
-		fmt.Fprintf(w, "        %s\n", clean(strings.Join(r.Lineage, " > ")))
+		r := view.RareRowOf(&rare[i])
+		fmt.Fprintf(w, "%s  %s  %s\n", r.Score, r.Time, clean(r.Episode))
+		fmt.Fprintf(w, "        %s\n", clean(r.Lineage))
 		for _, why := range r.Reasons {
 			fmt.Fprintf(w, "        - %s\n", clean(why))
 		}

@@ -38,9 +38,11 @@ type Filter struct {
 type Session struct {
 	c        Client
 	readOnly bool
+	jobs     jobs
 }
 
-// NewSession wraps c; readOnly refuses SetVerdict and Export before anything is sent.
+// NewSession wraps c; readOnly refuses every op that writes, renders a report or runs a
+// job, before anything is sent.
 func NewSession(c Client, readOnly bool) *Session { return &Session{c: c, readOnly: readOnly} }
 
 // ReadOnly reports whether verdicts and exports are refused.

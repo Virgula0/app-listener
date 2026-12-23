@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/forensics/store"
+	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
@@ -173,8 +174,8 @@ func runDatasetLs(cmd *cobra.Command, _ []string) error {
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s/%s\t%d\t%d\t%s\t%s\t%s\t%d\n", clean(d.Config.Name), clean(d.ID),
 			datasetStatus(d, resp.Active), d.Created.Local().Format("2006-01-02 15:04"), d.Phase,
-			humanSpan(time.Duration(d.BaselineSec)*time.Second),
-			humanSpan(d.Config.BaselineMax()), d.Segments, d.Rows, humanSize(d.Size), clean(d.Hash), open, d.Pruned)
+			view.Span(time.Duration(d.BaselineSec)*time.Second),
+			view.Span(d.Config.BaselineMax()), d.Segments, d.Rows, humanSize(d.Size), clean(d.Hash), open, d.Pruned)
 	}
 	return tw.Flush()
 }
@@ -266,20 +267,4 @@ func runDatasetRm(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "removed dataset %s\n", clean(args[0]))
 	return nil
-}
-
-// humanSpan is d in days and hours, or hours and minutes under a day ("14d", "1d12h", "2h5m").
-func humanSpan(d time.Duration) string {
-	day := 24 * time.Hour
-	if d >= day {
-		days, rest := d/day, (d%day)/time.Hour
-		if rest == 0 {
-			return strconv.FormatInt(int64(days), 10) + "d"
-		}
-		return strconv.FormatInt(int64(days), 10) + "d" + strconv.FormatInt(int64(rest), 10) + "h"
-	}
-	if d < time.Minute {
-		return "0m"
-	}
-	return strings.TrimSuffix(d.Truncate(time.Minute).String(), "0s")
 }
