@@ -629,8 +629,8 @@ var replays = []struct {
 	{name: "denied", cmd: "cat " + replayKey, denied: "Operation not permitted", want: true},
 	{name: "handle", cmd: replayHandle + " " + replayKey + " /root", denied: "open_by_handle_at: Operation not permitted", want: true},
 	{name: "send", cmd: replayStealer + " send " + replayKey + " 47001"},
-	{name: "child", cmd: replayStealer + " child " + replayKey + " 47001"},
-	{name: "show", cmd: replayStealer + " show " + replayKey + " | wc -c"},
+	{name: "child", cmd: replayStealer + " child " + replayKey + " 47001", want: true},
+	{name: "show", cmd: replayStealer + " show " + replayKey + " | wc -c", want: true},
 }
 
 const replayHandle = "/exploits/open_by_handle_at"

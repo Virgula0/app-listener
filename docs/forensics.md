@@ -469,6 +469,30 @@ the machine: collect a new one and train again. STATUS is one of:
 | `not scoring` | The scorer can't run now. The line below the table says why. The episodes are kept and tried again every minute; what is over 24 hours old by then is skipped, and `model ls` says so. |
 | `unusable` | The stored model or its baseline doesn't verify, or belongs to another feature version. Nothing is scored. Unload it and train again. |
 
+### What the models catch
+
+An integration test (`TestForensics_ModelCatchesReplays`) trains a model on a scripted baseline and
+replays a few attacks against it. In that baseline one whitelisted program reads an SSH key and
+contacts two known endpoints, and an `ls` of the key's directory is denied now and then. In five runs
+out of five:
+
+| Replay | Models | Rules |
+|---|---|---|
+| The baseline's own behavior (control) | silent | silent |
+| The program stages and archives the key, sends it to a new endpoint, and its helper tries to read around the guard | caught | caught |
+| `cat` of the key, denied | caught | silent |
+| `open_by_handle_at` on the key, denied | caught | silent |
+| The program pipes the key to `bash`, which sends it to a known endpoint | caught | caught |
+| The program prints the key | caught | silent |
+| The program sends the key itself to a known endpoint | **missed** | **missed** |
+
+The missed one is the baseline's own sequence with other bytes in it: the same program reads the same
+file and sends to the same endpoint, and what is sent is not recorded. A whitelisted program that
+leaks a secret where it always connects looks normal.
+
+The baseline is half a minute of one program, far more regular than a real machine. Read the table as
+which shapes of activity stand out, not as a detection rate.
+
 ## Features
 
 The models score episodes, not raw events, so each episode is also described
