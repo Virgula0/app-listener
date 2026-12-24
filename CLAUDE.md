@@ -360,7 +360,8 @@ atomically — new guards attach before old ones detach; a broken config keeps t
 one. The daemon keeps the catalog current itself (`catalogrefresh.go`/`catalogwatch.go`):
 inotify hints schedule the guards' re-sync (system binaries, admitted live by
 `AllowReplacement`'s system-file rule — only at names root placed, `ebpf.OpenSystemPlaced`:
-every directory and symlink hop root's, outside user homes) or the shared
+every directory and symlink hop root's, outside user homes; a section's `# reviewed:` comments cap what
+it and the refresh may add, `guard.CapReviewed`) or the shared
 `install.RefreshCatalog` plus an in-process reload (home apps; a new match outside the
 user's home must be root-placed too, `refreshAdmits`), compare-and-swapped against the config it runs. `selfguards.go` makes the daemon guard its own `/etc/app-listener` config + key +
 `binaries.db` (ledger + password hash). When `edit-protected` has a password configured, `control.go` opens the

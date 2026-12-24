@@ -43,6 +43,10 @@ type environment struct {
 	password func() (string, error)
 	dial     func(password string) (session, error)
 	now      func() time.Time
+	// fetchConfig and putConfig are `edit-protected config`'s: the daemon writes only over base.
+	fetchConfig func(password string) ([]byte, error)
+	putConfig   func(password string, base, edited []byte) error
+	confirm     func(question string) (bool, error)
 }
 
 var sys = environment{
@@ -52,6 +56,9 @@ var sys = environment{
 	password:      editprotected.PromptForensicsPassword,
 	dial:          func(password string) (session, error) { return editprotected.DialForensics(password) },
 	now:           time.Now,
+	fetchConfig:   editprotected.FetchConfig,
+	putConfig:     editprotected.PutConfig,
+	confirm:       confirmOnTerminal,
 }
 
 // gate refuses before the password is asked when no daemon could answer.

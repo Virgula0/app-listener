@@ -442,3 +442,72 @@ func TestForensicsModel_GroupsOpenAndClose(t *testing.T) {
 		t.Fatalf("ungrouped to %d lines", len(lines))
 	}
 }
+
+func TestForensicsModel_AppliesRule(t *testing.T) {
+	c := stealerDaemon()
+	f := fStealerFinding()
+	f.SuggestedRule, f.RuleEdits = "node never used it.", []doc.RuleEdit{{Section: "/s", Line: "/usr/bin/node"}}
+	inner := c.reply
+	c.reply = func(req *wire.Request) (*wire.Response, error) {
+		if req.Op == wire.OpFinding {
+			g := *f
+			return &wire.Response{Finding: &g}, nil
+		}
+		return inner(req)
+	}
+	applied, fail := 0, error(nil)
+	opts := ForensicsOptions{Rule: func(edits []doc.RuleEdit) (string, func() error, error) {
+		if len(edits) != 1 || edits[0].Line != "/usr/bin/node" {
+			t.Errorf("edits = %+v", edits)
+		}
+		return "@@ -1 +1 @@\n-\"/usr/bin/node\"\x1b[2J\n", func() error { applied++; return fail }, nil
+	}}
+	m := drive(t, openStealer(t, c, opts), key("a"))
+	if v := viewOf(m); !strings.Contains(v, `-"/usr/bin/node"`) || strings.Contains(v, "\x1b[2J") || applied != 0 {
+		t.Fatalf("the diff is not up for review (applied %d):\n%s", applied, v)
+	}
+	m = drive(t, m, key("esc"))
+	if m = drive(t, m, key("y")); applied != 0 {
+		t.Fatal("applied after going back")
+	}
+	fail = errors.New("the reload failed")
+	m = drive(t, m, key("a"), key("y"))
+	if v := viewOf(m); applied != 1 || !strings.Contains(v, "the reload failed") {
+		t.Fatalf("a failure isn't shown (applied %d):\n%s", applied, v)
+	}
+	fail = nil
+	f.SuggestedRule, f.RuleEdits = "", nil // the daemon's answer from now on
+	m = drive(t, m, key("y"))
+	if v := viewOf(m); applied != 2 || !strings.Contains(v, "reloaded") || strings.Contains(v, "@@ -1") {
+		t.Fatalf("after applying (%d):\n%s", applied, v)
+	}
+	if m = drive(t, m, key("a")); applied != 2 || !strings.Contains(viewOf(m), "no rule") {
+		t.Fatalf("a finding without a proposal:\n%s", viewOf(m))
+	}
+
+	f.SuggestedRule, f.RuleEdits = "node never used it.", []doc.RuleEdit{{Section: "/s", Line: "/usr/bin/node"}}
+	mirror := drive(t, openStealer(t, c, ForensicsOptions{Mirror: true}), key("a"), key("y"))
+	if v := viewOf(mirror); applied != 2 || !strings.Contains(v, "read-only") {
+		t.Fatalf("the mirror (applied %d):\n%s", applied, v)
+	}
+}
+
+func TestForensicsModel_VerdictUpdatesExplain(t *testing.T) {
+	c := stealerDaemon()
+	f := fStealerFinding()
+	f.SuggestedRule = "node never used it."
+	c.reply = func(req *wire.Request) (*wire.Response, error) {
+		g := *f
+		if req.Op == wire.OpVerdict {
+			g.Verdict, g.SuggestedRule = req.Verdict, ""
+		}
+		return &wire.Response{Finding: &g, Findings: []*doc.Finding{&g}}, nil
+	}
+	m := drive(t, openStealer(t, c, ForensicsOptions{}), key("tab"), key("tab"))
+	if !strings.Contains(viewOf(m), "never used it") {
+		t.Fatalf("no proposal:\n%s", viewOf(m))
+	}
+	if m = drive(t, m, key("v"), key("b")); strings.Contains(viewOf(m), "never used it") {
+		t.Fatalf("a proposal the verdict withdrew is still shown:\n%s", viewOf(m))
+	}
+}

@@ -63,6 +63,8 @@ app-listener
 │   ├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
 │   │     [--limit N | --all] [--before ID | --group]
 │   ├── verdict FINDING benign|malicious|ignore-exe|unmarked
+│   ├── suggest FINDING                 the tighter rule a finding suggests
+│   ├── suggest apply FINDING           apply it, after asking
 │   ├── model review DATASET|SNAPSHOT [--top N]
 │   │                                   a baseline's rarest episodes
 │   ├── model train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]... [--attacks both|scripted|verdicts|none]

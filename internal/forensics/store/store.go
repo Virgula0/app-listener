@@ -149,6 +149,21 @@ type Query struct {
 	Limit   int
 }
 
+// HabitQuery asks what Exe did in Dataset's baseline before a wall time (ns).
+type HabitQuery struct {
+	Dataset   string
+	Exe       forensics.InodeKey
+	Resources []string
+	Before    int64
+}
+
+// Habit is the answer: when any activity of the program was first recorded (wall ns, 0 never), and
+// the distinct ops it was not denied on the resources, sorted.
+type Habit struct {
+	First int64
+	Ops   []string
+}
+
 // FindingFilter selects findings for `findings ls`.
 type FindingFilter struct {
 	Dataset string
@@ -232,6 +247,8 @@ type Store interface {
 	Prune(ctx context.Context, dataset string, now time.Time) (removed int, err error)
 
 	Records(ctx context.Context, q Query) ([]forensics.Record, error)
+	// Habit is what a program did in a dataset's baseline before a time.
+	Habit(ctx context.Context, q HabitQuery) (Habit, error)
 	// Volume groups dataset's rows (what fills it), at most top groups per list.
 	Volume(ctx context.Context, dataset string, top int) (Volume, error)
 

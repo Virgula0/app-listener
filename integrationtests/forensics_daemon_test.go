@@ -285,6 +285,11 @@ var (
 // startReplayDaemon starts a collecting daemon (env prepended) guarding /root/.ssh (whitelist: the
 // stealer copy) with an edit-protected password, so the forensics CLI can drive the dataset.
 func (s *IntegrationSuite) startReplayDaemon(env string) (testcontainers.Container, string) {
+	return s.startReplayDaemonOn(env, replayConf, "true")
+}
+
+// startReplayDaemonOn is startReplayDaemon with another daemon.conf, whose files setup makes.
+func (s *IntegrationSuite) startReplayDaemonOn(env, conf, setup string) (testcontainers.Container, string) {
 	hash, err := editprotected.Hash(forwardPassword, editprotected.OriginInstall)
 	s.Require().NoError(err)
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
@@ -299,11 +304,13 @@ func (s *IntegrationSuite) startReplayDaemon(env string) (testcontainers.Contain
 			"head -c 300 /dev/urandom | base64 > " + replayKey + " && chmod 600 " + replayKey + " && " +
 			"head -c 32 /dev/urandom > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key && " +
 			"printf '%s\\n' " + shQuote(hash) + " > /etc/app-listener/edit-auth.hash && chmod 600 /etc/app-listener/edit-auth.hash && " +
-			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + replayConf + "\nEOF"})
+			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + conf + "\nEOF"})
+	code, out = s.exec(c, []string{"sh", "-c", "(" + setup + ") 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
 	s.requireDistinctExes(c, replayStealer, replayHelper)
 	s.confirmConfigBinaries(c)
 	s.startDriver(c)
-	s.launchForensicsDaemon(c, replayConf, env)
+	s.launchForensicsDaemon(c, conf, env)
 	s.Require().Truef(s.awaitLog(c, "edit-protected control socket ready", 20*time.Second),
 		"control socket never came up, log:\n%s", s.readDaemonLog(c))
 	s.Require().Truef(s.awaitLog(c, "11/11 probes/tracepoints attached", 10*time.Second),
@@ -579,6 +586,82 @@ func (s *IntegrationSuite) TestForensics_DetectsStealerReplay() {
 	s.Require().Containsf(readFact, "read "+keySize+" B of "+replayKey, "%+v", exfil.Facts)
 	s.Require().Containsf(contactFact, "connected to "+replayNew+", "+time.Duration(to-from).String()+
 		" after the read of "+replayKey, "%+v", exfil.Facts)
+}
+
+// A finding's rule, applied: the program that never used the folder before is denied there and keeps
+// the one it does use, others still read it, and neither the live admission of catalog binaries nor a
+// catalog refresh undoes it.
+func (s *IntegrationSuite) TestForensics_SuggestedRuleDenies() {
+	const (
+		dir, marker         = "/root/.config/JetBrains", "TOP-SECRET-SUGGEST-61D0"
+		secret              = dir + "/secret"
+		usual               = "/root/vault/usual"
+		thief, keeper, late = "/opt/idea/bin/idea", "/opt/keep/bin/idea", "/opt/late/bin/idea"
+		confFile            = "/etc/app-listener/daemon.conf"
+	)
+	c, dataset := s.startReplayDaemonOn("APPLISTENER_TEST_FORENSICS_MIN_HABIT=2s",
+		"[watch \""+dir+"\"]\nneed_encryption: false\n\""+thief+"\"\n\""+keeper+"\"\n"+
+			"[watch /root/vault]\nneed_encryption: false\n"+thief, // unquoted: not a line the checks below look for
+		"mkdir -p "+dir+" /root/vault /opt/idea/bin /opt/keep/bin && echo usual-content > "+usual+" && "+
+			"printf 'STOLEN|"+marker+"\\n' > "+secret+" && cp "+replayHelper+" "+
+			thief+" && cp "+replayHelper+" "+keeper)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemctl(c) // `install catalog refresh --live` asks it whether the daemon runs
+	s.requireDistinctExes(c, thief, keeper)
+	reads := func(bin string) string {
+		_, out := s.exec(c, []string{"sh", "-c", bin + " show " + secret + " 2>&1"})
+		return out
+	}
+	s.Require().Containsf(reads(keeper), marker, "baseline")
+	readsUsual := func() string {
+		_, out := s.exec(c, []string{"sh", "-c", thief + " show " + usual + " 2>&1"})
+		return out
+	}
+	// The collector keeps only programs that touched a protected folder: this one uses another.
+	s.Require().Containsf(readsUsual(), "usual-content", "baseline")
+	time.Sleep(5 * time.Second)
+	s.forensicsCLI(c, "dataset baseline stop")
+
+	code, out := s.exec(c, []string{"sh", "-c", thief + " steal " + secret + " /tmp/stage " + replayHelper + " 47001 47002 2>&1"})
+	s.Require().Equalf(0, code, "replay: %s", out)
+	time.Sleep(2 * time.Second)
+	s.forensicsCLI(c, "dataset stop")
+	var report doc.DatasetReport
+	s.forensicsCLI(c, "report dataset "+dataset+" --format json -o /tmp/report.json")
+	_, raw := s.exec(c, []string{"cat", "/tmp/report.json"})
+	s.Require().NoErrorf(json.Unmarshal([]byte(raw), &report), "report dataset: %s", raw)
+	exfil := replayFinding(&report, rules.DetectorSecretThenNewEndpoint)
+	s.Require().NotNilf(exfil, "no finding: %s", raw)
+	id := strconv.FormatInt(exfil.ID, 10)
+
+	_, before := s.exec(c, []string{"cat", confFile})
+	shown := s.forensicsCLI(c, "suggest "+id)
+	s.Require().Containsf(shown, "-\""+thief+"\"", "%s", shown)
+	s.Require().NotContainsf(shown, "-\""+keeper+"\"", "%s", shown)
+	_, after := s.exec(c, []string{"cat", confFile})
+	s.Require().Equal(before, after, "showing a rule changed daemon.conf")
+	s.Require().Containsf(reads(thief), marker, "showing a rule changed the policy")
+
+	s.forensicsCLI(c, "suggest apply "+id)
+	s.Require().NotContainsf(reads(thief), marker, "the program still reads the folder:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(reads(keeper), marker, "the other program lost its access:\n%s", s.readDaemonLog(c))
+	s.Require().Containsf(readsUsual(), "usual-content", "the program lost the folder it uses:\n%s", s.readDaemonLog(c))
+	s.Require().Contains(s.readDaemonLog(c), "configuration reloaded")
+
+	// A new match admitted live proves the re-sync went over the same catalog pattern.
+	s.exec(c, []string{"sh", "-c", "mkdir -p /opt/late/bin && cp " + replayHelper + " " + late})
+	ok, out := s.awaitStolen(c, late+" show", secret, marker, 40*time.Second)
+	s.Require().Truef(ok, "control: no live admission: %s\n%s", out, s.readDaemonLog(c))
+	s.Require().NotContainsf(reads(thief), marker, "the live admission brought the program back:\n%s", s.readDaemonLog(c))
+
+	code, out = s.exec(c, []string{"sh", "-c", "/app-listener install catalog refresh --live --yes 2>&1"})
+	s.Require().Equalf(0, code, "refresh: %s", out)
+	_, conf := s.exec(c, []string{"cat", confFile})
+	s.Require().Containsf(conf, "\n\""+late+"\"", "control: the refresh added nothing: %s", conf)
+	s.Require().NotContainsf(conf, "\n\""+thief+"\"", "the refresh brought the line back: %s", conf)
+	s.reloadAndAwait(c)
+	s.Require().NotContainsf(reads(thief), marker, "the program is back after a refresh and a reload")
+	s.Require().Containsf(reads(keeper), marker, "the other program lost its access")
 }
 
 // A guarded tree's reader is reported from its first connect, however soon after the read: the

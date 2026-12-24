@@ -1171,6 +1171,7 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 		guard.WithPinning(pin.prefix(r.Path)),
 		guard.WithBackingDevices(deviceSet),
 		guard.WithSystemPatterns(system),
+		guard.WithReviewed(r.Reviewed),
 		guard.WithVettedKeys(vetted),
 		guard.WithBinaryLinks(links),
 		guard.WithAdmissionCheck(func(rule daemonconfig.BinaryRule, resolved string, f *os.File,

@@ -184,9 +184,14 @@ func (m *forensicsModel) helpText() string {
 		actions = ""
 	}
 	p := m.page()
+	if f := m.findingOf(p); f != nil && len(f.RuleEdits) > 0 && m.opts.Rule != nil {
+		actions += "  a review rule"
+	}
 	switch {
 	case p.onModels():
 		return m.modelHelp(p) + quit
+	case p != nil && p.apply != nil:
+		return "y apply and reload the daemon  esc back" + quit
 	case p == nil:
 		export := "  e export dataset"
 		if m.s.ReadOnly() {

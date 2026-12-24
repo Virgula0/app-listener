@@ -64,7 +64,7 @@ func Explain(f *doc.Finding) []Block {
 		inf = append(inf, Line{Text: text, Evidence: x.Evidence})
 	}
 	if f.SuggestedRule != "" {
-		rule = []Line{{Text: f.SuggestedRule + " (a proposal: review it; it applies only through edit-protected config)"}}
+		rule = []Line{{Text: f.SuggestedRule + " (a proposal: review it, nothing changes until you apply it)"}}
 	}
 	var out []Block
 	for _, b := range []Block{{BlockFacts, facts}, {BlockReasons, why}, {BlockModel, byModel},

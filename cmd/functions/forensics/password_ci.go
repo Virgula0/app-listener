@@ -11,5 +11,6 @@ const testPasswordEnv = "APPLISTENER_TEST_FORENSICS_PASSWORD" //nolint:gosec // 
 func init() {
 	if pw := os.Getenv(testPasswordEnv); pw != "" {
 		sys.password = func() (string, error) { return pw, nil }
+		sys.confirm = func(string) (bool, error) { return true, nil }
 	}
 }

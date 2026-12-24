@@ -533,7 +533,7 @@ func (b *backend) streamEvents(evs <-chan guard.GuardEvent, ended <-chan struct{
 }
 
 // configGet returns daemon.conf: on the authenticated connection the first time, then on a fresh
-// one (the CLI's fetchConfig).
+// one (the CLI's FetchConfig).
 func (b *backend) configGet(*editbackend.Request) (*editbackend.Message, error) {
 	var data []byte
 	var err error
@@ -542,7 +542,7 @@ func (b *backend) configGet(*editbackend.Request) (*editbackend.Message, error) 
 		b.session.End()
 		b.session = nil
 	} else {
-		data, err = fetchConfig(b.password)
+		data, err = FetchConfig(b.password)
 	}
 	if err != nil {
 		return nil, err
@@ -552,7 +552,7 @@ func (b *backend) configGet(*editbackend.Request) (*editbackend.Message, error) 
 }
 
 // configPut is checkAndApply after the GUI's diff and confirmation: written only while daemon.conf
-// still holds Base (putConfig); a stale Base comes back with the current file.
+// still holds Base (PutConfig); a stale Base comes back with the current file.
 func (b *backend) configPut(req *editbackend.Request) (*editbackend.Message, error) {
 	if len(req.Data) > editbackend.MaxWriteBytes {
 		return nil, errors.New("the configuration is too large")
@@ -560,9 +560,9 @@ func (b *backend) configPut(req *editbackend.Request) (*editbackend.Message, err
 	if _, err := daemonconfig.Parse(req.Data); err != nil {
 		return nil, fmt.Errorf("the configuration does not parse: %w", err)
 	}
-	err := putConfig(b.password, req.Base, req.Data)
-	if errors.Is(err, errConfigChanged) {
-		fresh, ferr := fetchConfig(b.password)
+	err := PutConfig(b.password, req.Base, req.Data)
+	if errors.Is(err, ErrConfigChanged) {
+		fresh, ferr := FetchConfig(b.password)
 		if ferr != nil {
 			return nil, ferr
 		}

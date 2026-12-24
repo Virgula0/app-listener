@@ -35,6 +35,7 @@ type Service struct {
 	st     store.Store
 	budget int
 	exeCtx func() features.ExeContext
+	policy *Policy
 }
 
 var _ wire.Handler = (*Service)(nil)
@@ -236,6 +237,9 @@ func (s *Service) finding(ctx context.Context, id int64) (*wire.Response, error)
 	}
 	f, err := s.st.Finding(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.suggest(ctx, f); err != nil {
 		return nil, err
 	}
 	resp := &wire.Response{Finding: f}
@@ -445,6 +449,10 @@ func (s *Service) report(ctx context.Context, req *wire.Request) (*wire.Response
 	default:
 		return nil, refuse("report needs a finding, an episode or a dataset")
 	}
+	if err != nil {
+		return nil, err
+	}
+	err = s.suggest(ctx, f)
 	if err != nil {
 		return nil, err
 	}

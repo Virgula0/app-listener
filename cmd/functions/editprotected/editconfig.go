@@ -14,8 +14,8 @@ import (
 	inst "github.com/Virgula0/app-listener/internal/install"
 )
 
-// errConfigChanged: daemon.conf moved between fetching it and applying the edit.
-var errConfigChanged = errors.New("daemon.conf changed while you were editing it")
+// ErrConfigChanged: daemon.conf moved between fetching it and applying the edit.
+var ErrConfigChanged = errors.New("daemon.conf changed while you were editing it")
 
 // runEditConfig edits the running daemon's daemon.conf: fetch it over the control socket, edit it
 // locally (no connection is held meanwhile: nothing is widened), then send it back. The daemon
@@ -35,7 +35,7 @@ func runEditConfig() error {
 		}
 	}
 
-	base, err := fetchConfig(password)
+	base, err := FetchConfig(password)
 	if err != nil {
 		return err
 	}
@@ -69,8 +69,8 @@ func applyEdit(password string, base *[]byte, edited string, interactive bool) (
 		return true, nil
 	case errors.Is(err, errBackToEditor):
 		return false, nil
-	case errors.Is(err, errConfigChanged):
-		fresh, ferr := fetchConfig(password)
+	case errors.Is(err, ErrConfigChanged):
+		fresh, ferr := FetchConfig(password)
 		if ferr != nil {
 			return true, ferr
 		}
@@ -121,7 +121,7 @@ func checkAndApply(password string, base []byte, edited string, interactive bool
 			return errBackToEditor
 		}
 	}
-	return putConfig(password, base, []byte(edited))
+	return PutConfig(password, base, []byte(edited))
 }
 
 func editAgain(cause error) bool {
@@ -136,7 +136,8 @@ func editAgain(cause error) bool {
 	return again
 }
 
-func fetchConfig(password string) ([]byte, error) {
+// FetchConfig reads the running daemon's daemon.conf over a connection of its own.
+func FetchConfig(password string) ([]byte, error) {
 	session, err := dialLiveSession()
 	if err != nil {
 		return nil, err
@@ -148,9 +149,9 @@ func fetchConfig(password string) ([]byte, error) {
 	return session.Config()
 }
 
-// putConfig sends edited on a fresh connection, only while the daemon's file still holds base
+// PutConfig sends edited on a fresh connection, only while the daemon's file still holds base
 // (the daemon re-checks it before writing).
-func putConfig(password string, base, edited []byte) error {
+func PutConfig(password string, base, edited []byte) error {
 	session, err := dialLiveSession()
 	if err != nil {
 		return err
@@ -164,7 +165,7 @@ func putConfig(password string, base, edited []byte) error {
 		return cerr
 	}
 	if !bytes.Equal(cur, base) {
-		return errConfigChanged
+		return ErrConfigChanged
 	}
 	return session.PutConfig(edited)
 }

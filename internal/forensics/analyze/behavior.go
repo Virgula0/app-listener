@@ -65,7 +65,7 @@ func behaviorOf(recs []forensics.Record) *behavior {
 // looksOutside: r only looked at a file no protected folder holds (libraries, its own config).
 func looksOutside(r *forensics.Record) bool {
 	return r.Kind == forensics.KindFile && r.Resource == "" && r.Outcome != forensics.OutcomeDenied &&
-		slices.Contains([]string{"OPEN", "READ", "STAT", "MMAP"}, r.Op)
+		slices.Contains([]string{opOpen, opRead, opStat, opMmap}, r.Op)
 }
 
 func opOf(r *forensics.Record, typ graph.EdgeType) string {

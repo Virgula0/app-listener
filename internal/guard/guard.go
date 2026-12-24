@@ -309,6 +309,8 @@ type Guard struct {
 	handingOver bool
 	// systemPatterns: WithSystemPatterns.
 	systemPatterns []daemonconfig.BinaryRule
+	// reviewed: WithReviewed.
+	reviewed []daemonconfig.ReviewedLine
 	// vetted: whitelist path -> the inode it was hashed from (binaryKey). Guarded by mu.
 	vetted map[string]GuardInodeKey
 	// held: an fd on each vetted inode not yet written to the maps, so its number can't be freed and
@@ -504,6 +506,14 @@ func (g *Guard) releaseHeldLocked() {
 func WithSystemPatterns(rules []daemonconfig.BinaryRule) GuardOption {
 	return func(g *Guard) {
 		g.systemPatterns = rules
+	}
+}
+
+// WithReviewed limits what WithSystemPatterns may admit to what the user's reviews left
+// (CapReviewed): a re-sync must not bring back a line they removed.
+func WithReviewed(lines []daemonconfig.ReviewedLine) GuardOption {
+	return func(g *Guard) {
+		g.reviewed = lines
 	}
 }
 
@@ -1556,7 +1566,11 @@ func (g *Guard) admitSystemMatches() (int, error) {
 			if known[m] {
 				continue
 			}
-			ok, err := g.admitSystemMatch(m, r.Events)
+			events, ok := CapReviewed(g.reviewed, m, r.Events)
+			if !ok {
+				continue
+			}
+			ok, err := g.admitSystemMatch(m, events)
 			if err != nil {
 				return added, err
 			}

@@ -26,6 +26,9 @@ type ForensicsOptions struct {
 	Finding int64
 	// Export writes a rendered report to path; nil disables export (the served mirror).
 	Export func(path string, data []byte) error
+	// Rule prepares a finding's rule edits: the daemon.conf diff to review and the call that applies
+	// it; nil disables it (the served mirror).
+	Rule func(edits []doc.RuleEdit) (diff string, apply func() error, err error)
 	// Mirror is the served copy: its keys never quit the program.
 	Mirror bool
 	// Banner is shown under the title (the served address and certificate fingerprint).
@@ -157,6 +160,9 @@ func (m *forensicsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case fVerdictMsg:
 		m.pending--
 		m.onVerdict(msg)
+	case fAppliedMsg:
+		m.pending--
+		m.onApplied(msg)
 	case fStatusMsg:
 		m.pending--
 		m.setStatus(msg.text, msg.err)
@@ -214,17 +220,35 @@ func (m *forensicsModel) onVerdict(msg fVerdictMsg) {
 		m.setStatus("", fmt.Errorf("verdict: %w", msg.err))
 		return
 	}
-	m.list.Replace(msg.f)
-	for _, p := range m.pages {
-		if p.finding != nil && p.finding.ID == msg.f.ID {
-			p.finding = msg.f
-		}
-	}
+	m.replaceFinding(msg.f)
 	status := fmt.Sprintf("finding %d marked %s", msg.f.ID, verdictText(msg.f.Verdict))
 	if note := view.VerdictNote(msg.f.Verdict); note != "" {
 		status += ": " + note
 	}
 	m.setStatus(status, nil)
+}
+
+// replaceFinding shows the daemon's new answer for f wherever it is listed or open.
+func (m *forensicsModel) replaceFinding(f *doc.Finding) {
+	m.list.Replace(f)
+	for _, p := range m.pages {
+		if p.finding != nil && p.finding.ID == f.ID {
+			p.finding, p.explain = f, explainItems(f)
+			p.clampCursor()
+		}
+	}
+}
+
+func (m *forensicsModel) onApplied(msg fAppliedMsg) {
+	if msg.err != nil {
+		m.setStatus("", fmt.Errorf("not applied: %w", msg.err))
+		return
+	}
+	m.pages = slices.DeleteFunc(m.pages, func(p *fpage) bool { return p.apply != nil })
+	if msg.f != nil {
+		m.replaceFinding(msg.f)
+	}
+	m.setStatus("applied: the daemon saved daemon.conf and reloaded", nil)
 }
 
 func verdictText(v doc.Verdict) string {
@@ -393,10 +417,21 @@ func (m *forensicsModel) pageKey(p *fpage, k string) tea.Cmd {
 		}
 	case "p":
 		return m.pivotSelected(p)
+	}
+	return m.findingKey(p, k)
+}
+
+// findingKey acts on the finding the page belongs to.
+func (m *forensicsModel) findingKey(p *fpage, k string) tea.Cmd {
+	switch k {
 	case "v":
 		return m.startFindingAction(p, promptVerdict)
 	case "e":
 		return m.startFindingAction(p, promptExport)
+	case "a":
+		return m.reviewRule(p)
+	case "y":
+		return m.applyRule(p)
 	}
 	return nil
 }

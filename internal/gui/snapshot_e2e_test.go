@@ -507,6 +507,13 @@ func snapProtected(t *testing.T, s *shell, link *fakeLink, prefix string) {
 	cv := newConfigView(p, link, []byte("[/home/alice/.ssh]\nmode = whitelist\nbinaries = /usr/bin/ssh\n"))
 	p.show(cv.root)
 	save(t, prefix+"Config.png", s.win)
+	p.openConfig(link, []byte("[watch \"/home/alice/.ssh\"]\nneed_encryption: true\n\"/usr/bin/ssh\"\n\"/usr/bin/node\"\n"),
+		func(conf string) (string, error) {
+			return strings.Replace(conf, "need_encryption: true\n\"/usr/bin/ssh\"\n\"/usr/bin/node\"\n",
+				"# reviewed: \"/usr/bin/node\" none\nneed_encryption: true\n\"/usr/bin/ssh\"\n", 1), nil
+		})
+	save(t, prefix+"Config-Rule.png", s.win)
+	s.win.Canvas().Overlays().Top().Hide()
 	p.show(p.over)
 }
 
@@ -521,6 +528,11 @@ func TestForensicsSnapshots(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				link := newForensicsLink()
 				link.finding = f
+				if len(f.Timeline) < 100 {
+					f.SuggestedRule = "In the 6 days of baseline it was seen in, /usr/bin/node never used /home/alice/.ssh: " +
+						"remove /usr/bin/node in [watch /home/alice/.ssh]. A use rarer than that would be denied too."
+					f.RuleEdits = []doc.RuleEdit{{Section: "/home/alice/.ssh", Line: "/usr/bin/node"}}
+				}
 				s, _ := forensicsShell(t, link)
 				s.app.Settings().SetTheme(&appTheme{variant: v})
 				for _, size := range []fyne.Size{{Width: 860, Height: 600}, {Width: 1258, Height: 792}, {Width: 1280, Height: 820}} {

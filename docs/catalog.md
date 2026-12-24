@@ -169,6 +169,10 @@ retired, since a reload refuses to stop guarding a live tree: the Proton `lib_di
 added (`steamapps/common/Proton*/files/lib`, `compatibilitytools.d`) stay read-only until you stop
 the daemon, delete those lines, and start it again.
 
+A [`# reviewed:`](config-reference.md#reviewed-lines) comment in a section limits what both refreshes, and
+the daemon's admission of newly installed catalog programs, may give the program it names there. That is
+how access you took away with a [suggested rule](forensics.md#suggested-rules) stays away.
+
 Each run logs one line naming the first event that asked for it, for example `catalog refresh
 (/home/alice/.local/share/Steam/steamrt64/pv-runtime/.../pv-adverb (binary written), +9 more
 event(s)): no change`, and a `re-scanned` line only for a section whose text changed. Steam

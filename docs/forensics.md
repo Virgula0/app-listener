@@ -3,8 +3,8 @@
 `app-listener forensics` records what happens around the protected directories into **datasets**
 inside the running daemon, and lists the **findings** the daemon raises from them: which program
 touched a secret, what it ran, where it connected, and what the guard denied. It is detection
-only. Nothing here changes what the guard allows or writes a guard rule; a finding can at most
-suggest a `daemon.conf` change for you to review.
+only: nothing it finds changes what the guard allows. A finding can suggest a tighter `daemon.conf`
+line, which takes effect only when you [review and apply it](#suggested-rules).
 
 This is phase 1 of [issue #139](https://github.com/Virgula0/app-listener/issues/139): collection,
 deterministic rules, findings, verdicts, reports and the interactive `forensics analyze` view
@@ -47,6 +47,8 @@ app-listener forensics
 │     [--limit N | --all] [--before ID | --group]
 │                                          list findings, newest first, or one row per repeated kind
 ├── verdict FINDING benign|malicious|ignore-exe|unmarked
+├── suggest FINDING                        show the tighter whitelist rule a finding suggests
+│   └── apply FINDING                      apply it, after showing it and asking
 ├── model
 │   ├── review DATASET|SNAPSHOT [--top N]  list a baseline's rarest episodes
 │   ├── train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...
@@ -288,6 +290,50 @@ denied (without one, the program behind the first reason), not every program it 
 Verdicts are optional. The [models](#models) learn from the baseline and need no labels. A verdict
 does not keep an episode out of a training: `model train --exclude` does.
 
+### Suggested rules
+
+When a whitelisted program used a protected folder in a way it did not during the baseline, its
+finding suggests taking that access away:
+
+| During the baseline, the program | Suggestion |
+|---|---|
+| used other protected folders, never this section's | Remove its line. |
+| used the section, but not for what the finding shows | Limit its line to the operations it did use. |
+| did the same | None. |
+
+```bash
+sudo app-listener forensics suggest 12         # the rule, and the change to daemon.conf it means
+sudo app-listener forensics suggest apply 12   # the same, then asks and applies it
+```
+
+In `analyze`, press `a` on a finding; in the [window](gui.md#forensics), **Review rule**.
+
+A suggestion only ever takes access away, and nothing changes until you apply it. Applying sends the
+edited file like [`edit-protected config`](edit-protected.md): the daemon writes it only if
+`daemon.conf` is still the one you were shown, reloads, and puts the old file back if the reload fails.
+Before you see it, the edit is checked: every other line must be unchanged, and the result must allow
+less.
+
+It also writes a [`# reviewed:`](config-reference.md#reviewed-lines) comment in the section. Without
+it the next [catalog refresh](catalog.md#catalog-refresh) would put the line back.
+
+**Read it before applying.** The suggestion says how long the baseline it rests on is. Something the
+program does once a month may not be in it, and would be denied afterwards. To undo a change, edit the
+line back with `edit-protected config` and delete the comment.
+
+There is no suggestion when:
+
+- the finding is marked `benign`;
+- the baseline does not hold at least a day of the program. Only programs that touched a protected
+  folder are recorded, so one that ran without ever touching any gets no suggestion. A program updated
+  since is a new one, so this includes every program right after its update;
+- it is the only program the section lists: without it, everything would be denied;
+- the program is not on the whitelist, or the guard denied what it did: there is nothing to take away.
+
+Where the section has `[narrow]`, `[readable]` or `scoped_binary` parts, the suggestion is text only: make
+the change by hand. Multicall programs (uutils) get none. `report finding` includes the suggestion;
+a dataset report does not.
+
 ## Analyze
 
 `analyze` opens the findings in a terminal view over one authenticated session, so the password is
@@ -329,6 +375,7 @@ The view:
 | | `p` | Pivot: all activity of the selected row's node (process, executable, file, resource, endpoint, domain) across the dataset. |
 | Explanation | `enter` on a line | The events the line rests on (its evidence). |
 | Any finding page | `v` | Verdict: `b` benign, `m` malicious, `i` ignore-exe, `u` clear the mark. |
+| | `a` | The change to `daemon.conf` the finding [suggests](#suggested-rules); there, `y` applies it and `esc` leaves it. |
 | | `e` | Export: `FORMAT FILE`, e.g. `html finding-12.html`. Written like `report -o`: root-owned, mode `0600`, a symlink anywhere on the path refused. |
 | | `esc` | Back. `q` quits. |
 

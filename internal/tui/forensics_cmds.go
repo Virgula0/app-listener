@@ -30,6 +30,11 @@ type (
 		f   *doc.Finding
 		err error
 	}
+	// fAppliedMsg: a rule was applied (or not); f is the finding afterwards, nil when it didn't load.
+	fAppliedMsg struct {
+		f   *doc.Finding
+		err error
+	}
 	fStatusMsg struct {
 		text string
 		err  error
@@ -121,6 +126,50 @@ func (m *forensicsModel) setVerdict(id int64, v doc.Verdict) tea.Cmd {
 	return m.begin("saving the verdict", func() tea.Msg {
 		f, err := s.SetVerdict(id, v)
 		return fVerdictMsg{f: f, err: err}
+	})
+}
+
+// reviewRule opens the daemon.conf changes the page's finding proposes.
+func (m *forensicsModel) reviewRule(p *fpage) tea.Cmd {
+	f := m.findingOf(p)
+	switch {
+	case p.apply != nil:
+		return nil
+	case m.opts.Rule == nil:
+		m.setStatus("", view.ErrReadOnly)
+		return nil
+	case f == nil || f.SuggestedRule == "":
+		m.setStatus("", errors.New("no rule is suggested here"))
+		return nil
+	case len(f.RuleEdits) == 0:
+		m.setStatus("", errors.New("this rule is to be made by hand (sudo app-listener edit-protected config)"))
+		return nil
+	}
+	rule, edits, id := m.opts.Rule, f.RuleEdits, f.ID
+	return m.begin("reading the daemon's configuration", func() tea.Msg {
+		diff, apply, err := rule(edits)
+		if err != nil {
+			return fPageMsg{err: err}
+		}
+		return fPageMsg{page: rulePage(id, diff, apply)}
+	})
+}
+
+// applyRule sends the reviewed changes; a second key while they are under way does nothing.
+func (m *forensicsModel) applyRule(p *fpage) tea.Cmd {
+	if p.apply == nil || m.pending > 0 {
+		return nil
+	}
+	s, apply, id := m.s, p.apply, p.ruleOf
+	return m.begin("applying: the daemon rebuilds every guard", func() tea.Msg {
+		if err := apply(); err != nil {
+			return fAppliedMsg{err: err}
+		}
+		f, err := s.Finding(id)
+		if err != nil {
+			f = nil // applied all the same
+		}
+		return fAppliedMsg{f: f}
 	})
 }
 

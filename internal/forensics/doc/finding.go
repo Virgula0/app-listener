@@ -118,8 +118,10 @@ type Finding struct {
 	Facts      []Fact      `json:"facts"`
 	Reasons    []Reason    `json:"reasons"`
 	Inferences []Inference `json:"inferences"`
-	// SuggestedRule is a daemon.conf proposal for review (applied only via CONFIG CAS), "" if none.
-	SuggestedRule string `json:"suggested_rule,omitempty"`
+	// SuggestedRule is a daemon.conf proposal for review, "" if none; RuleEdits is it as edits (none:
+	// to make by hand), applied only via CONFIG CAS. Computed for a response, never stored.
+	SuggestedRule string     `json:"suggested_rule,omitempty"`
+	RuleEdits     []RuleEdit `json:"rule_edits,omitempty"`
 
 	Graph    graph.Graph     `json:"graph"`
 	Timeline []TimelineEntry `json:"timeline"`
@@ -132,6 +134,14 @@ type Finding struct {
 	Features *EpisodeFeatures `json:"features,omitempty"`
 	// Model is the model that judged the episode; nil when none did.
 	Model *ModelScore `json:"model,omitempty"`
+}
+
+// RuleEdit takes access away from one whitelist line of a [watch] section: the events left to it,
+// none removes the line.
+type RuleEdit struct {
+	Section string   `json:"section"`
+	Line    string   `json:"line"`
+	Events  []string `json:"events,omitempty"`
 }
 
 // ModelScore is one stored model's judgment of an episode. The finding's Score is the highest of

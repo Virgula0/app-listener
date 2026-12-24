@@ -39,8 +39,8 @@ var analyzePulse = pulse.New(time.Minute)
 // vars so tests can swap them.
 var (
 	analyzeRun  collector.AnalyzeFunc = analyze.Run
-	newAnalysis                       = func(st store.Store) wire.Handler {
-		return analyze.NewService(st, analyze.WithExeContext(newExeContext))
+	newAnalysis                       = func(st store.Store, uc usecase.DaemonUseCase) wire.Handler {
+		return analyze.NewService(st, analyze.WithExeContext(newExeContext), analyze.WithPolicy(newRulePolicy(uc.Resources)))
 	}
 )
 
@@ -124,7 +124,7 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 	})
 	var analysis wire.Handler
 	if newAnalysis != nil {
-		analysis = newAnalysis(st)
+		analysis = newAnalysis(st, f.uc)
 	}
 	scoring.Restore()
 	f.h = newForensicsRouter(f.coll, analysis, scoring)

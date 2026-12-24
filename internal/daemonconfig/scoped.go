@@ -130,7 +130,8 @@ func materializeScopes(cfg *Config, g *watchGroup) {
 	}
 	for _, scope := range scopes {
 		res := Resource{Path: scope, NeedEncryption: parent.NeedEncryption,
-			EncryptionRoot: parent.EncryptionRootOrPath(), NarrowOf: parent.Path, Scope: true}
+			EncryptionRoot: parent.EncryptionRootOrPath(), NarrowOf: parent.Path, Scope: true,
+			Reviewed: g.reviewed}
 		switch vErr := validateWatchTarget(scope, parent.Path); {
 		case vErr == nil:
 		case narrowInLockedVault(scope, &parent):

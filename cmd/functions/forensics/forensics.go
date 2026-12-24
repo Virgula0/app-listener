@@ -25,7 +25,8 @@ func newShell() *cobra.Command {
 		Short: "Collect activity datasets in the daemon and review its findings",
 		Long: `Record kernel-observed activity around the protected directories into
 datasets inside the running daemon, and review the findings its deterministic
-rules raise. Detection only: nothing here changes what the guard allows.
+rules raise. Detection only: what the guard allows changes only when you apply a
+rule a finding suggests ("suggest apply").
 
 Every subcommand needs the daemon running and the edit-protected password,
 asked on the terminal: forensics data discloses protected paths.`,

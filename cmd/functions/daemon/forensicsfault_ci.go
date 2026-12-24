@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -28,7 +29,16 @@ const (
 	forensicsStartEnv = "APPLISTENER_TEST_FORENSICS_START"
 
 	forensicsScorerEnv = "APPLISTENER_TEST_FORENSICS_SCORER"
+
+	// forensicsHabitEnv is how much baseline a rule proposal needs: the suite can't wait a day.
+	forensicsHabitEnv = "APPLISTENER_TEST_FORENSICS_MIN_HABIT"
 )
+
+func init() {
+	if d, err := time.ParseDuration(os.Getenv(forensicsHabitEnv)); err == nil {
+		minHabit = d
+	}
+}
 
 func injectedForensicsFault(probe string) error {
 	for p := range strings.SplitSeq(os.Getenv(forensicsFaultEnv), ",") {

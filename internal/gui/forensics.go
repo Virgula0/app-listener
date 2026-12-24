@@ -124,7 +124,7 @@ func (p *forensicsPage) view() fyne.CanvasObject {
 			"Forensics data names protected paths, so the daemon shows it only after the edit-protected "+
 				"password. This window runs the installed headless binary (edit-protected --backend), which "+
 				"authenticates and relays each request; the window only shows the answers. Findings are "+
-				"detection only: nothing here changes what the guard allows or denies."))),
+				"detection only: a rule one suggests changes nothing until you review and save it."))),
 	)))
 	// The overview's right inset, clear of the scroll bar.
 	p.inv = container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), p.investigation())

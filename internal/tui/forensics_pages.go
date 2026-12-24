@@ -20,6 +20,7 @@ const (
 	paneTimeline
 	paneExplain
 	paneRecords
+	paneRule
 	// The models pages' panes come last: see onModels.
 	paneModels
 	paneDatasets
@@ -28,7 +29,7 @@ const (
 )
 
 func (k paneKind) String() string {
-	return [...]string{"lineage", "timeline", "explain", "events", "models", "datasets", "review", "model"}[k]
+	return [...]string{"lineage", "timeline", "explain", "events", "daemon.conf changes", "models", "datasets", "review", "model"}[k]
 }
 
 // fpage is one screen above the findings list: a finding, a pivot, or a list of raw events.
@@ -47,6 +48,9 @@ type fpage struct {
 	review    *modelReview
 	text      []string
 	modelHash string
+	// apply sends the rule edits whose diff the page shows, for finding ruleOf.
+	apply  func() error
+	ruleOf int64
 
 	panes  []paneKind
 	pane   int
@@ -60,16 +64,29 @@ type explainItem struct {
 }
 
 func findingPage(f *doc.Finding) *fpage {
-	p := &fpage{title: fmt.Sprintf("finding %d", f.ID), dataset: f.Dataset, finding: f,
+	return &fpage{title: fmt.Sprintf("finding %d", f.ID), dataset: f.Dataset, finding: f,
 		tree: view.NewTree(&f.Graph, f.Episode.Root), events: view.Timeline(f),
-		panes: []paneKind{paneTree, paneTimeline, paneExplain}, cursor: map[paneKind]int{}}
+		explain: explainItems(f), panes: []paneKind{paneTree, paneTimeline, paneExplain}, cursor: map[paneKind]int{}}
+}
+
+func explainItems(f *doc.Finding) []explainItem {
+	var out []explainItem
 	for _, b := range view.Explain(f) {
-		p.explain = append(p.explain, explainItem{title: b.Title})
+		out = append(out, explainItem{title: b.Title})
 		for i := range b.Lines {
-			p.explain = append(p.explain, explainItem{line: &b.Lines[i]})
+			out = append(out, explainItem{line: &b.Lines[i]})
 		}
 	}
-	return p
+	return out
+}
+
+func rulePage(id int64, diff string, apply func() error) *fpage {
+	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
+	for i := range lines {
+		lines[i] = sanitizeTerminalText(lines[i])
+	}
+	return &fpage{title: fmt.Sprintf("rule for finding %d", id), ruleOf: id, apply: apply, text: lines,
+		panes: []paneKind{paneRule}, cursor: map[paneKind]int{}}
 }
 
 func pivotPage(dataset string, res *view.PivotResult) *fpage {
@@ -144,6 +161,8 @@ func (p *fpage) lines() []string {
 			out[i] = explainText(it)
 		}
 		return out
+	case paneRule:
+		return p.text
 	}
 	out := make([]string, len(p.events))
 	for i := range p.events {

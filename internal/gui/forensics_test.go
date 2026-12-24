@@ -512,3 +512,52 @@ func TestForensicsPage_ExportDataset(t *testing.T) {
 		t.Fatalf("export = %q %v", b, err)
 	}
 }
+
+func TestForensicsPage_ReviewRule(t *testing.T) {
+	link := newForensicsLink()
+	dir := t.TempDir()
+	conf := "[watch \"" + dir + "\"]\nneed_encryption: false\n\"/usr/bin/true\"\n\"/usr/bin/false\"\n"
+	link.finding.RuleEdits = []doc.RuleEdit{{Section: dir, Line: "/usr/bin/true"}}
+	s, p := forensicsShell(t, link)
+	openSession(t, s, p)
+	if p.rule == nil || p.rule.Disabled() {
+		t.Fatal("no Review rule button for a finding with a proposal")
+	}
+	editor := newFakeLink(true)
+	editor.conf = conf
+	s.startBackend = func() (backendLink, error) { return editor, nil }
+	p.rule.OnTapped()
+	if s.current != pageProtected {
+		t.Fatalf("page %v is shown", s.current)
+	}
+	confirmOpen(t, s) // the password, asked again: this is another session
+	if ops := editor.ops(); slices.Contains(ops, editbackend.OpConfigPut) || !slices.Contains(ops, editbackend.OpConfigGet) {
+		t.Fatalf("before the diff was confirmed: %v", ops)
+	}
+	confirmOpen(t, s) // the diff
+	put := editor.reqs[len(editor.reqs)-1]
+	if put.Op != editbackend.OpConfigPut || string(put.Base) != conf ||
+		strings.Contains(string(put.Data), "\n\"/usr/bin/true\"") || !strings.Contains(string(put.Data), "\n\"/usr/bin/false\"") {
+		t.Fatalf("sent %s %s", put.Op, put.Data)
+	}
+
+	link.finding.RuleEdits = nil
+	p.showFinding(link.finding)
+	if !p.rule.Disabled() {
+		t.Error("Review rule offered with nothing to review")
+	}
+}
+
+func TestForensicsPage_ReviewRuleRefused(t *testing.T) {
+	link := newForensicsLink()
+	link.finding.RuleEdits = []doc.RuleEdit{{Section: "/nowhere", Line: "/usr/bin/true"}}
+	s, p := forensicsShell(t, link)
+	openSession(t, s, p)
+	editor := newFakeLink(true)
+	s.startBackend = func() (backendLink, error) { return editor, nil }
+	p.rule.OnTapped()
+	confirmOpen(t, s)
+	if s.protect.link != nil || slices.Contains(editor.ops(), editbackend.OpConfigPut) {
+		t.Errorf("a rule that no longer fits left the editor open: %v", editor.ops())
+	}
+}

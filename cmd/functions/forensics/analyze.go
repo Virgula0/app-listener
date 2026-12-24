@@ -14,6 +14,7 @@ import (
 	"github.com/Virgula0/app-listener/cmd/common"
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
 	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/tui"
@@ -39,13 +40,13 @@ func newAnalyzeCmd() *cobra.Command {
 		Short: "Investigate findings interactively, optionally mirrored read-only to a browser",
 		Long: `Open the findings in a terminal view: sort and filter the list, walk a finding's
 lineage tree, pivot on a node, drill into an edge's raw events, read the timeline
-and the explanation with its evidence, mark a verdict and export a report. The
-models page (m) reviews a baseline, trains a model on it, and loads, unloads or
-removes stored ones.
+and the explanation with its evidence, mark a verdict, export a report and review
+the rule a finding suggests (a). The models page (m) reviews a baseline, trains a
+model on it, and loads, unloads or removes stored ones.
 
 --serve mirrors the view to a browser read-only: it can browse but never mark a
-verdict, export or change a model. Outside loopback the mirror is served over TLS only, with
---tls-cert/--tls-key or a generated self-signed certificate whose SHA-256
+verdict, export, apply a rule or change a model. Outside loopback the mirror is
+served over TLS only, with --tls-cert/--tls-key or a generated self-signed certificate whose SHA-256
 fingerprint is printed. The --password for the browser must differ from the
 edit-protected password.`,
 		Example: `  sudo app-listener forensics analyze
@@ -186,7 +187,8 @@ func analyze(cmd *cobra.Command, o *analyzeOptions) error {
 		}
 	}()
 	local := tui.NewForensicsModel(localSession, tui.ForensicsOptions{Dataset: o.dataset, Finding: o.finding,
-		Export: writeExport, Banner: plan.notice})
+		Export: writeExport, Banner: plan.notice,
+		Rule: func(edits []doc.RuleEdit) (string, func() error, error) { return prepareRule(password, edits) }})
 	if !o.serve.Enabled {
 		return ui.run(local)
 	}

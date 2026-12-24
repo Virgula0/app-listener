@@ -21,6 +21,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/view"
+	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/logging"
 )
 
@@ -44,6 +45,7 @@ type findingView struct {
 	verdict    *pill
 	verdicts   []*handButton
 	unmark     *handButton
+	rule       *handButton
 	export     *handButton
 }
 
@@ -66,6 +68,8 @@ func (p *forensicsPage) buildFinding() {
 	}
 	p.unmark = newTextButton("Unmark", func() { p.setVerdict(doc.VerdictNone) })
 	bar.Add(p.unmark)
+	p.rule = newTextButton("Review rule", p.reviewRule)
+	bar.Add(p.rule)
 	p.export = newButton("Export", icon("export"), p.exportDialog)
 	bar.Add(p.export)
 
@@ -146,6 +150,18 @@ func (p *forensicsPage) renderHeader() {
 		enable(b, p.sess != nil && !p.sess.ReadOnly())
 	}
 	enable(p.unmark, p.sess != nil && !p.sess.ReadOnly() && f.Verdict != doc.VerdictNone)
+	enable(p.rule, p.sess != nil && !p.sess.ReadOnly() && len(f.RuleEdits) > 0)
+}
+
+// reviewRule opens the configuration editor (a session of its own, so the password again) with the
+// finding's rule made in it and the diff up for review.
+func (p *forensicsPage) reviewRule() {
+	if p.cur == nil || len(p.cur.RuleEdits) == 0 {
+		return
+	}
+	edits := p.cur.RuleEdits
+	p.s.show(pageProtected)
+	p.s.protect.startConfigWith(func(conf string) (string, error) { return inst.RestrictLines(conf, edits) })
 }
 
 func enable(b *handButton, on bool) {

@@ -283,6 +283,7 @@ over its full width: a tab, the finding you open, a pivot, or the training of a 
 | **Group repeats**: one row per rule and program. Open a group for its findings, **All groups** goes back, **Ungroup** lists every finding again | `forensics findings ls --group` |
 | Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe**, **Unmark** ([what each does](forensics.md#verdicts)) | `forensics verdict N benign\|malicious\|ignore-exe\|unmarked` |
+| **Review rule** ([suggested rules](forensics.md#suggested-rules)): opens the change in [Daemon configuration](#protected), ready to review, which asks for the password again | `forensics suggest N`, `forensics suggest apply N` |
 | **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
 | **Export dataset** beside the tabs: the dataset filtered on, else the first listed finding's (editable) | `forensics report dataset ID --format F -o FILE` |
 
@@ -295,8 +296,8 @@ all the findings the filters select; groups have their own, the most severe firs
 
 - **Overview**: the observed facts, why the finding is unusual (with the history window a "never
   seen" claim rests on), the labelled inferences and any suggested rule. **Evidence** lists the
-  records a line rests on. A suggested rule is only a proposal: apply it through
-  [Daemon configuration](#protected) after review.
+  records a line rests on. A suggested rule is only a proposal: **Review rule** shows the change to
+  `daemon.conf`, and nothing changes until you save it there.
 - **Graph**: the process tree, left to right. Under each process, in time order, is what it touched
   and the processes it started. A box says what happened to one target (`OPEN, READ x17 (at least
   142.3 KiB)`), with a separate red box for what was denied; a target several processes touched has a
