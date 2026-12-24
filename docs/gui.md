@@ -66,7 +66,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Network | `network monitor` and `network guard`. |
 | Protected | `edit-protected`: edit, temporary access, daemon config, password. |
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
-| Forensics | `forensics analyze`, `findings ls`, `verdict` and `report finding` / `report dataset`: investigate the daemon's findings. |
+| Forensics | `forensics analyze`, `findings ls`, `verdict`, `suggest`, `report finding` / `report dataset` and `model`: investigate the daemon's findings, train and load models. Datasets are started and removed from the command line. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
 | Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
@@ -279,13 +279,13 @@ over its full width: a tab, the finding you open, a pivot, or the training of a 
 
 | Action | CLI equivalent |
 |---|---|
-| The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S --dataset D --source S --verdict V` |
+| The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S --dataset DATASET --source S --verdict V` |
 | **Group repeats**: one row per rule and program. Open a group for its findings, **All groups** goes back, **Ungroup** lists every finding again | `forensics findings ls --group` |
 | Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
 | **Benign**, **Malicious**, **Ignore exe**, **Unmark** ([what each does](forensics.md#verdicts)) | `forensics verdict N benign\|malicious\|ignore-exe\|unmarked` |
 | **Review rule** ([suggested rules](forensics.md#suggested-rules)): opens the change in [Daemon configuration](#protected), ready to review, which asks for the password again | `forensics suggest N`, `forensics suggest apply N` |
 | **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
-| **Export dataset** beside the tabs: the dataset filtered on, else the first listed finding's (editable) | `forensics report dataset ID --format F -o FILE` |
+| **Export dataset** beside the tabs: the dataset filtered on, else the first listed finding's (editable, a name or an id) | `forensics report dataset DATASET --format F -o FILE` |
 
 Filters apply as you change them; the two text fields apply on Enter. The executable filter takes the
 executable's `dev:ino` (as the findings show it), never a path: a path names whatever file is there

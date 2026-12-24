@@ -326,6 +326,9 @@ sudo app-listener uninstall --keep-gui
 - Keeps the master key unless `--delete-key` is given. Without the key, any directory still
   encrypted can never be unlocked again, so with directories left encrypted `--delete-key` asks
   once more (default: keep the key).
+- Keeps the [forensics](forensics.md) store, `/var/lib/app-listener/forensics` (root only: it names
+  protected paths). Delete it by hand if you don't want it. After `--delete-key` its datasets can no
+  longer be verified.
 
 The desktop window runs the same uninstall from its Install workspace (see
 [Desktop GUI](gui.md#uninstall)).

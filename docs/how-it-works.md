@@ -131,5 +131,7 @@ sudo app-listener monitor /tmp --serve=0.0.0.0:8080 --user me --password s3cret
 - The local TUI keeps running; the same event stream is shared **read-only** over WebSockets.
 - Binds to loopback (`127.0.0.1:9999`) unless you give an address.
 - `--user` and `--password` (HTTP Basic Auth) are required, and must not be empty.
-- No TLS. Put a reverse proxy in front when binding off-loopback.
+- No TLS. Put a reverse proxy in front when binding off-loopback. The exception is
+  [`forensics analyze --serve`](forensics.md#browser-mirror), which has TLS and requires it
+  off-loopback.
 - Mutually exclusive with `--headless`.

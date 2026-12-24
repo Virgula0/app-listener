@@ -51,18 +51,18 @@ app-listener
 │   ├── list
 │   └── add PATH...
 ├── forensics                           record and review activity   forensics.md
-│   ├── dataset start [--name N] [--retention D] [--baseline-max D]
+│   ├── dataset start NAME [--retention D] [--baseline-max D]
 │   ├── dataset baseline stop           end the baseline, keep collecting
 │   ├── dataset baseline restart        record the baseline again
 │   ├── dataset stop                    seal the current segment
-│   ├── dataset resume ID               append a segment, same phase
+│   ├── dataset resume DATASET          append a segment, same phase
 │   ├── dataset ls                      with each dataset's status
-│   ├── dataset stats ID [--top N]      what fills a dataset
-│   ├── dataset rm ID
-│   ├── analyze [--dataset D] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
-│   ├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
+│   ├── dataset stats DATASET [--top N] what fills a dataset
+│   ├── dataset rm DATASET
+│   ├── analyze [--dataset DATASET] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
+│   ├── findings ls [--since T] [--severity S] [--dataset DATASET] [--source S] [--verdict V]
 │   │     [--limit N | --all] [--before ID | --group]
-│   ├── verdict FINDING benign|malicious|ignore-exe|unmarked
+│   ├── verdict FINDING[,FINDING|START..END] benign|malicious|ignore-exe|unmarked
 │   ├── suggest FINDING                 the tighter rule a finding suggests
 │   ├── suggest apply FINDING           apply it, after asking
 │   ├── model review DATASET|SNAPSHOT [--top N]
@@ -73,8 +73,8 @@ app-listener
 │   ├── model unload MODEL
 │   ├── model rm MODEL
 │   ├── report finding ID --format F -o FILE
-│   ├── report episode ID --dataset D --format F -o FILE
-│   └── report dataset ID --format F -o FILE
+│   ├── report episode ID --dataset DATASET --format F -o FILE
+│   └── report dataset DATASET --format F -o FILE
 ├── install                             the install wizard           installation.md
 │   ├── binary                          deploy only the binary
 │   ├── catalog refresh [--live]        re-expand the catalog whitelists

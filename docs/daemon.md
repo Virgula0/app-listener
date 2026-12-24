@@ -230,8 +230,10 @@ While a dataset collects, one segment is open and the daemon records:
 - network activity of the executables that touched a resource or were denied anywhere, and of what
   their children exec. The network probes attach once per segment and watch these executables by
   the kernel's inode key, added as each is seen: an executable no path names (a `memfd` exec, or
-  one deleted after it started) is watched too. Its socket calls are recorded from the moment the
-  daemon reads the guard event, so a connect issued within that delay can be missed. At most 4096
+  one deleted after it started) is watched too. A process that read a protected
+  file is recorded from its first connect (the guard's own table names it, see below). One that was
+  only denied, or a child, is recorded from the moment the daemon reads that event, so a connect
+  issued within that delay can be missed. At most 4096
   executables per segment (the size the daemon gives the network monitor's table; none is dropped
   to make room, since one re-added later could miss its first connect). A DNS query sent to port 53 is recorded with its
   name (see [forensics](forensics.md#limitations)).

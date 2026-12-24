@@ -6,18 +6,27 @@ touched a secret, what it ran, where it connected, and what the guard denied. It
 only: nothing it finds changes what the guard allows. A finding can suggest a tighter `daemon.conf`
 line, which takes effect only when you [review and apply it](#suggested-rules).
 
-This is phase 1 of [issue #139](https://github.com/Virgula0/app-listener/issues/139): collection,
-deterministic rules, findings, verdicts, reports and the interactive `forensics analyze` view
-(with a read-only browser mirror). The GUI page comes later in phase 1. Of phase 3, this build can
-[train models and score new activity with them](#models), from the command line, `analyze` or the
-[window](gui.md#forensics).
+Its scope is malicious behavior around the **protected** directories: a program that reads a key it
+never read, then sends about that much to a server it never used. Activity that never touches a
+protected resource is not recorded, so malware that leaves them alone raises nothing.
+
+- Built-in [rules](#findings) judge new activity against a recorded [baseline](#baseline-and-detection).
+- [Models](#models) trained on that baseline score what the rules don't describe, and a classifier
+  learns [what attacks look like](#learning-what-attacks-look-like).
+- You review the findings from the command line, in the [`analyze`](#analyze) terminal view (with a
+  read-only browser mirror) or in the [window](gui.md#forensics), mark them, and export
+  [reports](#reports).
 
 ## Requirements
 
 - **Root.** Every subcommand runs as root: `sudo app-listener forensics ...`.
-- **The daemon must be running.** Collection and analysis happen inside it (it already owns the
-  guard event tap, so no second set of probes runs). With the daemon stopped every subcommand is
-  refused before anything else happens.
+- **The daemon must be running.** Collection and analysis happen inside it. Denials and guarded
+  accesses come from the running guards; while a dataset collects, the daemon also attaches the file
+  and network monitors' probes, and detaches them at `stop` (see
+  [Forensics collection](daemon.md#forensics-collection)). With the daemon stopped every subcommand
+  is refused before anything else happens.
+- **For the models, Landlock** active in the kernel (see
+  [compatibility](compatibility.md#kernel-floors-per-mode)). Collection and the rules work without it.
 - **The edit-protected password.** The commands talk to the daemon over its control socket
   (`/run/app-listener-daemon.control`), which exists while the daemon runs with an edit-protected
   password, and authenticate first, because forensics data discloses protected paths. The
@@ -31,27 +40,27 @@ deterministic rules, findings, verdicts, reports and the interactive `forensics 
 ```text
 app-listener forensics
 ├── dataset
-│   ├── start [--name N] [--retention D] [--baseline-max D]
+│   ├── start NAME [--retention D] [--baseline-max D]
 │   │                                      begin collecting a new dataset (baseline first)
 │   ├── baseline
 │   │   ├── stop                           end the baseline, keep collecting in detection
 │   │   └── restart                        go back to recording the baseline
 │   ├── stop                               seal the segment being collected
-│   ├── resume ID                          append a new segment, in the phase it was in
+│   ├── resume DATASET                     append a new segment, in the phase it was in
 │   ├── ls                                 list the datasets, with what each one is doing
-│   ├── stats ID [--top N]                 show what fills a dataset
-│   └── rm ID                              remove a dataset
-├── analyze [--dataset D] [--finding N]   investigate findings interactively
+│   ├── stats DATASET [--top N]            show what fills a dataset
+│   └── rm DATASET                         remove a dataset
+├── analyze [--dataset DATASET] [--finding N]   investigate findings interactively
 │     [--serve[=host:port] --user U --password P [--tls-cert F --tls-key F]]
-├── findings ls [--since T] [--severity S] [--dataset D] [--source S] [--verdict V]
+├── findings ls [--since T] [--severity S] [--dataset DATASET] [--source S] [--verdict V]
 │     [--limit N | --all] [--before ID | --group]
 │                                          list findings, newest first, or one row per repeated kind
-├── verdict FINDING benign|malicious|ignore-exe|unmarked
+├── verdict FINDING[,FINDING|START..END] benign|malicious|ignore-exe|unmarked
 ├── suggest FINDING                        show the tighter whitelist rule a finding suggests
 │   └── apply FINDING                      apply it, after showing it and asking
 ├── model
 │   ├── review DATASET|SNAPSHOT [--top N]  list a baseline's rarest episodes
-│   ├── train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...
+│   ├── train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]... [--attacks both|scripted|verdicts|none]
 │   │                                      learn what is normal from a baseline
 │   ├── ls                                 list the stored models and what the loaded one is doing
 │   ├── load MODEL                         score new activity with a model
@@ -59,9 +68,11 @@ app-listener forensics
 │   └── rm MODEL                           remove a stored model
 └── report
     ├── finding ID --format F -o FILE
-    ├── episode ID --dataset D --format F -o FILE
-    └── dataset ID --format F -o FILE
+    ├── episode ID --dataset DATASET --format F -o FILE
+    └── dataset DATASET --format F -o FILE
 ```
+
+`DATASET` is a dataset's name or its id, everywhere.
 
 ## Datasets
 
@@ -70,7 +81,13 @@ datasets, their events, findings and verdicts. No file is written per dataset. T
 that directory, so not even a root shell can read it while the daemon runs; the commands below are
 the way in.
 
-A dataset has a stable id and is made of **segments**: one per collection run, from `start` or
+A dataset has the name you give it at `start` and an id. The name is required and no two datasets
+share one, so either says which dataset you mean; a name is matched exactly, an id in full. It can't
+be empty, hold control characters or be longer than 256 bytes, and it is free again once its dataset
+is removed. Datasets of a build that didn't check names may have none, or share one: use their id
+(`dataset ls` shows it).
+
+A dataset is made of **segments**: one per collection run, from `start` or
 `resume` to `stop` (or daemon restart), and one more at each phase switch. `stop` and a clean
 daemon shutdown seal the segment with a sha256 hash chained to the previous segment's and an HMAC
 keyed from the daemon's fscrypt key. A sealed segment is never rewritten: `resume` appends a new
@@ -89,13 +106,13 @@ A dataset learns first and judges afterwards. Each segment belongs to one of two
   protected file, raises a finding.
 
 ```bash
-sudo app-listener forensics dataset start --name laptop
+sudo app-listener forensics dataset start laptop
 # ... use the machine normally for a few days ...
 sudo app-listener forensics dataset baseline stop      # findings from now on, still collecting
 sudo app-listener forensics dataset baseline restart   # learn again (a new app, say)
 sudo app-listener forensics dataset baseline stop
 sudo app-listener forensics dataset stop
-sudo app-listener forensics dataset resume 3f2a...     # continues in the phase it stopped in
+sudo app-listener forensics dataset resume laptop      # continues in the phase it stopped in
 ```
 
 `baseline stop` and `baseline restart` need a dataset that is collecting. They seal the current
@@ -123,7 +140,6 @@ it connects.
 
 | Flag | Meaning |
 |---|---|
-| `--name N` | A name for the dataset. `model review` and `model train` accept it. |
 | `--retention D` | How long sealed detection segments are kept: a Go duration (`36h`) or whole days (`90d`). At least one second. Default `90d`. Baseline segments are kept for the dataset's lifetime. |
 | `--baseline-max D` | The baseline's total collection time: a Go duration or whole days. Default `7d`. |
 
@@ -158,14 +174,14 @@ strings (paths, program names, boot ids) are stored once per segment.
 | `interrupted` | The daemon was killed while collecting and has not resumed it yet (a restart resumes the active dataset automatically and seals the interrupted segment first; a killed `stop` stays `interrupted` until the next `start`, `resume` or `rm`). |
 | `stopped` | Nothing is being collected. |
 
-`dataset stats ID` shows what fills a dataset: its rows grouped by kind and op, by program
+`dataset stats DATASET` shows what fills a dataset: its rows grouped by kind and op, by program
 (keyed on the executable's `dev:ino`; the name is one row's, display only) and op, and by resource
 and op, each with its share of the rows. A row may stand for several repeated events (see
 [collection](daemon.md#forensics-collection)). `--top N` sets the groups per table (default 15, at most
 200). It reads the whole dataset, so on a big one it takes a few seconds, and collection queues
 behind it meanwhile.
 
-`dataset rm ID` removes the dataset with its segments, findings and verdicts. It is refused while
+`dataset rm DATASET` removes the dataset with its segments, findings and verdicts. It is refused while
 the dataset is collecting: `stop` it first. An `interrupted` dataset needs no stop: its open
 segment, never sealed, goes with it. It shows a progress bar (records removed of the dataset's
 records) and `ls` shows the dataset as `removing` meanwhile. The records go in batches, so other
@@ -198,7 +214,7 @@ sudo app-listener forensics findings ls --group --verdict unmarked   # what repe
 |---|---|
 | `--since T` | Only findings from this time on: RFC 3339 (`2026-12-18T10:00:00+02:00`), a local date (`2026-12-18`) or a span back from now (`24h`, `7d`). |
 | `--severity S` | Only findings of at least this severity: `low`, `medium`, `high`, `critical`. |
-| `--dataset D` | Only findings of this dataset (its id). |
+| `--dataset D` | Only findings of this dataset (its name or id). One that doesn't exist is an error. |
 | `--source S` | Only findings raised by `rule` or by `model`. |
 | `--verdict V` | Only findings marked `benign`, `malicious` or `ignore-exe`, or the `unmarked` ones. |
 | `--limit N` | How many to list. Default 100. |
@@ -341,12 +357,12 @@ asked once:
 
 ```bash
 sudo app-listener forensics analyze
-sudo app-listener forensics analyze --dataset 3f2a... --finding 12
+sudo app-listener forensics analyze --dataset laptop --finding 12
 ```
 
 | Flag | Meaning |
 |---|---|
-| `--dataset D` | Only list findings of this dataset. |
+| `--dataset D` | Only list findings of this dataset (its name or id). |
 | `--finding N` | Open this finding once the view starts. |
 | `--serve[=host:port]` | Also mirror the view to a browser, read-only (bare `--serve`: `127.0.0.1:9999`). Needs `--user` and `--password`. |
 | `--user U`, `--password P` | HTTP Basic Auth for the browser. `P` must differ from the edit-protected password; an equal one is refused. |
@@ -425,15 +441,15 @@ sudo app-listener forensics analyze --serve=192.168.1.10:9999 --user alice --pas
 
 ```bash
 sudo app-listener forensics report finding 12 --format html -o finding-12.html
-sudo app-listener forensics report episode 'BOOT:4121:88123#5730' --dataset 3f2a... --format json -o ep.json
-sudo app-listener forensics report dataset 3f2a... --format csv -o dataset.csv
+sudo app-listener forensics report episode 'BOOT:4121:88123#5730' --dataset laptop --format json -o ep.json
+sudo app-listener forensics report dataset laptop --format csv -o dataset.csv
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--format F` | `html` (self-contained: responsive navigable graph with pan, zoom and edge/node inspection, timeline, dynamically collapsible large list sections and full tables), `json` and `yaml` (the full document), `csv` (a finding's events and edges tables; a dataset's dataset, segment, finding, lineage, fact, reason and note tables). Required. |
 | `-o, --output FILE` | Where to write the report. Required. |
-| `--dataset D` | `episode` only: the dataset the episode belongs to. Required. |
+| `--dataset D` | `episode` only: the dataset the episode belongs to (its name or id). Required. |
 
 An episode id is in a finding's json, yaml or html report. Every format is built from the same
 document, so no two of them can state different things.
@@ -477,8 +493,7 @@ sudo app-listener forensics model load laptop-1             # score new activity
 
 A **snapshot** is a dataset up to one sealed segment, named by that segment's hash (or at least its
 first 8 digits; `dataset ls` shows the newest one's). A dataset's name or id stands for its newest
-sealed segment: `review` and `train` print the hash they used, and the model keeps it. If two datasets
-share a name, use the id. A dataset that goes on collecting seals new segments, so to train on exactly
+sealed segment: `review` and `train` print the hash they used, and the model keeps it. A dataset that goes on collecting seals new segments, so to train on exactly
 what you reviewed, pass the hash `review` printed.
 
 Only the snapshot's baseline segments are used. End the baseline or stop the dataset first: a segment
