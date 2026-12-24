@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/backups"
+	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	"github.com/Virgula0/app-listener/internal/guard"
 	inst "github.com/Virgula0/app-listener/internal/install"
@@ -31,11 +32,16 @@ var deleteKeyFlag bool
 // keepGUIFlag leaves the desktop build (systemd.GUIBinaryPath) installed.
 var keepGUIFlag bool
 
+// forensicsTooFlag deletes the forensics store without the question at the end.
+var forensicsTooFlag bool
+
 func init() {
 	UninstallCmd.Flags().BoolVar(&deleteKeyFlag, "delete-key", false,
 		"Also delete the fscrypt master key (without it, directories left encrypted can never be unlocked)")
 	UninstallCmd.Flags().BoolVar(&keepGUIFlag, "keep-gui", false,
 		"Keep the desktop build (/usr/local/sbin/app-listener-gui) and its PATH symlink")
+	UninstallCmd.Flags().BoolVar(&forensicsTooFlag, "forensics-too", false,
+		"Also delete the forensics data (datasets, findings, models) without asking")
 }
 
 var UninstallCmd = &cobra.Command{
@@ -44,21 +50,22 @@ var UninstallCmd = &cobra.Command{
 	Long: `Revert what install did. Refused while the daemon runs. It re-scans the catalog
 for encrypted directories, checks each unlocks with the master key, decrypts
 the ones you pick, then removes the service, binaries and config, and offers
-to remove the ssh-agent setup and the migration backups. The master key is
-kept unless --delete-key.`,
+to remove the ssh-agent setup, the forensics data and the migration backups.
+The master key is kept unless --delete-key. --forensics-too deletes the
+forensics data without asking.`,
 	Args: cobra.NoArgs,
 	RunE: runUninstall,
 }
 
 // runUninstall drives the whole uninstall flow.
 func runUninstall(cmd *cobra.Command, args []string) error {
-	return run(Request{DeleteKey: deleteKeyFlag, KeepGUI: keepGUIFlag})
+	return run(Request{DeleteKey: deleteKeyFlag, KeepGUI: keepGUIFlag, ForensicsToo: forensicsTooFlag})
 }
 
-// Request is one uninstall: the --delete-key and --keep-gui choices. Facultatives runs
-// `uninstall facultatives` instead, which leaves the rest of the install (and the daemon) alone.
+// Request is one uninstall: the --delete-key, --keep-gui and --forensics-too choices. Facultatives
+// runs `uninstall facultatives` instead, which leaves the rest of the install (and the daemon) alone.
 type Request struct {
-	DeleteKey, KeepGUI, Facultatives bool
+	DeleteKey, KeepGUI, ForensicsToo, Facultatives bool
 }
 
 var runMu sync.Mutex
@@ -140,14 +147,9 @@ func uninstallAll(req Request) error {
 		log.Infof("keeping the fscrypt master key at %s (pass --delete-key to remove it)", fscrypt.MasterKeyFile)
 	}
 
-	wizard.Stage("Cleaning up backups")
-	if err := offerBackupCleanup(cleanup.backups); err != nil {
+	if err := cleanup.offer(req.ForensicsToo); err != nil {
 		return err
 	}
-	if err := offerLeftoverCleanup(cleanup.leftovers); err != nil {
-		return err
-	}
-
 	log.Info("uninstall complete")
 	return nil
 }
@@ -188,6 +190,18 @@ func offerBackupCleanup(entries []backups.Backup) error {
 type cleanupCandidates struct {
 	backups   []backups.Backup
 	leftovers []string
+}
+
+func (c cleanupCandidates) offer(forensicsToo bool) error {
+	wizard.Stage("Cleaning up the forensics data")
+	if err := offerForensicsCleanup(forensics.Dir, forensicsToo); err != nil {
+		return err
+	}
+	wizard.Stage("Cleaning up backups")
+	if err := offerBackupCleanup(c.backups); err != nil {
+		return err
+	}
+	return offerLeftoverCleanup(c.leftovers)
 }
 
 func findCleanup() (cleanupCandidates, error) {

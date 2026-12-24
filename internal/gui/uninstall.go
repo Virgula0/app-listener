@@ -18,16 +18,17 @@ import (
 // uninstallCard is the Install page's `uninstall` entry. It runs on the page's run view, so it
 // excludes installer and updater runs like they exclude each other.
 type uninstallCard struct {
-	keepGUI, deleteKey *handCheck
-	btn                *handButton
-	note               *widget.Label
-	box                *fyne.Container
+	keepGUI, deleteKey, forensicsToo *handCheck
+	btn                              *handButton
+	note                             *widget.Label
+	box                              *fyne.Container
 }
 
 func (p *installPage) uninstallCard() fyne.CanvasObject {
 	u := &p.uninst
 	u.keepGUI = newCheck("Keep the desktop build (app-listener-gui)", nil)
 	u.deleteKey = newCheck("Also delete the fscrypt master key", nil)
+	u.forensicsToo = newCheck("Also delete the forensics data", nil)
 	u.btn = newButton("Uninstall", icon("trash"), p.confirmUninstall)
 	u.btn.Importance = widget.DangerImportance
 	u.note = warnText()
@@ -44,12 +45,14 @@ func (p *installPage) uninstallCard() fyne.CanvasObject {
 			"deleted. Then the facultatives (the ssh-agent unit, the Bun redirect, Claude Code's managed "+
 			"settings, the browsers' file:// block; the ssh-agent unit is asked first), the daemon unit, the "+
 			"binary, daemon.conf, the binary ledger and password and the daemon's state files are removed. At "+
-			"the end the migration backups, and any encrypted original that couldn't be deleted "+
+			"the end the forensics data, the migration backups, and any encrypted original that couldn't be deleted "+
 			"(.app_listener.ciphertext), are offered for deletion. Refused while the daemon runs."),
 		u.keepGUI, mutedText("Removing it deletes "+systemd.GUIBinaryPath+"; this window keeps running until "+
 			"you close it."),
 		u.deleteKey, mutedText("--delete-key. Without the key, any folder left encrypted can never be unlocked "+
 			"again: keeping a folder encrypted asks once more before the key goes."),
+		u.forensicsToo, mutedText("--forensics-too. Every dataset, finding, verdict and trained model. Left "+
+			"unticked, the uninstall asks at the end."),
 		u.note, container.NewHBox(u.btn))
 	return newPanel(u.box)
 }
@@ -104,7 +107,7 @@ func (p *installPage) renderUninstall() {
 
 func (p *installPage) confirmUninstall() {
 	u := &p.uninst
-	req := UninstallRequest{DeleteKey: u.deleteKey.Checked, KeepGUI: u.keepGUI.Checked}
+	req := UninstallRequest{DeleteKey: u.deleteKey.Checked, KeepGUI: u.keepGUI.Checked, ForensicsToo: u.forensicsToo.Checked}
 	lines := []string{"Every protected folder loses its guard. Encrypted folders are asked about one by one."}
 	if req.DeleteKey {
 		lines = append(lines, "The fscrypt master key is DELETED at the end.")
@@ -115,6 +118,9 @@ func (p *installPage) confirmUninstall() {
 		lines = append(lines, "The desktop build is kept.")
 	} else {
 		lines = append(lines, "The desktop build is removed.")
+	}
+	if req.ForensicsToo {
+		lines = append(lines, "The forensics data is DELETED.")
 	}
 	showConfirm("Uninstall app-listener?", strings.Join(lines, "\n"), func(ok bool) {
 		if ok {
