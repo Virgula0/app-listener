@@ -6,6 +6,7 @@ package install
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,6 +146,10 @@ type CandidateDir struct {
 	// daemon applies every entry's rules to each whitelisted binary of that basename (or symlink
 	// target's), in any section: a rule only refuses more, so a name picks it; identity stays the inode.
 	LaunchRules map[string][]daemonconfig.LaunchRule
+	// OwnMounts: the entry's binaries (Whitelist, LibDirWriters) run in a container the app builds in
+	// a user namespace, which marks any other whitelisted launch (LaunchRule.OwnMounts). It loosens,
+	// and by basename: never set it for a name that prints a secret on request.
+	OwnMounts bool
 }
 
 // jetbrainsLauncherNames are the basenames of the JetBrains IDEs' native launchers (bin/<name>; Android
@@ -264,9 +269,27 @@ var catalogLaunchRules = func() map[string][]daemonconfig.LaunchRule {
 	return m
 }()
 
+// ownMountsNames are the basename patterns of every OwnMounts entry's binaries.
+var ownMountsNames = func() []string {
+	var out []string
+	for i := range Catalog {
+		if c := &Catalog[i]; c.OwnMounts {
+			for _, p := range slices.Concat(slices.Collect(maps.Keys(c.Whitelist)), c.LibDirWriters) {
+				out = append(out, filepath.Base(p))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}()
+
 // CatalogLaunchRules returns a copy of the catalog's launch rules for a whitelisted binary named name.
 func CatalogLaunchRules(name string) []daemonconfig.LaunchRule {
-	return slices.Clone(catalogLaunchRules[name])
+	rules := slices.Clone(catalogLaunchRules[name])
+	if slices.ContainsFunc(ownMountsNames, func(p string) bool { ok, _ := filepath.Match(p, name); return ok }) {
+		rules = append(rules, daemonconfig.LaunchRule{OwnMounts: true})
+	}
+	return rules
 }
 
 // BunTmpRelDir is the home-relative shared directory Bun launchers redirect $TMPDIR to, so a Bun
@@ -1004,6 +1027,7 @@ var Catalog = []CandidateDir{
 		Readable: map[string]map[string][]string{
 			"virtualgamepadinfo.txt": {"steam": nil},
 		},
+		OwnMounts: true, // the client and its helpers run in pressure-vessel's container
 		// Steam loads hundreds of libraries that aren't root-owned (so none is auto-trusted): its
 		// shipped runtime (ubuntu12_*, linux64) and the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may
 		// write), which makes them safe to load and blocks planting an LD_PRELOAD payload.

@@ -15,6 +15,13 @@ binary with arguments of its choosing gets whatever that binary prints.
 (`gh auth token`, `aws configure export-credentials`, `gpg --export-secret-keys`), but they are a
 tripwire: a CLI has more ways to print a secret than any list names.
 
+A whitelisted program run in a mount namespace or `chroot` its caller made in a user namespace is
+refused the secret ([launch rules](binary-trust.md#launch-rules)). Not covered: Steam's own
+programs, which run in such a container; a process that was already in such a `chroot`, without a
+mount namespace of its own, when the daemon started; a binary admitted by
+[`edit-protected forward`](edit-protected.md) for the length of its session; and a FUSE file system,
+which any user may mount without a user namespace, but only over a directory they own.
+
 Programs that read a configuration file can disclose too: `ssh` and `sshd` print each line of a
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
 by root, the routes to a config of the caller's choosing, and `ssh -E`, which appends `ssh`'s log
@@ -290,7 +297,9 @@ least-privilege hint.
 - **Process inspection.** Programs outside a resource's whitelist can't read `/proc/<pid>` of a
   process that read protected content. Screen-sharing portals are allowed by default through
   [`[inspectors]`](config-reference.md#inspectors); other tools may break silently (see
-  [Troubleshooting](troubleshooting.md#an-app-breaks-and-nothing-is-logged)).
+  [Troubleshooting](troubleshooting.md#an-app-breaks-and-nothing-is-logged)). Recent kernels let a
+  process with `CAP_PERFMON` or `CAP_SYS_ADMIN` (root) read `environ` and `maps` all the same: the
+  denial is logged, but the read goes through. Memory (`mem`, `ptrace`) stays refused to root too.
 - **No core dumps.** A whitelisted program, or any process that read protected content, dies of
   its crash signal without a core file, and `systemd-coredump` gets nothing
   ([details](daemon.md#core-dumps)). A secret-free program still dumps. The daemon itself never
@@ -342,6 +351,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `codex` | Run as `apply_patch` or `applypatch`, `--codex-run-as-apply-patch`, `--codex-run-as-fs-helper`, `app-server`, `exec-server`, `remote-control`: the Codex IDE extension and desktop app, which drive `codex app-server` | `codex` is also its own patch tool and a file helper, which copy or print any file it reads; its servers serve any file to their client | Use the TUI or `codex exec`; run the app server only with the daemon stopped |
 | VS Code (and forks), JetBrains IDEs, Discord, Insomnia, `gnome-keyring-daemon` | `HOME`, `XDG_CONFIG_HOME` or `XDG_DATA_HOME` set to another directory than the user's own; JetBrains' `XDG_CACHE_HOME`; VS Code's `VSCODE_EXTENSIONS`, `VSCODE_PORTABLE`, `VSCODE_APPDATA` | The app would load extensions, plugins, vmoptions, a startup script or modules from its caller's directory; the keyring would keep new secrets there | Keep the defaults; a user added after the daemon started needs `systemctl reload app-listener-daemon` |
 | JetBrains IDEs, Sublime Text, `pi`, `opencode`, `codex` | `installPlugins`, `installFrontendPlugins`, `ideScript`, `mcpServer`, `inspect`, `qodana`, `duplocate`, `dump-shared-index`, the remote development hosts (`remoteDevHost`, `serverMode`, `splitMode`, `cwmHost`); `subl --command`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE, run commands from Sublime's palette; keep these in the app's own config |
+| Every whitelisted program but Steam's | Running in a user's own mount namespace or `chroot`: `bwrap`, `unshare -U -m`, a rootless container, a `systemd --user` unit with `PrivateTmp=` and the like, a sandboxed shell of an AI agent, a NixOS FHS environment | The caller mounts what it likes over `/etc/ssh`, `/etc/ssl` or any other path, so the program would run on its configuration: `ssh` prints the key a config includes | Run the program outside the sandbox |
 | Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
 
 ## Forensics

@@ -1339,6 +1339,38 @@ func TestCatalogSteamDebugInputs(t *testing.T) {
 	}
 }
 
+// Steam's own programs run in a container it builds in a user namespace; nothing else that prints a
+// secret may share the exemption, which goes by basename.
+func TestCatalogOwnMountsIsSteamsOnly(t *testing.T) {
+	exempt := func(name string) bool {
+		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool { return r.OwnMounts })
+	}
+	for _, name := range []string{"steam", "steamwebhelper", "gameoverlayui", "lsof", "pressure-vessel-wrap", "pv-adverb",
+		"srt-bwrap", "x86_64-linux-gnu-capsule-capture-libs"} {
+		if !exempt(name) {
+			t.Errorf("%s would be refused in Steam's container", name)
+		}
+	}
+	steam := catalogEntry(t, "Steam")
+	for i := range Catalog {
+		for p := range Catalog[i].Whitelist {
+			if _, own := steam.Whitelist[p]; !own && Catalog[i].Name != "Steam" && exempt(filepath.Base(p)) {
+				t.Errorf("%s: %s is exempt", Catalog[i].Name, p)
+			}
+		}
+		for name := range Catalog[i].LaunchRules {
+			if name != "steam" && exempt(name) {
+				t.Errorf("%s: %s has launch rules and is exempt", Catalog[i].Name, name)
+			}
+		}
+	}
+	for _, name := range []string{"", "bash", "ssh", "steam.sh", "xsteam", "pv", "srt"} {
+		if exempt(name) {
+			t.Errorf("%q is exempt", name)
+		}
+	}
+}
+
 // Every browser's main binary carries its profile anchors: bare names that fit the kernel's key.
 func TestCatalogBrowserProfileAnchors(t *testing.T) {
 	for name, want := range map[string]string{"firefox": "user.js", "firefox-bin": "user.js", "chrome": "SingletonLock",

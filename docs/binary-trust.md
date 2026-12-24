@@ -356,6 +356,17 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   `/etc/pki/tls/certs`), as does one you add with [`allow_env`](config-reference.md#allow_env), when only root decides what the path
   holds. For `NODE_EXTRA_CA_CERTS` only the first four bundles fit the rule's 63-byte key.
   A match logs the variable's name only, never its value.
+- Every whitelisted binary, run where its caller decides what root's files are. Any user may make a
+  user namespace and be root in it, so without the rule `unshare -U -r -m` with a file system of
+  their own mounted over `/etc/ssh` would have `ssh` read their configuration, and print the key it
+  includes. Two cases, matched whatever the arguments: a mount namespace made inside a user
+  namespace (`word=mount-namespace`; `unshare -m` with `-U`, `bwrap`, a rootless container, a
+  `systemd --user` unit with `PrivateTmp=` or `ProtectSystem=`), and, in a user namespace, a root
+  directory other than the host's (`word=chroot`). A process already in such a mount namespace when
+  the daemon starts is refused at its first guarded file. A user namespace alone passes (a browser
+  makes one for its sandboxed processes), and so does a mount namespace root made (a system
+  service's `PrivateTmp=`, `snap`). The Steam client and its helpers are exempt from the first
+  case, by file name: they run in a container Steam builds itself.
 
 A rule's words match in order anywhere in the arguments, with anything between them, so a flag's
 value can't split them (`gh auth --hostname x token`). Add your own with

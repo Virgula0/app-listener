@@ -35,6 +35,9 @@ type LaunchRule struct {
 	// SSH_AUTH_SOCK). A value no allowed one matches doesn't mark the launch: the guard judges that
 	// process's dial to it as an agent's, which must reach a guarded socket (env_dial.h).
 	Dial bool
+	// OwnMounts (catalog only): not a rule but an exemption. The app runs in a container it builds
+	// itself, so a mount namespace a user made doesn't mark its launch.
+	OwnMounts bool
 }
 
 // ShortOpts (catalog only): getopt letters refused anywhere in an option cluster before one of
@@ -58,7 +61,7 @@ const (
 func (r *LaunchRule) Same(o *LaunchRule) bool {
 	return r.Path == o.Path && r.Env == o.Env && r.Warn == o.Warn && r.Profile == o.Profile &&
 		r.Argv0 == o.Argv0 && r.Keyword == o.Keyword && r.FoldCase == o.FoldCase && r.EitherDash == o.EitherDash &&
-		r.Dial == o.Dial && slices.Equal(r.Words, o.Words)
+		r.Dial == o.Dial && r.OwnMounts == o.OwnMounts && slices.Equal(r.Words, o.Words)
 }
 
 // applyLaunchRule records `deny_args|warn_args <path> <word>...`, `deny_env|warn_env <path> <NAME>`

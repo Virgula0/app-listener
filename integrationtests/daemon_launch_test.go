@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -640,6 +641,85 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	s.requireDenialLogged(c, "ARGV", "secret")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// A whitelisted program run where its caller decides what root's files are reads no secret: in a mount
+// namespace a user made (a tmpfs over /etc/ssh or /etc/ssl), or chrooted by a user namespace's root:
+// to a directory (a static binary: a loader found there is refused anyway), into another mount
+// namespace whose / is the host's inode, or after its exec through a shared fs_struct. One already
+// waiting in such mounts when the daemon starts is refused too. A user namespace alone moves no file (a browser's sandboxed child),
+// and Steam's client lives in a container it builds itself.
+func (s *IntegrationSuite) TestDaemon_UserMadeFileViewRefused() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	const home = "/home/u1000"
+	const dir, tool, static, steam = home + "/.sec", home + "/bin/tool", home + "/bin/static", home + "/bin/steam"
+	const secret = dir + "/secret"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /exploits /etc/app-listener /etc/ssl " + home + "/bin " + dir})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), tool, 0o755),
+		"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, static, 0o755))
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/shared_fs"), "/exploits/shared_fs", 0o755))
+	code, out := s.exec(c, []string{"sh", "-c", "cp " + tool + " " + steam + " && printf '" + launchMarker + "' > " + secret +
+		" && chown -R 1000:1000 " + dir + " 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	asUser := func(cmd string) string {
+		_, out := s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c", cmd + " 2>&1"})
+		return out
+	}
+	mounted := func(cmd string) string {
+		return "unshare -U -r -m sh -c 'mount -t tmpfs tmpfs /etc/ssl && echo MOUNTED && exec " + cmd + "'"
+	}
+	chrooted := "unshare -U -r chroot " + home + " /bin/static read /.sec/secret"
+	const viaProc = "unshare -U -r -m sh -c 'mount -t tmpfs tmpfs /etc/ssl && : > /etc/ssl/mine && exec sleep 5' & " +
+		"sleep 1; exec 9</proc/$!/root; exec unshare -U -r chroot /proc/self/fd/9 sh -c 'test -e /etc/ssl/mine && exec "
+	refused := map[string]string{
+		"a tmpfs over /etc/ssl":              mounted(tool + " read " + secret),
+		"the user's own uid, in a nested ns": mounted("unshare -U --map-user=1000 --map-group=1000 " + tool + " read " + secret),
+		"a chroot in a user namespace":       chrooted,
+		"a chroot into another mount ns":     viaProc + tool + " read " + secret + "'",
+		"a chroot after the exec":            "unshare -U -r timeout 5 /exploits/shared_fs " + home + " " + tool + " await /.sec/secret",
+	}
+	for what, cmd := range refused {
+		s.Require().Containsf(asUser(cmd), "STOLEN|"+launchMarker, "control, no daemon: %s must reach the file", what)
+	}
+
+	// Reads its file once the daemon is up and tool, launched normally, has made it.
+	const late = dir + "/late"
+	s.capturePID(c, "setpriv --reuid=1000 --regid=1000 --clear-groups nohup "+mounted(tool+" await "+late)+" >/tmp/late.log 2>&1 &")
+	s.startDaemon(c, "[watch "+dir+"]\nneed_encryption: false\n"+tool+"\n"+static+"\n"+steam)
+	check := func(when string) {
+		for what, cmd := range map[string]string{
+			"a normal launch":               tool + " read " + secret,
+			"a user namespace alone":        "unshare -U " + tool + " read " + secret,
+			"a mapped user namespace":       "unshare -U -r " + tool + " read " + secret,
+			"Steam's client in a container": mounted(steam + " read " + secret),
+		} {
+			out := asUser(cmd)
+			s.Require().Containsf(out, "STOLEN|"+launchMarker, "%s: %s must read its resource: %s\ndaemon log:\n%s", when, what,
+				out, s.readDaemonLog(c))
+		}
+		for what, cmd := range refused {
+			s.Require().NotContainsf(asUser(cmd), launchMarker, "%s: %s read the secret\ndaemon log:\n%s", when, what,
+				s.readDaemonLog(c))
+		}
+	}
+	check("at start")
+	s.Require().Contains(s.readDaemonLog(c), "word=mount-namespace")
+	s.Require().Contains(s.readDaemonLog(c), "word=chroot")
+	s.requireDenialLogged(c, "ARGV", "secret")
+
+	s.Require().NotContains(asUser(tool+" write "+late), "denied", "control: tool writes its resource")
+	s.Require().Contains(asUser(tool+" read "+late), "STOLEN|", "control: tool reads what it wrote")
+	time.Sleep(3 * time.Second)
+	_, out = s.exec(c, []string{"cat", "/tmp/late.log"})
+	s.Require().Containsf(out, "MOUNTED", "the early process never ran: %s", out)
+	s.Require().NotContainsf(out, "STOLEN", "a process older than the daemon read the secret:\n%s", s.readDaemonLog(c))
+
+	s.reloadAndAwait(c)
+	check("after a reload")
+	s.exec(c, []string{"sh", "-c", "pkill -f ' await '; pkill -f 'app-listener daemon' || true"})
 }
 
 // A whitelisted browser that locks or opens one of its profile anchors outside every guarded tree

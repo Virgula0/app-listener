@@ -166,6 +166,30 @@ func shortHit(set GuardTrustArgvSet, argv ...string) bool {
 	return false
 }
 
+func TestEncodeLaunchSetOwnMounts(t *testing.T) {
+	own := daemonconfig.LaunchRule{OwnMounts: true}
+	plain, _, plainKey := canonLaunchRules(caEnvRules, nil)
+	exempt, _, exemptKey := canonLaunchRules(append([]daemonconfig.LaunchRule{own}, caEnvRules...), nil)
+	if plainKey == exemptKey {
+		t.Fatal("an exempt binary shares the others' set")
+	}
+	for _, c := range []struct {
+		rules []daemonconfig.LaunchRule
+		want  uint64
+	}{{plain, 0}, {exempt, argvOwnMounts}} {
+		words, set, err := encodeLaunchSet(c.rules, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if set.Flags != c.want || set.Lens != 0 || len(words) != len(caEnvRules) {
+			t.Errorf("flags %d, lens %d, %d words: want flags %d and the CA rules only", set.Flags, set.Lens, len(words), c.want)
+		}
+	}
+	if own.Same(&daemonconfig.LaunchRule{}) {
+		t.Error("Same ignores OwnMounts")
+	}
+}
+
 func TestShortMaskRefusesNonLetters(t *testing.T) {
 	if _, err := shortMask("F-"); err == nil {
 		t.Fatal("a '-' got a bit")

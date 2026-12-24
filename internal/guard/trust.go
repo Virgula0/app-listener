@@ -135,9 +135,25 @@ func NewTrustGuard() (*TrustGuard, error) {
 	if err := spec.LoadAndAssign(&t.objs, &cilium.CollectionOptions{MapReplacements: shared}); err != nil {
 		return nil, fmt.Errorf("loading trust BPF objects: %w", err)
 	}
+	if err := t.recordHostRoot(); err != nil {
+		t.objs.Close()
+		return nil, err
+	}
 	t.mounts = NewMountVouch("trust guard", "daemon", t.objs.GuardVouchedDevs, t.objs.GuardDeadDevs,
 		t.objs.GuardDevSeq)
 	return t, nil
+}
+
+// recordHostRoot fills trust_host_root, which a chroot in a user namespace is compared with.
+func (t *TrustGuard) recordHostRoot() error {
+	dev, ino, err := ebpf.StatInode("/")
+	if err != nil {
+		return fmt.Errorf("trust guard: reading /: %w", err)
+	}
+	if err := t.objs.TrustHostRoot.Put(uint32(0), GuardTrustInodeKey{Dev: dev, Ino: ino}); err != nil {
+		return fmt.Errorf("trust guard: recording /: %w", err)
+	}
+	return nil
 }
 
 // SetTrusted (re)populates guard_trusted_files from resolved binary and library paths. A path that
@@ -633,7 +649,7 @@ func (t *TrustGuard) readLoop() {
 		switch ev.Kind {
 		case trustArgv:
 			logTrustDenied("ARGV", comm+procCaller(ev.PID), ev.PID, ev.UID, matched.label(ev.PID, path),
-				"launched with arguments or env a launch rule denies")
+				"launched with arguments, env or a file system view a launch rule denies")
 		case trustArgvMatch:
 			matched.note(ev.PID, path)
 		case trustProfileMark:
