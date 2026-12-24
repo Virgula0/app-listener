@@ -67,7 +67,7 @@ type GuardEvent struct {
 	// Suspect names why a whitelisted exe's process was denied ("PRELOADED", "LAUNCH", "ARGV"): it runs
 	// code its exe doesn't vouch for (trust_code_suspect). Empty otherwise.
 	Suspect string
-	// Exe is the acting process's exe inode as the kernel judged it; zero for a process gate.
+	// Exe is the acting process's exe inode as the kernel judged it; zero when it has none.
 	Exe GuardInodeKey
 }
 

@@ -121,7 +121,7 @@ func TestLineage_KeepAllBeforeRotation(t *testing.T) {
 	}
 }
 
-// A process-gate denial carries no exe: the process's EXEC record names it (by inode).
+// A denial without an exe is named by the process's EXEC record (by inode).
 func TestLineage_FillsExeOfGateRecord(t *testing.T) {
 	var out sink
 	f := newLineageFilter()

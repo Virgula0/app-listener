@@ -101,8 +101,8 @@ struct guard_event {
 	__u32 blocked;
 	__u32 reason;  // GUARD_REASON_* — how userspace should attribute the event
 	__u32 res_id;  // owning resource; userspace routes the event to that resource's reader
-	// The acting exe's key as the decision saw it (0 for process gates): /proc/<pid>/exe is gone
-	// once a short-lived process exits, before userspace reads the event.
+	// The acting exe's key as the decision saw it (0: no identity): /proc/<pid>/exe is gone once a
+	// short-lived process exits, before userspace reads the event.
 	__u64 exe_dev;
 	__u64 exe_ino;
 	char comm[16];
@@ -848,6 +848,9 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 {
 	if (mode & PTRACE_MODE_NOAUDIT)
 		return -EPERM;
+	// The caller's, never the target's; report only.
+	struct inode_key exe = {};
+	get_current_exe_inode(&exe);
 	struct guard_event *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
 	if (e) {
 		e->pid = bpf_get_current_pid_tgid() >> 32;
@@ -857,8 +860,8 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 		e->blocked = 1;
 		e->reason = reason;
 		e->res_id = res_id;
-		e->exe_dev = 0;
-		e->exe_ino = 0;
+		e->exe_dev = exe.dev;
+		e->exe_ino = exe.ino;
 		e->ktime = bpf_ktime_get_boot_ns();
 		bpf_get_current_comm(e->comm, sizeof(e->comm));
 		e->path[0] = '\0';

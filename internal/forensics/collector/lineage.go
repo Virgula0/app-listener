@@ -60,7 +60,7 @@ func (f *lineageFilter) add(r *forensics.Record, out func(*forensics.Record)) {
 	if r.Kind != forensics.KindLineage {
 		if p := f.lookup(r.Proc); p != nil {
 			if r.Exe.IsZero() {
-				r.Exe = p.exe // process-gate denials carry no exe
+				r.Exe = p.exe
 			}
 			p.tainted = p.tainted || taints(r)
 			f.keep(p, out)

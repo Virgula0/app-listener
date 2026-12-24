@@ -28,7 +28,7 @@ type netWatch struct {
 	watched map[forensics.InodeKey]bool
 	tainted map[uint32]bool
 	// exes is each live process's exe from its FORK or EXEC (kernel-reported), for guard events
-	// that carry none (process-gate denials).
+	// that carry none (a process whose memory is gone).
 	exes     map[uint32]forensics.InodeKey
 	degraded map[string]bool
 	stopped  bool

@@ -17,6 +17,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
 	"github.com/Virgula0/app-listener/internal/forensics/rules"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
+	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
 // Forensics collection fixtures: grep is whitelisted on /protected, sed is not (see forwardSetup).
@@ -31,6 +32,13 @@ const (
 // startForensicsDaemon starts a daemon guarding /protected that begins collecting a dataset at
 // startup (APPLISTENER_TEST_FORENSICS_START, -tags ci), with env prepended to the command.
 func (s *IntegrationSuite) startForensicsDaemon(env string) testcontainers.Container {
+	c := s.forensicsContainer()
+	s.launchForensicsDaemon(c, forensicsConf, env)
+	return c
+}
+
+// forensicsContainer is startForensicsDaemon's container, its daemon not started yet.
+func (s *IntegrationSuite) forensicsContainer() testcontainers.Container {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	s.requireDistinctExes(c, fwdListed, fwdUnlisted)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/forensics_db_read"), forensicsExploit, 0o755))
@@ -41,8 +49,13 @@ func (s *IntegrationSuite) startForensicsDaemon(env string) testcontainers.Conta
 			"head -c 32 /dev/urandom > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key && " +
 			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + forensicsConf + "\nEOF"})
 	s.confirmConfigBinaries(c)
-	s.launchForensicsDaemon(c, forensicsConf, env)
 	return c
+}
+
+func (s *IntegrationSuite) installSqlite(c testcontainers.Container) {
+	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
+		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
+	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
 }
 
 // launchForensicsDaemon starts the daemon on the written config conf with env and waits for its
@@ -158,6 +171,40 @@ func (s *IntegrationSuite) forensicsRows(c testcontainers.Container, dev, ino st
 		"' ep='||endpoint||' hook='||hook from record_text where exe_dev="+dev+" and exe_ino="+ino)
 }
 
+// A process-gate denial names the denied caller's executable. The caller here is a shell older than the
+// dataset, so no lineage record names it either: with no exe in the event its network activity
+// couldn't be watched, and the segment was degraded.
+func (s *IntegrationSuite) TestCollector_ProcessGateDenialNamesCaller() {
+	c := s.forensicsContainer()
+	defer c.Terminate(s.ctx)
+	s.installSqlite(c)
+	s.startDriver(c)
+	s.launchForensicsDaemon(c, forensicsConf, "")
+	// grep holds the secret, then waits on a fifo: a tainted process for the shell to inspect.
+	code, out := s.exec(c, []string{"sh", "-c", "mkfifo /tmp/hold && (exec 9<>/tmp/hold; exec " + fwdListed +
+		" -h . /protected/secret /tmp/hold > /tmp/held 2>&1) & for i in $(seq 100); do p=$(pgrep -xo grep) && break; " +
+		"sleep 0.1; done; sleep 0.5; echo $p > /tmp/victim; test -n \"$p\""})
+	s.Require().Equalf(0, code, "no tainted process: %s", out)
+	code, out = s.drive(c, "gate", "cd /proc/$(cat /tmp/victim)/cwd && return 9; true")
+	s.Require().Equalf(0, code, "the tainted process was open to inspection: %s", out)
+	s.Require().Containsf(out, "can't cd", "not refused by the guard: %s", out)
+	time.Sleep(2 * time.Second)
+	_, exe := s.exec(c, []string{"sh", "-c", "stat -Lc '%Hd %Ld %i' /proc/$(pgrep -f '^sh /tmp/driver.sh')/exe"})
+	s.exec(c, []string{"pkill", "-x", "grep"})
+	sealed := s.stopForensicsDaemon(c)
+
+	var major, minor uint32
+	var ino uint64
+	_, err := fmt.Sscan(exe, &major, &minor, &ino)
+	s.Require().NoErrorf(err, "the shell's exe: %s", exe)
+	denials := "select count(*) from record_text where kind=3 and op='PTRACE' and outcome=2 and comm='sh'"
+	s.Require().NotEqual("0", s.forensicsCount(c, denials), "the denial was not recorded")
+	s.Require().Equalf("0", s.forensicsCount(c, fmt.Sprintf("%s and not (exe_dev=%d and exe_ino=%d)", denials,
+		ebpf.KernelDev(major, minor), ino)), "the denial doesn't name the shell (%s): %s", exe, s.forensicsCount(c,
+		"select op||' '||path||' exe='||exe_dev||':'||exe_ino from record_text where kind=3 and comm='sh'"))
+	s.Require().Containsf(sealed, "degraded: none", "the caller's exe was not watched: %s", sealed)
+}
+
 // Collection attributes by the kernel's exe key, never a path. A memfd exe (no path names it) that
 // touched /protected has its connect recorded; an exe unlinking itself outside every resource
 // leaves a DELETE whose file key is its exe key (exe-self-delete's evidence).
@@ -165,13 +212,11 @@ func (s *IntegrationSuite) TestCollector_PathlessExeAttribution() {
 	c := s.startForensicsDaemon("")
 	defer c.Terminate(s.ctx)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/forensics_evasion"), forensicsEvasion, 0o755))
-	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
-	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
+	s.installSqlite(c)
 	s.Require().Truef(s.awaitLog(c, "11/11 probes/tracepoints attached", 10*time.Second),
 		"the network probes did not all attach, log:\n%s", s.readDaemonLog(c))
 
-	code, out = s.exec(c, []string{"sh", "-c", forensicsEvasion + " memfd /protected/secret 9 2>&1"})
+	code, out := s.exec(c, []string{"sh", "-c", forensicsEvasion + " memfd /protected/secret 9 2>&1"})
 	s.Require().Equalf(0, code, "memfd run: %s", out)
 	mDev, mIno := s.exeKey(out, "MEMFD")
 	code, out = s.exec(c, []string{"sh", "-c", "cp " + forensicsEvasion + " /tmp/selfdel && /tmp/selfdel selfdel " +
@@ -200,10 +245,8 @@ func (s *IntegrationSuite) TestCollector_PathlessExeAttribution() {
 func (s *IntegrationSuite) TestCollector_TaintedWriteOutsideResources() {
 	c := s.startForensicsDaemon("")
 	defer c.Terminate(s.ctx)
-	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
-	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
-	code, out = s.exec(c, []string{"sh", "-c", fwdListed + " SECRET /protected/secret > /tmp/stage && echo other > /tmp/other"})
+	s.installSqlite(c)
+	code, out := s.exec(c, []string{"sh", "-c", fwdListed + " SECRET /protected/secret > /tmp/stage && echo other > /tmp/other"})
 	s.Require().Equalf(0, code, "staging copy: %s", out)
 	time.Sleep(2 * time.Second)
 	sealed := s.stopForensicsDaemon(c)
@@ -295,9 +338,7 @@ func (s *IntegrationSuite) startReplayDaemonOn(env, conf, setup string) (testcon
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/stealer_replay"), replayHelper, 0o755))
 	s.exec(c, []string{"sh", "-c", "mkdir -p /sys/kernel/tracing && mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null; true"})
-	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
-	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
+	s.installSqlite(c)
 	s.exec(c, []string{"sh", "-c",
 		"mount -t tmpfs -o mode=0700 tmpfs /root && " + // overlayfs has no file handles
 			"cp " + replayHelper + " " + replayStealer + " && mkdir -p /root/.ssh /etc/app-listener && chmod 700 /root/.ssh && " +
@@ -305,7 +346,7 @@ func (s *IntegrationSuite) startReplayDaemonOn(env, conf, setup string) (testcon
 			"head -c 32 /dev/urandom > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key && " +
 			"printf '%s\\n' " + shQuote(hash) + " > /etc/app-listener/edit-auth.hash && chmod 600 /etc/app-listener/edit-auth.hash && " +
 			"cat > /etc/app-listener/daemon.conf <<'EOF'\n" + conf + "\nEOF"})
-	code, out = s.exec(c, []string{"sh", "-c", "(" + setup + ") 2>&1"})
+	code, out := s.exec(c, []string{"sh", "-c", "(" + setup + ") 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.requireDistinctExes(c, replayStealer, replayHelper)
 	s.confirmConfigBinaries(c)

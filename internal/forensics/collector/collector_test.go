@@ -507,7 +507,7 @@ func TestCollector_KernelDropsNoted(t *testing.T) {
 	t.Fatalf("no %q in the log: %v", want, hook.AllEntries())
 }
 
-// A process-gate denial carries no exe: the process's exec, seen by the lineage probes, names it.
+// A denial without an exe is named by the process's exec, seen by the lineage probes.
 func TestNetWatch_GateWithoutExeUsesLineage(t *testing.T) {
 	eng := &fakeEngines{monErr: errors.New("x")}
 	c, _, _ := newTestCollector(t, eng, nil)
