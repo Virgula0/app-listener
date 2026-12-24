@@ -332,7 +332,7 @@ nothing, so the process refuses to start instead.
   (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused
   inode number (`exe_supersede.h`, shared by the guard and trust objects).
-- **tracepoints / kretprobes** (`network monitor`) — TCP/UDP/DNS.
+- **tracepoints / kretprobes, and fexit (else kprobe) on `inet[6]_sendmsg`** (`network monitor`) — TCP/UDP/DNS.
 
 **Identity is the executable's inode, never its name or comm** — renaming or comm-spoofing
 a binary cannot move it past policy. Guard whitelist/blacklist entries, the network guard,

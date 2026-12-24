@@ -21,7 +21,10 @@ import (
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
-const attachTracepoint = "tracepoint"
+const (
+	attachTracepoint = "tracepoint"
+	attachKprobe     = "kprobe"
+)
 
 // BinaryEntry identifies a binary the network monitor keys on. It is the
 // shared infrastructure type; this alias keeps the public API unchanged.
@@ -94,6 +97,22 @@ func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor,
 		return nil, fmt.Errorf("populating BPF maps: %w", err)
 	}
 
+	probes, total := m.attachProbes()
+	if err := m.attachMulticallTagger(); err != nil {
+		m.cleanup()
+		return nil, err
+	}
+
+	log.Infof("network monitor created \u2014 %d/%d probes/tracepoints attached, watching: %s",
+		probes, total, ebpf.BinariesSummary(binaries))
+	return m, nil
+}
+
+// attachProbes attaches what it can; m.degraded names the rest.
+func (m *NetworkMonitor) attachProbes() (attached, total int) {
+	m.attachSizedSends() // before the kprobes: no send is reported twice
+
+	objs := &m.objs
 	attachments := []struct {
 		prog *cilium.Program
 		typ  string
@@ -104,13 +123,12 @@ func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor,
 		{objs.TraceListen, attachTracepoint, "syscalls/sys_enter_listen"},
 		{objs.TraceAccept, attachTracepoint, "syscalls/sys_enter_accept"},
 		{objs.TraceAccept4, attachTracepoint, "syscalls/sys_enter_accept4"},
-		{objs.TraceSendto, attachTracepoint, "syscalls/sys_enter_sendto"},
 		{objs.TraceRecvfrom, attachTracepoint, "syscalls/sys_enter_recvfrom"},
-		{objs.TraceSendmsg, attachTracepoint, "syscalls/sys_enter_sendmsg"},
-		{objs.TraceSendmmsg, attachTracepoint, "syscalls/sys_enter_sendmmsg"},
 		{objs.TraceRecvmsg, attachTracepoint, "syscalls/sys_enter_recvmsg"},
 		{objs.TraceClose, attachTracepoint, "syscalls/sys_enter_close"},
 		{objs.TraceInetCskAccept, "kretprobe", "inet_csk_accept"},
+		{objs.TraceInetSendmsg, attachKprobe, "inet_sendmsg"},
+		{objs.TraceInet6Sendmsg, attachKprobe, "inet6_sendmsg"},
 	}
 
 	for _, a := range attachments {
@@ -121,6 +139,8 @@ func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor,
 		case attachTracepoint:
 			parts := strings.SplitN(a.opts.(string), "/", 2)
 			l, err = link.Tracepoint(parts[0], parts[1], a.prog, nil)
+		case attachKprobe:
+			l, err = link.Kprobe(a.opts.(string), a.prog, nil)
 		case "kretprobe":
 			l, err = link.Kretprobe(a.opts.(string), a.prog, nil)
 		}
@@ -132,23 +152,39 @@ func NewNetworkMonitor(binaries []BinaryEntry, opts ...Option) (*NetworkMonitor,
 			continue
 		}
 		m.links = append(m.links, l)
+		attached++
 	}
+	return attached, len(attachments)
+}
 
-	probes := len(m.links)
-	if err := m.attachMulticallTagger(); err != nil {
-		m.cleanup()
-		return nil, err
+// attachSizedSends attaches the fexit twins of the send kprobes, which know how much a socket took, and
+// tells each kprobe whether it has one. Without, sizes are what the program asked to send.
+func (m *NetworkMonitor) attachSizedSends() {
+	var sized [2]uint32
+	for i, p := range []*cilium.Program{m.objs.FexitInetSendmsg, m.objs.FexitInet6Sendmsg} {
+		l, err := link.AttachTracing(link.TracingOptions{Program: p, AttachType: cilium.AttachTraceFExit})
+		if err != nil {
+			log.Debugf("%s: %v; sizes as asked, not as sent", p, err)
+			continue
+		}
+		m.links = append(m.links, l)
+		sized[i] = 1
 	}
-
-	log.Infof("network monitor created \u2014 %d/%d probes/tracepoints attached, watching: %s",
-		probes, len(attachments), ebpf.BinariesSummary(binaries))
-	return m, nil
+	if err := m.objs.SizedSends.Set(sized); err != nil {
+		log.Warnf("network monitor: marking the sized sends, each may be reported twice: %v", err)
+	}
 }
 
 func loadSpec(o options) (*cilium.CollectionSpec, error) {
 	spec, err := LoadNetMon()
 	if err != nil {
 		return nil, fmt.Errorf("reading embedded BPF objects: %w", err)
+	}
+	for _, name := range []string{NetMonProgFexitInetSendmsg, NetMonProgFexitInet6Sendmsg} {
+		// A missing target would fail the whole load.
+		if !guard.KernelHasFunc(spec.Programs[name].AttachTo) {
+			spec.Programs[name] = guard.InertProgram(name)
+		}
 	}
 	if o.watchCapacity > 0 {
 		spec.Maps[NetMonMapWatchExeInodes].MaxEntries = o.watchCapacity

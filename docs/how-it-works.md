@@ -60,7 +60,7 @@ attaches at the level that fits its job:
 |---|---|---|
 | **kprobes / fexit** | `monitor` | Observes all I/O regardless of the syscall path (io_uring, splice, sendfile, mmap) plus metadata ops (chmod, truncate, stat, access, readlink, mknod). Read and write calls attach at function exit where the kernel allows it, so the event carries the byte count; otherwise a kprobe reports them without one. |
 | **LSM hooks** | `guard`, `network guard`, `daemon` | The only kernel mechanism that can **deny**. About 30 hooks cover open, read/write, mmap, unlink/rename/symlink/link/mkdir/rmdir/mknod, attributes, stat/access/readlink, mount, btrfs copy ioctls, ptrace, core dumps and exec. |
-| **tracepoints / kretprobes** | `network monitor` | TCP, UDP and DNS operations. |
+| **tracepoints / kretprobes / fexit** | `network monitor` | TCP, UDP and DNS operations. |
 
 Because enforcement happens in the kernel, it applies to every way of reaching a file: a plain
 `open`, io_uring, `open_by_handle_at`, `copy_file_range`, raw block devices, hard links, renames

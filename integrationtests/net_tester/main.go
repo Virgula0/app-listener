@@ -49,8 +49,7 @@ func tcpServer(port string) {
 		os.Exit(1)
 	}
 	fd := connFD(conn)
-	// Use sendto/recvfrom so the sendmsg/sendto and recvfrom/recvmsg
-	// tracepoints of network monitor fire (plain write(2) is not traced).
+	// recvfrom, not read(2): network monitor doesn't see a read on a socket.
 	_ = unix.Sendto(fd, []byte("ok\n"), 0, nil)
 	buf := make([]byte, 64)
 	_, _, _ = unix.Recvfrom(fd, buf, 0)

@@ -106,19 +106,14 @@ struct dns_event {
 	__u8 msg[DNS_MSG_MAX];
 };
 
-// The userspace msghdr/iovec of sendmsg(2) and sendmmsg(2) (LP64): vmlinux.h's struct msghdr is the
-// kernel's, which only shares the first two fields.
-struct user_msg {
-	void *name;
-	int namelen;
-	struct user_iov *iov;
-	__u64 iovlen;
-};
+// sized_sends, by address family (0 IPv4, 1 IPv6): the fexit twin is attached and reports the sends with
+// the bytes the socket took, so the kprobe leaves all but the DNS queries to it.
+volatile __u32 sized_sends[2];
 
-struct user_iov {
-	void *base;
-	__u64 len;
-};
+// Before 6.4 iov_iter names its iovec array iov, not __iov.
+struct iov_iter___old {
+	const struct iovec *iov;
+} __attribute__((preserve_access_index));
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -252,13 +247,20 @@ static __always_inline int sock_proto(struct sock *sk)
 	return sk_protocol;
 }
 
+static __always_inline int is_inet(struct sock *sk)
+{
+	__u16 family = 0;
+	if (sk)
+		bpf_probe_read_kernel(&family, sizeof(family), &sk->__sk_common.skc_family);
+	return family == AF_INET || family == AF_INET6;
+}
+
 static __always_inline int get_socket_proto(int fd)
 {
 	return sock_proto(sock_of_fd(fd));
 }
 
-// read_peer fills a call that names no address with its connected socket's peer (a UDP socket
-// connect()ed to a resolver then send()ing, as glibc does); zero when it has none.
+// read_peer fills a send that names no address with its connected socket's peer; zero when it has none.
 static __always_inline void read_peer(struct sock *sk, __u32 *af, __u32 *ip, __u16 *port)
 {
 	__u16 family = 0;
@@ -358,40 +360,117 @@ static __always_inline long emit_send(struct net_event *e, const __u8 *buf, __u6
 	return 1;
 }
 
-// first_iov reads msg's first iovec (msg a userspace struct user_msg); 0/NULL without one.
-static __always_inline void first_iov(const struct user_msg *msg, const __u8 **base, __u64 *len)
+// first_seg is the user memory a send starts with (write, send and sendmsg's first iovec); 0/NULL when
+// it comes from elsewhere (splice's pages).
+static __always_inline void first_seg(struct msghdr *msg, const __u8 **base, __u64 *len)
 {
-	struct user_iov *iov = NULL;
-	__u64 iovlen = 0;
-	struct user_iov v = {};
+	struct iov_iter *it = &msg->msg_iter;
+	__u8 type = BPF_CORE_READ(it, iter_type);
+	__u64 off = BPF_CORE_READ(it, iov_offset);
 	*base = NULL;
 	*len = 0;
-	if (bpf_probe_read_user(&iov, sizeof(iov), &msg->iov) || !iov ||
-	    bpf_probe_read_user(&iovlen, sizeof(iovlen), &msg->iovlen) || !iovlen ||
-	    bpf_probe_read_user(&v, sizeof(v), iov))
+	if (bpf_core_enum_value_exists(enum iter_type, ITER_UBUF) &&
+	    type == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
+		*base = (const __u8 *)BPF_CORE_READ(it, ubuf) + off;
+		*len = BPF_CORE_READ(it, count);
 		return;
-	*base = v.base;
-	*len = v.len;
+	}
+	if (type != bpf_core_enum_value(enum iter_type, ITER_IOVEC))
+		return;
+	const struct iovec *iov;
+	struct iovec v = {};
+	struct iov_iter___old *old = (void *)it;
+	if (bpf_core_field_exists(old->iov))
+		iov = BPF_CORE_READ(old, iov);
+	else
+		iov = BPF_CORE_READ(it, __iov);
+	if (bpf_probe_read_kernel(&v, sizeof(v), iov) || v.iov_len < off)
+		return;
+	*base = (const __u8 *)v.iov_base + off;
+	*len = v.iov_len - off;
 }
 
-// send_msg fills e's peer from msg's name, else from the connected socket, and emits it with
-// msg's first iovec (sendmsg, sendmmsg's first message).
-static __always_inline void send_msg(struct net_event *e, struct sock *sk, const struct user_msg *msg)
+// read_name is the address a send names (the kernel's copy of it); none: e keeps no peer.
+static __always_inline void read_name(struct net_event *e, struct msghdr *msg)
 {
+	struct sockaddr_in6 a = {};
+	void *name = BPF_CORE_READ(msg, msg_name);
+	int len = BPF_CORE_READ(msg, msg_namelen);
+	if (!name || len < (int)sizeof(struct sockaddr_in) ||
+	    bpf_probe_read_kernel(&a, sizeof(struct sockaddr_in), name))
+		return;
+	if (a.sin6_family == AF_INET) {
+		struct sockaddr_in *in = (struct sockaddr_in *)&a;
+		e->daddr[0] = in->sin_addr.s_addr;
+	} else if (a.sin6_family == AF_INET6 && len >= (int)offsetof(struct sockaddr_in6, sin6_scope_id) &&
+		   !bpf_probe_read_kernel(&a, offsetof(struct sockaddr_in6, sin6_scope_id), name)) {
+		__builtin_memcpy(e->daddr, &a.sin6_addr, sizeof(e->daddr));
+	} else {
+		return;
+	}
+	e->af = a.sin6_family;
+	e->dport = a.sin6_port;
+}
+
+// report_send reports a send at inet_sendmsg or inet6_sendmsg, which every way of sending over IP goes
+// through: send*(2), write(2), splice(2), io_uring. at_entry: from the kprobe, whose size is what was
+// asked and where the query's bytes are still ahead of msg_iter; else from the fexit.
+static __always_inline int report_send(struct socket *sock, struct msghdr *msg, __u64 size, int at_entry, int sized)
+{
+	struct inode_key ik = {};
+	if (!watched_exe(&ik))
+		return 0;
+
+	struct sock *sk = BPF_CORE_READ(sock, sk);
+	struct net_event e = {};
+	read_name(&e, msg);
+	if (!e.af)
+		read_peer(sk, &e.af, e.daddr, &e.dport);
+	int dns = is_dns_port(e.dport);
+	if (at_entry ? !dns && sized : dns)
+		return 0;
+
+	fill_task(&e, &ik);
+	e.type = NET_SEND;
+	e.size = size > 0xFFFFFFFF ? 0xFFFFFFFF : (__u32)size;
+	e.proto = sock_proto(sk);
 	const __u8 *base = NULL;
 	__u64 len = 0;
-	if (msg) {
-		void *msg_name = NULL;
-		int msg_namelen = 0;
-		bpf_probe_read_user(&msg_name, sizeof(msg_name), &msg->name);
-		bpf_probe_read_user(&msg_namelen, sizeof(msg_namelen), &msg->namelen);
-		if (msg_name && msg_namelen > 0)
-			read_inet_addr((struct sockaddr *)msg_name, msg_namelen, &e->af, e->daddr, &e->dport);
-		first_iov(msg, &base, &len);
-	}
-	if (!e->af)
-		read_peer(sk, &e->af, e->daddr, &e->dport);
-	emit_send(e, base, len);
+	if (dns)
+		first_seg(msg, &base, &len);
+	emit_send(&e, base, len);
+	return 0;
+}
+
+SEC("kprobe/inet_sendmsg")
+int BPF_KPROBE(trace_inet_sendmsg, struct socket *sock, struct msghdr *msg, size_t size)
+{
+	return report_send(sock, msg, size, 1, sized_sends[0]);
+}
+
+SEC("kprobe/inet6_sendmsg")
+int BPF_KPROBE(trace_inet6_sendmsg, struct socket *sock, struct msghdr *msg, size_t size)
+{
+	return report_send(sock, msg, size, 1, sized_sends[1]);
+}
+
+// A failed send (EAGAIN, EPIPE) sent nothing: its retry is the event.
+static __always_inline int report_sent(unsigned long long *ctx)
+{
+	int ret = (int)ctx[3];
+	return ret > 0 ? report_send((struct socket *)ctx[0], (struct msghdr *)ctx[1], ret, 0, 1) : 0;
+}
+
+SEC("fexit/inet_sendmsg")
+int fexit_inet_sendmsg(unsigned long long *ctx)
+{
+	return report_sent(ctx);
+}
+
+SEC("fexit/inet6_sendmsg")
+int fexit_inet6_sendmsg(unsigned long long *ctx)
+{
+	return report_sent(ctx);
 }
 
 SEC("tracepoint/syscalls/sys_enter_connect")
@@ -507,36 +586,6 @@ int trace_accept4(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
-SEC("tracepoint/syscalls/sys_enter_sendto")
-int trace_sendto(struct trace_event_raw_sys_enter *ctx)
-{
-	struct inode_key ik = {};
-	if (!watched_exe(&ik))
-		return 0;
-
-	int fd = ctx->args[0];
-	const __u8 *buf = (const __u8 *)ctx->args[1];
-	unsigned long len = ctx->args[2];
-	struct sockaddr *addr = (struct sockaddr *)ctx->args[4];
-	int addrlen = (int)ctx->args[5];
-
-	struct net_event e = {};
-	fill_task(&e, &ik);
-	e.type = NET_SEND;
-	e.fd = fd;
-	e.size = (__u32)len;
-	struct sock *sk = sock_of_fd(fd);
-	e.proto = sock_proto(sk);
-
-	if (addr && addrlen > 0)
-		read_inet_addr(addr, addrlen, &e.af, e.daddr, &e.dport);
-	else
-		read_peer(sk, &e.af, e.daddr, &e.dport);
-
-	emit_send(&e, buf, len);
-	return 0;
-}
-
 SEC("tracepoint/syscalls/sys_enter_recvfrom")
 int trace_recvfrom(struct trace_event_raw_sys_enter *ctx)
 {
@@ -546,57 +595,18 @@ int trace_recvfrom(struct trace_event_raw_sys_enter *ctx)
 
 	int fd = ctx->args[0];
 	unsigned long len = ctx->args[2];
+	struct sock *sk = sock_of_fd(fd);
+	if (!is_inet(sk)) // a desktop program's unix sockets would be most of the events
+		return 0;
 
 	struct net_event e = {};
 	fill_task(&e, &ik);
 	e.type = NET_RECV;
 	e.fd = fd;
 	e.size = (__u32)len;
-	e.proto = get_socket_proto(fd);
+	e.proto = sock_proto(sk);
 
 	emit_event(&e);
-	return 0;
-}
-
-SEC("tracepoint/syscalls/sys_enter_sendmsg")
-int trace_sendmsg(struct trace_event_raw_sys_enter *ctx)
-{
-	struct inode_key ik = {};
-	if (!watched_exe(&ik))
-		return 0;
-
-	int fd = ctx->args[0];
-
-	struct net_event e = {};
-	fill_task(&e, &ik);
-	e.type = NET_SEND;
-	e.fd = fd;
-	struct sock *sk = sock_of_fd(fd);
-	e.proto = sock_proto(sk);
-	send_msg(&e, sk, (const struct user_msg *)ctx->args[1]);
-	return 0;
-}
-
-// sendmmsg(2) is reported once, as its first message (glibc's resolver sends A and AAAA in one).
-SEC("tracepoint/syscalls/sys_enter_sendmmsg")
-int trace_sendmmsg(struct trace_event_raw_sys_enter *ctx)
-{
-	struct inode_key ik = {};
-	if (!watched_exe(&ik))
-		return 0;
-
-	int fd = ctx->args[0];
-	if (!ctx->args[2])
-		return 0;
-
-	struct net_event e = {};
-	fill_task(&e, &ik);
-	e.type = NET_SEND;
-	e.fd = fd;
-	struct sock *sk = sock_of_fd(fd);
-	e.proto = sock_proto(sk);
-	// struct mmsghdr starts with its msghdr.
-	send_msg(&e, sk, (const struct user_msg *)ctx->args[1]);
 	return 0;
 }
 
@@ -608,12 +618,15 @@ int trace_recvmsg(struct trace_event_raw_sys_enter *ctx)
 		return 0;
 
 	int fd = ctx->args[0];
+	struct sock *sk = sock_of_fd(fd);
+	if (!is_inet(sk))
+		return 0;
 
 	struct net_event e = {};
 	fill_task(&e, &ik);
 	e.type = NET_RECV;
 	e.fd = fd;
-	e.proto = get_socket_proto(fd);
+	e.proto = sock_proto(sk);
 
 	emit_event(&e);
 	return 0;

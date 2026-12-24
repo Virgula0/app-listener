@@ -18,6 +18,7 @@ type netMonitorEvent struct {
 	Protocol string
 	SrcAddr  string
 	DstAddr  string
+	Size     uint64
 	PID      uint64
 	// Exe/StartTime/KTime are the appended fields 11-14; zero on a line without them.
 	ExeDev, ExeIno   uint64
@@ -51,6 +52,7 @@ func parseNetMonitorEvents(logContent string) []netMonitorEvent {
 			Protocol:  strings.TrimSpace(parts[2]),
 			SrcAddr:   strings.TrimSpace(parts[3]),
 			DstAddr:   strings.TrimSpace(parts[4]),
+			Size:      netEventUint(parts, 5),
 			PID:       netEventUint(parts, 6),
 			ExeDev:    netEventUint(parts, 10),
 			ExeIno:    netEventUint(parts, 11),
@@ -159,12 +161,12 @@ func (s *IntegrationSuite) startNetworkMonitorStd(c testcontainers.Container, bi
 		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", netMonPID)})
 	s.Require().Equalf(0, codeCheck, "network-monitor process not running after start: %s", outCheck)
 
-	// All 12 probes/tracepoints must attach (the kretprobe attaches even without
+	// All 11 probes/tracepoints must attach (the kretprobe attaches even without
 	// tracefs, so a lower count means tracepoints were silently skipped).
 	// Attachment is the readiness condition: poll for the marker instead of
 	// sleeping a fixed 3s.
-	startup, _ := s.waitForNetMonLog(c, "12/12 probes/tracepoints attached", 15*time.Second)
-	s.Require().Containsf(startup, "12/12 probes/tracepoints attached",
+	startup, _ := s.waitForNetMonLog(c, "11/11 probes/tracepoints attached", 15*time.Second)
+	s.Require().Containsf(startup, "11/11 probes/tracepoints attached",
 		"not all network-monitor probes attached:\n%s", startup)
 }
 
@@ -493,6 +495,7 @@ func (s *IntegrationSuite) TestNetMonitor_DNSNameCarried() {
 		{"sendmsg", "exfil2.example.com", "exfil2.example.com"},
 		{"send", "EXFIL3.Example.COM", "exfil3.example.com"},
 		{"sendmmsg", "exfil4.example.com", "exfil4.example.com"},
+		{"write", "exfil5.example.com", "exfil5.example.com"},
 		{"sendto", "@hostile", `a\001\124\010.b`},
 	} {
 		logBefore := s.readNetMonitorLog(c)
@@ -519,4 +522,43 @@ func (s *IntegrationSuite) TestNetMonitor_DNSNameCarried() {
 			s.Require().Equalf(tc.want, q, "%s %s", tc.mode, tc.name)
 		}
 	}
+}
+
+// TestNetMonitor_EverySendSeen: a SEND is one send the socket took, with its bytes and peer, whichever
+// call made it; a unix socket's or a refused one is none.
+func (s *IntegrationSuite) TestNetMonitor_EverySendSeen() {
+	c := s.netmonContainer()
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/net_send_ways"), "/net_send_ways", 0o755))
+	s.startNetworkMonitorStd(c, "/net_send_ways")
+	defer s.stopNetMonitor(c)
+
+	logBefore := s.readNetMonitorLog(c)
+	code, out := s.exec(c, []string{"/net_send_ways"})
+	s.Require().Equalf(0, code, "net_send_ways: %s", out)
+	time.Sleep(2 * time.Second)
+	seen := map[uint64]int{}
+	for _, e := range netMonitorDeltaEvents(logBefore, s.readNetMonitorLog(c)) {
+		if e.Type == "SEND" {
+			seen[e.Size]++
+			s.Truef(strings.HasPrefix(e.DstAddr, "127.0.0.1:") || strings.HasPrefix(e.DstAddr, "[::1]:"), "peer of %+v", e)
+		}
+	}
+	ways := 0
+	for line := range strings.Lines(out) {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue // SKIP
+		}
+		size, err := strconv.ParseUint(f[2], 10, 64)
+		s.Require().NoErrorf(err, "%q", line)
+		want := 0
+		if f[0] == "SENT" {
+			want, ways = 1, ways+1
+		}
+		s.Equalf(want, seen[size], "SENDs of %s (%d bytes)", f[1], size)
+		delete(seen, size)
+	}
+	s.GreaterOrEqual(ways, 11)
+	s.Emptyf(seen, "SENDs of no call the program made (size: count)")
+	s.T().Logf("%s", out)
 }
