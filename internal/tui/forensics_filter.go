@@ -54,7 +54,7 @@ func setFilter(f *view.Filter, k, v string) error {
 		return nil
 	case "verdict":
 		vd := doc.Verdict(v)
-		if v == "unmarked" {
+		if v == verdictUnmarked {
 			vd = doc.VerdictNone
 		}
 		switch vd {

@@ -32,8 +32,9 @@ func init() { register(newAnalyzeCmd) }
 var ui = struct {
 	run   func(m tea.Model, quit <-chan struct{}) error
 	serve func(quit <-chan struct{}, local, browser tea.Model, options tui.ServeOptions) error
-	line  func(prompt string, history []string, idle *view.Idle) (string, error)
-}{run: tui.RunForensics, serve: tui.ServeForensics, line: tui.ReadLine}
+	line  func(o *tui.LineOptions) (string, error)
+	clear func() error
+}{run: tui.RunForensics, serve: tui.ServeForensics, line: tui.ReadLine, clear: clearTerminal}
 
 func newAnalyzeCmd() *cobra.Command {
 	c := &cobra.Command{

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
-	"github.com/Virgula0/app-listener/internal/forensics/view"
+	"github.com/Virgula0/app-listener/internal/forensics/store"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/tui"
 )
@@ -22,7 +22,7 @@ func typeLines(t *testing.T, end error, lines ...string) {
 	t.Helper()
 	old := ui
 	t.Cleanup(func() { ui = old })
-	ui.line = func(string, []string, *view.Idle) (string, error) {
+	ui.line = func(*tui.LineOptions) (string, error) {
 		if len(lines) == 0 {
 			return "", end
 		}
@@ -31,6 +31,9 @@ func typeLines(t *testing.T, end error, lines ...string) {
 		return l, nil
 	}
 }
+
+// greeting is how many requests the console's first box sends.
+const greeting = 3
 
 func emptyReply(*wire.Request) (*wire.Response, string) { return &wire.Response{}, "" }
 
@@ -44,7 +47,8 @@ func TestConsole_AsksThePasswordOnce(t *testing.T) {
 	require.Equal(t, 1, d.prompts, "the password was asked again")
 	require.Equal(t, 4, d.dials, "the password check, then a connection per command")
 	reqs := d.wait()
-	require.Len(t, reqs, 3)
+	require.Len(t, reqs, greeting+3)
+	reqs = reqs[greeting:]
 	require.Equal(t, wire.OpDatasetLs, reqs[0].Op)
 	require.EqualValues(t, "high", reqs[1].Severity)
 	require.Empty(t, reqs[2].Severity, "a flag leaked into the next command")
@@ -69,7 +73,7 @@ func TestConsole_ErrorsComeBackToThePrompt(t *testing.T) {
 	require.Contains(t, stderr, `unknown command "console"`)
 	require.Contains(t, stderr, "unfinished quote")
 	require.Contains(t, stdout, "no findings")
-	require.Len(t, d.wait(), 2, "ran a line after exit")
+	require.Len(t, d.wait(), greeting+2, "ran a line after exit")
 }
 
 func TestConsole_EndsWhenIdleOrRefused(t *testing.T) {
@@ -104,13 +108,13 @@ func TestConsole_EndsWhenIdleOrRefused(t *testing.T) {
 func TestConsole_CtrlCStopsOnlyTheCommand(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	stubSystem(t, func(req *wire.Request) (*wire.Response, string) {
-		if req.Op == wire.OpDatasetLs {
+		if req.Op == wire.OpDatasetStats {
 			close(started)
 			<-release
 		}
 		return &wire.Response{}, ""
 	})
-	typeLines(t, io.EOF, "dataset ls", "findings ls")
+	typeLines(t, io.EOF, "dataset stats laptop", "findings ls")
 	go func() {
 		<-started
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
@@ -150,5 +154,40 @@ func TestSplitLine(t *testing.T) {
 	for _, in := range []string{`a "b`, `a 'b`, `a \`} {
 		_, err := splitLine(in)
 		require.Error(t, err, "%q", in)
+	}
+}
+
+func TestConsole_Greeting(t *testing.T) {
+	stubSystem(t, func(req *wire.Request) (*wire.Response, string) {
+		switch req.Op {
+		case wire.OpDatasetLs:
+			return &wire.Response{Datasets: []store.Dataset{{ID: "id1", Config: store.DatasetConfig{Name: "laptop"}}},
+				Active: &wire.Activity{Dataset: "id1", State: wire.StateCollecting}}, ""
+		case wire.OpModelLs:
+			return nil, "no \x1bkey"
+		}
+		return &wire.Response{}, ""
+	})
+	typeLines(t, io.EOF, "dataset ls")
+	stdout, _, err := runCmd("console")
+	require.NoError(t, err, "a failed answer kept the console from opening")
+	require.Contains(t, stdout, "laptop (id1)  collecting, baseline")
+	require.Contains(t, stdout, "no ?key")
+	require.Contains(t, stdout, "NAME")
+}
+
+func TestConsole_ClearIsItsOwn(t *testing.T) {
+	stubSystem(t, emptyReply)
+	typeLines(t, io.EOF, "clear", "clear x", "quit", "clear")
+	cleared := 0
+	ui.clear = func() error { cleared++; return nil }
+	stdout, stderr, err := runCmd("console")
+	require.NoError(t, err)
+	require.Equal(t, 1, cleared)
+	require.Contains(t, stderr, `unknown command "x"`)
+	require.NotContains(t, stdout, "\x1b")
+
+	for _, name := range []string{"clear", "exit"} {
+		require.NotContains(t, subNames(newTree()), name, "in the tree outside the console")
 	}
 }

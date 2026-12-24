@@ -268,9 +268,11 @@ func (m *forensicsModel) onApplied(msg fAppliedMsg) {
 	m.setStatus("applied: the daemon saved daemon.conf and reloaded", nil)
 }
 
+const verdictUnmarked = "unmarked"
+
 func verdictText(v doc.Verdict) string {
 	if v == doc.VerdictNone {
-		return "unmarked"
+		return verdictUnmarked
 	}
 	return string(v)
 }

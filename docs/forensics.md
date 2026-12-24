@@ -82,7 +82,13 @@ Each command asks for the password. To run several, open the console, which asks
 
 ```text
 $ sudo app-listener forensics console
-forensics> dataset ls
+╭───────────────────────────────────────────────────────╮
+│ app-listener forensics                                │
+│ dataset   laptop (20261224-a1)  collecting, detection │
+│ model     laptop-1  scoring                           │
+│ findings  14 findings (2 high, 12 low)                │
+╰───────────────────────────────────────────────────────╯
+Type a forensics command, "help" for the list, "exit" to leave.
 forensics> findings ls --severity high
 forensics> verdict 12 benign
 forensics> exit
@@ -91,8 +97,24 @@ forensics> exit
 It takes every command of the tree above, [`analyze`](#analyze) included, without the
 `sudo app-listener forensics` in front (a pasted full command works too). Quotes and backslashes
 work as in a shell, but nothing is expanded: no variables, wildcards, pipes or redirections.
-`up` and `down` go through the lines typed before, which are not saved anywhere, and `help` lists the
-commands.
+Two commands exist only here: `clear` erases the terminal with its scrollback, also what was there
+before the console, and `exit` (or `quit`) leaves.
+
+| Key | What it does |
+|---|---|
+| `Tab`, `Shift-Tab` | Complete the word, then go through the choices listed under the line. |
+| `Esc` | Take the choice back and close the list. |
+| `Up`, `Down` | Go through the lines typed before. They are not saved anywhere. |
+| `Right` at the end of the line | Take the rest of the earlier line shown in grey. |
+| `Ctrl-L` | Clear the screen, but keep the scrollback and the line being typed. |
+
+Completion knows the commands, their flags, the values a flag takes, and the names the daemon has
+listed since the console opened: datasets, snapshots, models, finding ids and episodes. It never asks
+the daemon by itself, so a finding raised meanwhile shows up after the next `findings ls`, and the
+episodes for `model train --exclude` after a `model review`.
+
+Severities, verdicts, states and the changes `suggest` shows are colored on a terminal, unless
+`NO_COLOR` is set.
 
 - The password stays in the console's memory only. Another terminal, or a command outside the
   console, asks for it. The daemon keeps no open session for it: each command authenticates on its own
