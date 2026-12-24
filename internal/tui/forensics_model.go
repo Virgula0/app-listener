@@ -33,6 +33,8 @@ type ForensicsOptions struct {
 	Mirror bool
 	// Banner is shown under the title (the served address and certificate fingerprint).
 	Banner string
+	// OnKey, when set, runs at every key: the session is in use.
+	OnKey func()
 }
 
 type promptKind int
@@ -108,10 +110,25 @@ func NewForensicsModel(s *view.Session, opts ForensicsOptions) tea.Model {
 		spin: newLoadingSpinner()}
 }
 
-// RunForensics runs m full-screen until the user quits.
-func RunForensics(m tea.Model) error {
-	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+// RunForensics runs m full-screen until the user quits or quit closes.
+func RunForensics(m tea.Model, quit <-chan struct{}) error {
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	defer quitWhen(p, quit)()
+	_, err := p.Run()
 	return err
+}
+
+// quitWhen quits p once quit closes (nil: never); stop ends the wait.
+func quitWhen(p *tea.Program, quit <-chan struct{}) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-quit:
+			p.Quit()
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
 }
 
 func (m *forensicsModel) Init() tea.Cmd {
@@ -259,6 +276,9 @@ func verdictText(v doc.Verdict) string {
 }
 
 func (m *forensicsModel) handleKey(msg tea.KeyMsg) tea.Cmd {
+	if m.opts.OnKey != nil {
+		m.opts.OnKey()
+	}
 	if m.prompt != promptNone {
 		return m.promptKey(msg)
 	}

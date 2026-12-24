@@ -67,6 +67,7 @@ type flowView struct {
 	hovered  bool
 	onSelect func(*view.FlowNode)
 	onZoom   func()
+	onUse    func() // at every click, drag and scroll
 	ctrlHeld func() bool
 }
 
@@ -209,7 +210,14 @@ func (c *flowView) reveal(i int) {
 	c.moveTo(off)
 }
 
+func (c *flowView) used() {
+	if c.onUse != nil {
+		c.onUse()
+	}
+}
+
 func (c *flowView) selectBox(i int) {
+	c.used()
 	c.selected, c.same = i, c.flow.Same(c.nodes()[i].Node)
 	c.Refresh()
 	if c.onSelect != nil {
@@ -263,6 +271,7 @@ func (c *flowView) boxAt(p fyne.Position) int {
 }
 
 func (c *flowView) Tapped(ev *fyne.PointEvent) {
+	c.used()
 	i := c.boxAt(ev.Position)
 	if i < 0 {
 		return
@@ -275,6 +284,7 @@ func (c *flowView) Tapped(ev *fyne.PointEvent) {
 }
 
 func (c *flowView) Dragged(ev *fyne.DragEvent) {
+	c.used()
 	c.moveTo(fyne.NewPos(c.off.X-ev.Dragged.DX, c.off.Y-ev.Dragged.DY))
 }
 
@@ -282,6 +292,7 @@ func (c *flowView) DragEnd() {}
 
 // Scrolled: fyne reports 25 units a wheel notch, and turns Shift+wheel into a sideways one.
 func (c *flowView) Scrolled(ev *fyne.ScrollEvent) {
+	c.used()
 	if c.ctrlHeld() {
 		c.zoomAt(float32(math.Pow(1.15, float64(ev.Scrolled.DY)/25)), ev.Position)
 		return

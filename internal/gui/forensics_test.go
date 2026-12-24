@@ -496,6 +496,48 @@ func TestForensicsPage_EndClosesTheBackend(t *testing.T) {
 	}
 }
 
+func TestForensicsPage_IdleSessionCloses(t *testing.T) {
+	link := newForensicsLink()
+	s, p := forensicsShell(t, link)
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	openSession(t, s, p)
+	wait := func(d time.Duration) {
+		now = now.Add(d)
+		p.checkIdle()
+	}
+	wait(8 * time.Minute)
+	if p.link == nil || p.idleBar.Visible() {
+		t.Fatal("warned or closed after 8 minutes")
+	}
+	wait(90 * time.Second)
+	if p.link == nil || !p.idleBar.Visible() {
+		t.Fatal("no warning in the last minute")
+	}
+	p.used()
+	if p.idleBar.Visible() {
+		t.Fatal("the warning stayed after use")
+	}
+	wait(8 * time.Minute)
+	p.load() // a request
+	wait(8 * time.Minute)
+	p.activity.graph.flow.Scrolled(&fyne.ScrollEvent{}) // no request
+	wait(8 * time.Minute)
+	if p.link == nil {
+		t.Fatal("closed while used")
+	}
+	before := link.closes
+	p.setVerdict(doc.VerdictIgnoreExe) // its question is open when the session closes
+	wait(2 * time.Minute)
+	if p.link != nil || link.closes == before || p.cur != nil || len(p.list.Items()) != 0 {
+		t.Fatalf("after 10 idle minutes: link=%v closes=%d cur=%v", p.link, link.closes, p.cur)
+	}
+	p.sendVerdict(doc.VerdictIgnoreExe)
+	if link.lastFrame(wire.OpVerdict) != nil {
+		t.Fatal("a verdict was sent on a closed session")
+	}
+}
+
 func TestForensicsPage_ExportDataset(t *testing.T) {
 	link := newForensicsLink()
 	s, p := forensicsShell(t, link)

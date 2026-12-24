@@ -147,6 +147,7 @@ Detection only: a finding can suggest a tighter whitelist, which changes nothing
 ```bash
 sudo app-listener forensics dataset start laptop
 sudo app-listener forensics findings ls
+sudo app-listener forensics console          # asks the password once for several commands
 ```
 
 ## Limits

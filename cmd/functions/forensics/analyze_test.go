@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ import (
 )
 
 func TestAnalyze_CmdShape(t *testing.T) {
-	c := find(t, newForensicsCmd(), "analyze")
+	c := find(t, newTree(), "analyze")
 	require.NoError(t, c.Args(c, nil))
 	require.Error(t, c.Args(c, []string{"7"}))
 	for _, n := range []string{"dataset", "finding", "serve", "user", "password", "tls-cert", "tls-key"} {
@@ -43,7 +44,7 @@ func stubUI(t *testing.T) *[]tea.Model {
 	old := ui
 	t.Cleanup(func() { ui = old })
 	var ran []tea.Model
-	ui.run = func(m tea.Model) error {
+	ui.run = func(m tea.Model, _ <-chan struct{}) error {
 		ran = append(ran, m)
 		for cmd := m.Init(); cmd != nil; {
 			msg := cmd()
@@ -59,7 +60,7 @@ func stubUI(t *testing.T) *[]tea.Model {
 		}
 		return nil
 	}
-	ui.serve = func(tea.Model, tea.Model, tui.ServeOptions) error {
+	ui.serve = func(<-chan struct{}, tea.Model, tea.Model, tui.ServeOptions) error {
 		t.Fatal("served without --serve")
 		return nil
 	}
@@ -215,8 +216,10 @@ func TestAnalyze_KeepalivePings(t *testing.T) {
 	clock := &testClock{now: testNow}
 	a := newActivityClient(s, clock.Now)
 	tick, stop, done := make(chan time.Time), make(chan struct{}), make(chan struct{})
+	idle := view.NewIdle(clock.Now)
+	never := func() bool { return false }
 	go func() {
-		a.keepAlive(stop, tick)
+		a.keepAlive(stop, tick, idle, never)
 		close(done)
 	}()
 	// A second tick at the same instant returns only once the first was handled.
@@ -238,22 +241,64 @@ func TestAnalyze_KeepalivePings(t *testing.T) {
 	close(stop)
 	<-done
 
-	// A failed ping ends the keepalive: the session is gone, the next request reports it.
+	// A failed ping is the last one: the session is gone, the next request reports it.
 	s = &countingSession{fail: errors.New("broken pipe")}
 	a = newActivityClient(s, clock.Now)
-	done = make(chan struct{})
-	tick = make(chan time.Time, 1)
+	idle = view.NewIdle(clock.Now)
+	stop, done = make(chan struct{}), make(chan struct{})
 	go func() {
-		a.keepAlive(make(chan struct{}), tick)
+		a.keepAlive(stop, tick, idle, never)
 		close(done)
 	}()
-	clock.advance(2 * pingIdle)
-	tick <- clock.Now()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("keepalive kept running after a failed ping")
+	require.Equal(t, 1, step(2*pingIdle))
+	require.Equal(t, 1, step(2*pingIdle), "pinged a session that is gone")
+	close(stop)
+	<-done
+}
+
+func TestAnalyze_ExpiresWithoutInput(t *testing.T) {
+	clock := &testClock{now: testNow}
+	idle, busy := view.NewIdle(clock.Now), atomic.Bool{}
+	tick, expired := make(chan time.Time), make(chan bool, 1)
+	a := newActivityClient(&countingSession{}, clock.Now)
+	go func() { expired <- a.keepAlive(make(chan struct{}), tick, idle, busy.Load) }()
+	// As above, the second tick waits for the first to be handled.
+	step := func(d time.Duration) {
+		clock.advance(d)
+		tick <- clock.Now()
+		tick <- clock.Now()
 	}
+	for range 9 {
+		step(time.Minute) // each one pings: a ping is not use
+	}
+	idle.Touch() // a key
+	step(9 * time.Minute)
+	busy.Store(true)
+	step(5 * time.Minute) // past the limit, with a training running
+	busy.Store(false)
+	step(9 * time.Minute)
+	require.Empty(t, expired, "expired while used")
+	clock.advance(time.Minute)
+	for range 3 { // the last step's second tick may already see the new time
+		select {
+		case tick <- clock.Now():
+		case got := <-expired:
+			require.True(t, got)
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+	t.Fatal("still open after 10 minutes without input")
+}
+
+func TestIdleResult(t *testing.T) {
+	expired := make(chan struct{})
+	other := errors.New("other")
+	require.ErrorIs(t, idleResult(other, expired), other)
+	require.NoError(t, idleResult(nil, expired))
+	close(expired)
+	require.ErrorIs(t, idleResult(nil, expired), errIdle)
+	require.ErrorContains(t, errIdle, "10 minutes")
 }
 
 // writeTestCert writes a throwaway self-signed certificate and key (test fixtures, not secrets).

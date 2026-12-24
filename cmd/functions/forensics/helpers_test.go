@@ -7,10 +7,9 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
@@ -21,6 +20,7 @@ var testNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 // fakeDaemon serves the control protocol over net.Pipe with the real frame codec.
 type fakeDaemon struct {
 	t       *testing.T
+	mu      sync.Mutex // reqs and ended: a command may follow another before its END is read
 	reply   func(*wire.Request) (*wire.Response, string)
 	reqs    []*wire.Request
 	ended   bool
@@ -47,7 +47,7 @@ func stubSystem(t *testing.T, reply func(*wire.Request) (*wire.Response, string)
 			d.dials++
 			client, server := net.Pipe()
 			d.done = make(chan struct{})
-			go d.serve(server)
+			go d.serve(server, d.done)
 			return editprotected.NewForensicsSession(client, password)
 		},
 		now: func() time.Time { return testNow },
@@ -55,8 +55,8 @@ func stubSystem(t *testing.T, reply func(*wire.Request) (*wire.Response, string)
 	return d
 }
 
-func (d *fakeDaemon) serve(conn net.Conn) {
-	defer close(d.done)
+func (d *fakeDaemon) serve(conn net.Conn, done chan struct{}) {
+	defer close(done)
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	auth, _ := r.ReadString('\n')
@@ -69,10 +69,14 @@ func (d *fakeDaemon) serve(conn net.Conn) {
 	for {
 		req, err := wire.ReadRequest(r)
 		if err != nil {
+			d.mu.Lock()
 			d.ended = errors.Is(err, wire.ErrEnd)
+			d.mu.Unlock()
 			return
 		}
+		d.mu.Lock()
 		d.reqs = append(d.reqs, req)
+		d.mu.Unlock()
 		resp, refusal := d.reply(req)
 		if refusal != "" {
 			_ = wire.WriteError(conn, refusal)
@@ -93,20 +97,13 @@ func (d *fakeDaemon) wait() []*wire.Request {
 	case <-time.After(5 * time.Second):
 		d.t.Fatal("fake daemon never saw the session end")
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.reqs
 }
 
-// newForensicsCmd is a fresh tree: cobra keeps flag values across runs of one command.
-func newForensicsCmd() *cobra.Command {
-	c := newShell()
-	for _, sub := range subcommands {
-		c.AddCommand(sub())
-	}
-	return c
-}
-
 func runCmd(args ...string) (stdout, stderr string, err error) {
-	c := newForensicsCmd()
+	c := newTree()
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errOut)

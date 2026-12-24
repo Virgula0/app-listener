@@ -18,6 +18,9 @@ import (
 // walks the whole dataset.
 const forensicsTimeout = 5 * time.Minute
 
+// ErrForensicsAuth: the daemon did not accept the password.
+var ErrForensicsAuth = errors.New("authentication failed")
+
 // ForensicsSession is an authenticated control connection in its forensics phase (wire frames).
 // Safe for concurrent use: frames are serialized.
 type ForensicsSession struct {
@@ -53,7 +56,7 @@ func startForensics(s *liveSession, password string) (*ForensicsSession, error) 
 	// The watch-path list AUTH returns is not needed here: discard it.
 	if _, err := s.Authenticate(password); err != nil {
 		s.End()
-		return nil, fmt.Errorf("authentication failed: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrForensicsAuth, err)
 	}
 	return newForensicsSession(s), nil
 }

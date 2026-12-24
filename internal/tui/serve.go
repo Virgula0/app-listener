@@ -230,6 +230,11 @@ func (m *servedModel) View() string {
 // secure shutdown ordering holds because the caller's deferred use case stop runs after Serve
 // returns.
 func Serve(local, browser tea.Model, options ServeOptions) error {
+	return serveUntil(nil, local, browser, options)
+}
+
+// serveUntil is Serve, which also ends once quit closes (nil: never).
+func serveUntil(quit <-chan struct{}, local, browser tea.Model, options ServeOptions) error {
 	if !isInteractiveTerminal() {
 		return errors.New("--serve needs an interactive terminal for the local TUI; use --headless without --serve for services")
 	}
@@ -250,6 +255,7 @@ func Serve(local, browser tea.Model, options ServeOptions) error {
 	localProgram := tea.NewProgram(local, tea.WithAltScreen(), tea.WithoutSignalHandler())
 	server := newServeServer(serveHandler(options, browserProgram, hub))
 
+	defer quitWhen(localProgram, quit)()
 	return runServe(localProgram, browserProgram, server, listener, hub, options)
 }
 

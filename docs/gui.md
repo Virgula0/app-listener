@@ -270,8 +270,11 @@ name protected paths, so the daemon shows them only after the edit-protected pas
 needs the daemon running with a password and asks for it when you press **Open findings**. Like
 the [Protected](#protected) page it runs the installed headless binary
 (`edit-protected --backend`), which authenticates and relays each request over the daemon's
-control socket; the window never opens the socket or `forensics.db` itself. The session stays open
-until **End session** or the window closes (the window keeps it alive meanwhile). Starting, stopping
+control socket; the window never opens the socket or `forensics.db` itself. The
+password is asked once per session, which stays open until **End session**, the window closes, or
+**10 minutes** pass without use. Requests, tabs, filters and moving around the graph are use, and so is a
+running review or training; scrolling a list or a text is not seen, so in the last minute a bar offers
+**Keep it open**. A session that closed this way asks for the password again. Starting, stopping
 and removing datasets stays on the command line (`forensics dataset`).
 
 The session has two tabs, **Findings** and [**Models**](#models). The page shows one thing at a time
@@ -475,13 +478,14 @@ the same run view (and under the same rules) as the actions above:
 |---|---|
 | Keep the desktop build (app-listener-gui), off by default | `--keep-gui` |
 | Also delete the fscrypt master key, off by default | `--delete-key` |
+| Also delete the forensics data, off by default (left off, it is asked at the end) | `--forensics-too` |
 
 Like the terminal, it is refused while the daemon runs (under systemd or not): the button is
 disabled until you stop it on the [Daemon](#daemon) page (or `sudo systemctl stop
 app-listener-daemon`), which locks its folders again. Uninstall never stops the daemon itself. **Uninstall** first shows a summary to confirm,
 then each encrypted folder is asked about (decrypt permanently, or keep encrypted; the plaintext
 copy is swapped in before the encrypted original is deleted), and the per-user ssh-agent setup, the
-backup cleanup and the `.app_listener.ciphertext` leftovers ask as in the terminal. The facultatives
+forensics data, the backup cleanup and the `.app_listener.ciphertext` leftovers ask as in the terminal. The facultatives
 (ssh-agent unit, Bun redirect, Claude Code's managed settings, the browsers' `file://` block) and the
 daemon's state files go with the install, as in the terminal. Removing the desktop build
 deletes `/usr/local/sbin/app-listener-gui`; the open window keeps running until you close it.

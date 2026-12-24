@@ -19,6 +19,16 @@ func register(sub func() *cobra.Command) {
 	ForensicsCmd.AddCommand(sub())
 }
 
+// newTree is a fresh `forensics` with its subcommands, for a run of its own: cobra keeps flag values
+// across runs of one command.
+func newTree() *cobra.Command {
+	c := newShell()
+	for _, sub := range subcommands {
+		c.AddCommand(sub())
+	}
+	return c
+}
+
 func newShell() *cobra.Command {
 	return &cobra.Command{
 		Use:   "forensics",
@@ -29,9 +39,11 @@ rules raise. Detection only: what the guard allows changes only when you apply a
 rule a finding suggests ("suggest apply").
 
 Every subcommand needs the daemon running and the edit-protected password,
-asked on the terminal: forensics data discloses protected paths.`,
+asked on the terminal: forensics data discloses protected paths. "console" asks
+it once and runs any number of them.`,
 		Example: `  sudo app-listener forensics dataset start laptop
   sudo app-listener forensics findings ls --severity high
+  sudo app-listener forensics console
   sudo app-listener forensics report finding 12 --format html -o report.html`,
 		Args: cobra.NoArgs,
 	}

@@ -236,6 +236,9 @@ func (p *forensicsPage) setVerdict(v doc.Verdict) {
 }
 
 func (p *forensicsPage) sendVerdict(v doc.Verdict) {
+	if p.cur == nil || p.sess == nil { // the session closed while its question was open
+		return
+	}
 	id, sess := p.cur.ID, p.sess
 	var f *doc.Finding
 	var err error

@@ -28,9 +28,9 @@ func find(t *testing.T, root *cobra.Command, path ...string) *cobra.Command {
 }
 
 func TestForensicsCmd_Tree(t *testing.T) {
-	root := newForensicsCmd()
+	root := newTree()
 	require.Equal(t, "forensics", root.Name())
-	require.Equal(t, []string{"analyze", "dataset", "findings", "model", "report", "suggest", "verdict"}, subNames(root))
+	require.Equal(t, []string{"analyze", "console", "dataset", "findings", "model", "report", "suggest", "verdict"}, subNames(root))
 	require.Equal(t, []string{"baseline", "ls", "resume", "rm", "start", "stats", "stop"}, subNames(find(t, root, "dataset")))
 	require.Equal(t, []string{"restart", "stop"}, subNames(find(t, root, "dataset", "baseline")))
 	require.Equal(t, []string{"ls"}, subNames(find(t, root, "findings")))

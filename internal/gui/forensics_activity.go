@@ -57,7 +57,9 @@ func newActivityView(p *forensicsPage, lead ...tabItem) *activityView {
 	a.tabs = newTabBar(append(slices.Clone(lead), tabItem{"Graph", iconGraph, a.graph.root},
 		tabItem{"Timeline", "pulse", a.timeline()})...)
 	a.root = container.New(a.split, a.tabs.root, a.insp.root)
+	a.graph.flow.onUse = p.used
 	a.tabs.onSelect = func(i int) {
+		p.used()
 		a.split.keepEmpty = i >= a.graphTab
 		a.root.Refresh()
 	}
@@ -65,12 +67,13 @@ func newActivityView(p *forensicsPage, lead ...tabItem) *activityView {
 }
 
 func (a *activityView) timeline() fyne.CanvasObject {
+	p := a.p
 	a.table = newDataTable([]column{{labelTime, 105}, {labelProcess, 150}, {"Operation", 90}, {"Object", 0}, {"Size", 90}},
-		func() int { return len(a.events) }, a.eventCell, func(i int) { a.inspectEvent(a.events[i].ID) })
-	a.search = newSearchEntry("Search events", func(string) { a.filter() })
+		func() int { return len(a.events) }, a.eventCell, func(i int) { p.used(); a.inspectEvent(a.events[i].ID) })
+	a.search = newSearchEntry("Search events", func(string) { p.used(); a.filter() })
 	a.outcome = newSelect([]string{labelAllOutcomes, labelDenied, "Failed", labelAllowed}, nil)
 	a.outcome.Selected = labelAllOutcomes
-	a.outcome.OnChanged = func(string) { a.filter() }
+	a.outcome.OnChanged = func(string) { p.used(); a.filter() }
 	a.count = widget.NewLabel("")
 	a.count.Importance = widget.LowImportance
 	return container.NewBorder(newWrapRow(container.NewGridWrap(fyne.NewSize(240, a.search.MinSize().Height), a.search),

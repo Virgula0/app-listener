@@ -1,6 +1,7 @@
 package forensics
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -15,6 +16,19 @@ const (
 	// pingCheck is how often idleness is checked.
 	pingCheck = 15 * time.Second
 )
+
+// errIdle ends a session nobody used, and the password it kept.
+var errIdle = fmt.Errorf("closed after %d minutes without input", int(view.IdleLimit.Minutes()))
+
+// idleResult is errIdle if the view was closed for being idle, else its own error.
+func idleResult(err error, expired <-chan struct{}) error {
+	select {
+	case <-expired:
+		return errIdle
+	default:
+		return err
+	}
+}
 
 // activityClient is the session both analyze views share; it notes when a frame last went out.
 type activityClient struct {
@@ -42,20 +56,24 @@ func (a *activityClient) idle() time.Duration {
 	return a.now().Sub(a.last)
 }
 
-// keepAlive pings on each tick once the session has been idle pingIdle, until stop closes or a
-// ping fails (the session is gone: the next request reports it).
-func (a *activityClient) keepAlive(stop <-chan struct{}, tick <-chan time.Time) {
-	s := view.NewSession(a, true)
+// keepAlive runs until stop closes or idle expires, which it reports. On each tick it notes a busy
+// session as used and pings one silent for pingIdle; after a failed ping it stops pinging (the
+// session is gone: the next request reports it).
+func (a *activityClient) keepAlive(stop <-chan struct{}, tick <-chan time.Time, idle *view.Idle, busy func() bool) (expired bool) {
+	s, alive := view.NewSession(a, true), true
 	for {
 		select {
 		case <-stop:
-			return
+			return false
 		case <-tick:
-			if a.idle() < pingIdle {
-				continue
+			if busy() {
+				idle.Touch()
 			}
-			if err := s.Ping(); err != nil {
-				return
+			if idle.Left() <= 0 {
+				return true
+			}
+			if alive && a.idle() >= pingIdle {
+				alive = s.Ping() == nil
 			}
 		}
 	}

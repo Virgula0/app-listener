@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/view"
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/logging"
@@ -138,6 +139,9 @@ func confirmOnTerminal(question string) (bool, error) {
 	ok := false
 	err := huh.NewForm(huh.NewGroup(huh.NewConfirm().Title(question).
 		Description("If the reload fails, the daemon keeps the current configuration and restores daemon.conf.").
-		Affirmative("Apply").Negative("Cancel").Value(&ok))).Run()
+		Affirmative("Apply").Negative("Cancel").Value(&ok))).WithTimeout(view.IdleLimit).Run()
+	if errors.Is(err, huh.ErrTimeout) {
+		return false, errIdle
+	}
 	return ok, err
 }

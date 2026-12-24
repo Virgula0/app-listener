@@ -125,6 +125,9 @@ every change to enforcement paths as security-sensitive:
   The Forensics page relays an allowlist of frames after AUTH (`backend_forensics.go`: never a dataset
   write). A review or training is `forensics_job`: a second connection with the password the session
   proved, beside the request loop, dropped (the daemon then stops the work) on cancel and on EOF.
+- **A kept forensics password lives in one process only** (`forensics console`, `analyze`, the window's
+  backend) and goes with it after `view.IdleLimit`: pings never count as use, a running job does. Never
+  a ticket or a daemon-side session another process could pick up; each console command does its own AUTH.
 - **The daemon self-protects.** It guards its own `/etc/app-listener` config + fscrypt
   key + `binaries.db` (password hash) (`selfguards.go`) and drops to `guard.ModeReadOnly` where appropriate — keep those
   guarantees intact.

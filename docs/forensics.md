@@ -30,7 +30,8 @@ protected resource is not recorded, so malware that leaves them alone raises not
 - **The edit-protected password.** The commands talk to the daemon over its control socket
   (`/run/app-listener-daemon.control`), which exists while the daemon runs with an edit-protected
   password, and authenticate first, because forensics data discloses protected paths. The
-  password is asked on the terminal and sent only over the socket, never on the command line or in
+  password is asked on the terminal (by each command, or once by the [console](#console)) and sent
+  only over the socket, never on the command line or in
   the environment. The daemon answers nothing before the password is proven; `dataset ls` is
   metadata only, but it is behind the password too. See [edit-protected](edit-protected.md) for
   setting or changing it.
@@ -39,6 +40,7 @@ protected resource is not recorded, so malware that leaves them alone raises not
 
 ```text
 app-listener forensics
+├── console                                ask the password once, run any of the commands below
 ├── dataset
 │   ├── start NAME [--retention D] [--baseline-max D]
 │   │                                      begin collecting a new dataset (baseline first)
@@ -73,6 +75,38 @@ app-listener forensics
 ```
 
 `DATASET` is a dataset's name or its id, everywhere.
+
+## Console
+
+Each command asks for the password. To run several, open the console, which asks once:
+
+```text
+$ sudo app-listener forensics console
+forensics> dataset ls
+forensics> findings ls --severity high
+forensics> verdict 12 benign
+forensics> exit
+```
+
+It takes every command of the tree above, [`analyze`](#analyze) included, without the
+`sudo app-listener forensics` in front (a pasted full command works too). Quotes and backslashes
+work as in a shell, but nothing is expanded: no variables, wildcards, pipes or redirections.
+`up` and `down` go through the lines typed before, which are not saved anywhere, and `help` lists the
+commands.
+
+- The password stays in the console's memory only. Another terminal, or a command outside the
+  console, asks for it. The daemon keeps no open session for it: each command authenticates on its own
+  connection, as it does outside.
+- It closes after **10 minutes without a key**. A running command counts as use, but a question left
+  unanswered doesn't: `suggest apply`'s closes the console after 10 minutes, and so does an `analyze`
+  that closed for being idle.
+- It also closes if the daemon refuses the password, for example after you changed it.
+- `Ctrl-C` stops the running command and comes back to the prompt (a second one ends the console). On
+  an empty line it leaves, like `Ctrl-D`, `exit` and `quit`.
+
+While it is open, whoever can type in that terminal can run these commands, `dataset rm` and
+`suggest apply` included. That goes for a program of yours that controls the terminal too, such as
+one that sends keys through tmux. Leave it when you are done.
 
 ## Datasets
 
@@ -410,7 +444,9 @@ status shows the job's stage, and a review that ends while you are elsewhere wai
 Stopping it, or quitting (which asks first), ends the work in the daemon like Ctrl-C on
 `model train`.
 
-An idle session pings the daemon every 60 seconds, so it stays open however long the view does.
+The view closes after **10 minutes without a key**, in the terminal or in the browser mirror, and the
+password goes with it. A running review or training counts as use. Until then it pings the daemon every
+60 seconds, so the session stays open while you read.
 
 ### Browser mirror
 

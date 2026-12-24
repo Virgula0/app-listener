@@ -51,6 +51,7 @@ app-listener
 │   ├── list
 │   └── add PATH...
 ├── forensics                           record and review activity   forensics.md
+│   ├── console                         ask the password once, run any of these
 │   ├── dataset start NAME [--retention D] [--baseline-max D]
 │   ├── dataset baseline stop           end the baseline, keep collecting
 │   ├── dataset baseline restart        record the baseline again
@@ -83,7 +84,7 @@ app-listener
 │   ├── backups restore                 undo the encryption
 │   ├── backups delete
 │   └── facultatives                    install optional setup
-├── uninstall
+├── uninstall [--delete-key] [--keep-gui] [--forensics-too]
 │   └── facultatives                    remove optional setup
 └── update [--channel C]
 ```

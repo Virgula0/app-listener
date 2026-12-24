@@ -23,13 +23,13 @@ import (
 const selfSignedValidity = 7 * 24 * time.Hour
 
 // ServeForensics serves the analyze mirror: browser keys are forwarded (its session must be
-// read-only), and a bind outside loopback needs options.TLS.
-func ServeForensics(local, browser tea.Model, options ServeOptions) error {
+// read-only), and a bind outside loopback needs options.TLS. It ends when the user quits or quit closes.
+func ServeForensics(quit <-chan struct{}, local, browser tea.Model, options ServeOptions) error {
 	if err := CheckForensicsServe(options.Address, options.TLS != nil); err != nil {
 		return err
 	}
 	options.Input = true
-	return Serve(local, browser, options)
+	return serveUntil(quit, local, browser, options)
 }
 
 // CheckForensicsServe refuses plain HTTP outside loopback: the mirror carries protected paths

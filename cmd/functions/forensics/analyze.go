@@ -30,9 +30,10 @@ func init() { register(newAnalyzeCmd) }
 
 // ui runs the views; tests swap it.
 var ui = struct {
-	run   func(tea.Model) error
-	serve func(local, browser tea.Model, options tui.ServeOptions) error
-}{run: tui.RunForensics, serve: tui.ServeForensics}
+	run   func(m tea.Model, quit <-chan struct{}) error
+	serve func(quit <-chan struct{}, local, browser tea.Model, options tui.ServeOptions) error
+	line  func(prompt string, history []string, idle *view.Idle) (string, error)
+}{run: tui.RunForensics, serve: tui.ServeForensics, line: tui.ReadLine}
 
 func newAnalyzeCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -43,6 +44,8 @@ lineage tree, pivot on a node, drill into an edge's raw events, read the timelin
 and the explanation with its evidence, mark a verdict, export a report and review
 the rule a finding suggests (a). The models page (m) reviews a baseline, trains a
 model on it, and loads, unloads or removes stored ones.
+
+It closes after 10 minutes without a key, unless a review or training runs.
 
 --serve mirrors the view to a browser read-only: it can browse but never mark a
 verdict, export, apply a rule or change a model. Outside loopback the mirror is
@@ -174,28 +177,34 @@ func analyze(cmd *cobra.Command, o *analyzeOptions) error {
 	defer func() { _ = s.Close() }()
 
 	client := newActivityClient(s, sys.now)
-	ticker := time.NewTicker(pingCheck)
-	defer ticker.Stop()
-	stop := make(chan struct{})
-	defer close(stop)
-	go client.keepAlive(stop, ticker.C)
-
 	localSession, mirrorSession := analyzeSessions(client, jobRunner(password))
 	defer func() {
 		if j := localSession.Job(); j != nil {
 			j.Cancel()
 		}
 	}()
+	idle := view.NewIdle(sys.now)
+	expired := make(chan struct{})
+	ticker := time.NewTicker(pingCheck)
+	defer ticker.Stop()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		if client.keepAlive(stop, ticker.C, idle, func() bool { return localSession.Job() != nil }) {
+			close(expired)
+		}
+	}()
+
 	local := tui.NewForensicsModel(localSession, tui.ForensicsOptions{Dataset: o.dataset, Finding: o.finding,
-		Export: writeExport, Banner: plan.notice,
+		OnKey: idle.Touch, Export: writeExport, Banner: plan.notice,
 		Rule: func(edits []doc.RuleEdit) (string, func() error, error) { return prepareRule(password, edits) }})
 	if !o.serve.Enabled {
-		return ui.run(local)
+		return idleResult(ui.run(local, expired), expired)
 	}
 	mirror := tui.NewForensicsModel(mirrorSession, tui.ForensicsOptions{Dataset: o.dataset, Finding: o.finding,
-		Mirror: true})
-	return ui.serve(local, mirror, tui.ServeOptions{Address: o.serve.Address, Username: o.serve.Username,
-		Password: o.serve.Password, TLS: plan.TLS})
+		OnKey: idle.Touch, Mirror: true})
+	return idleResult(ui.serve(expired, local, mirror, tui.ServeOptions{Address: o.serve.Address, Username: o.serve.Username,
+		Password: o.serve.Password, TLS: plan.TLS}), expired)
 }
 
 // writeExport writes an analyze export like `report -o`: root-owned 0600, no symlink anywhere.

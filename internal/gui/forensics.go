@@ -5,6 +5,7 @@ package gui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +26,15 @@ import (
 	"github.com/Virgula0/app-listener/internal/logging"
 )
 
-// forensicsPingInterval keeps an idle session inside the daemon's 5-minute per-frame deadline.
-const forensicsPingInterval = time.Minute
+const (
+	// forensicsPingInterval keeps a silent session inside the daemon's 5-minute per-frame deadline.
+	forensicsPingInterval = time.Minute
+	// forensicsIdleCheck is how often the session's idle limit is checked.
+	forensicsIdleCheck = 5 * time.Second
+	// forensicsIdleWarning is how long before it closes an idle session says so: scrolling a table
+	// is not seen as use, so whoever is reading must be able to keep it open.
+	forensicsIdleWarning = time.Minute
+)
 
 // verdictCol is the findings table's verdict column.
 const verdictCol = 2
@@ -68,6 +76,10 @@ type forensicsPage struct {
 	sess     *view.Session
 	stopPing chan struct{}
 	ended    *fyne.Container
+	// idle is the open session's, on now's clock; idleBar warns before it runs out.
+	now     func() time.Time
+	idle    *view.Idle
+	idleBar *fyne.Container
 
 	// screen holds what the open session shows: the list, a finding or a pivot, one at a time.
 	screen *fyne.Container
@@ -104,7 +116,7 @@ type forensicsPage struct {
 	pivotView
 }
 
-func newForensicsPage(s *shell) *forensicsPage { return &forensicsPage{s: s} }
+func newForensicsPage(s *shell) *forensicsPage { return &forensicsPage{s: s, now: time.Now} }
 
 func (p *forensicsPage) view() fyne.CanvasObject {
 	p.statusT = newStatusTile("magnifying-glass", "Findings")
@@ -207,7 +219,8 @@ func (p *forensicsPage) open() {
 			return
 		}
 		p.link = link
-		p.sess = view.NewSession(editbackend.ForensicsClient{C: link}, false).WithJobs(
+		p.idle = view.NewIdle(p.now)
+		p.sess = view.NewSession(usedClient{editbackend.ForensicsClient{C: link}, p.idle}, false).WithJobs(
 			func(ctx context.Context, req *wire.Request, onProgress func(forensics.Progress)) (*wire.Response, error) {
 				return editbackend.RunForensicsJob(ctx, link, req, onProgress)
 			})
@@ -215,25 +228,77 @@ func (p *forensicsPage) open() {
 	})
 }
 
+// usedClient counts each request as use of the session; pings go around it.
+type usedClient struct {
+	view.Client
+	idle *view.Idle
+}
+
+func (c usedClient) Do(req *wire.Request) (*wire.Response, error) {
+	c.idle.Touch()
+	return c.Client.Do(req)
+}
+
 func (p *forensicsPage) firstLoad() {
 	p.ended.Hide()
+	p.used()
 	p.showList()
 	p.showSession(true)
 	p.watch(p.link)
 	p.load()
 }
 
-// watch pings the idle session and shows a banner when the backend exits.
+// used notes that the user did something that sends no request.
+func (p *forensicsPage) used() {
+	if p.idle != nil {
+		p.idle.Touch()
+	}
+	p.warnIdle(false)
+}
+
+// warnIdle shows or hides the idle warning, laying the session out again around it.
+func (p *forensicsPage) warnIdle(on bool) {
+	if p.idleBar == nil || p.idleBar.Visible() == on {
+		return
+	}
+	showIf(p.idleBar, on)
+	p.session.Refresh()
+}
+
+// checkIdle warns before an unused session's idle limit and ends it there, with the password its
+// backend keeps. A running job is use.
+func (p *forensicsPage) checkIdle() {
+	if p.link == nil || p.idle == nil {
+		return
+	}
+	if p.jobRunning() {
+		p.idle.Touch()
+	}
+	switch left := p.idle.Left(); {
+	case left <= 0:
+		p.end()
+		showInformation("Forensics session closed", fmt.Sprintf("Nobody used it for %d minutes. Open the "+
+			"findings again to go on: the password is asked again.", int(view.IdleLimit.Minutes())), p.s.win)
+	case left <= forensicsIdleWarning:
+		p.warnIdle(true)
+	default:
+		p.warnIdle(false)
+	}
+}
+
+// watch pings the open session, checks its idle limit and shows a banner when the backend exits.
 func (p *forensicsPage) watch(link backendLink) {
 	if p.s.syncBackground {
 		return
 	}
 	stop := make(chan struct{})
 	p.stopPing = stop
-	sess := p.sess
+	pings := view.NewSession(editbackend.ForensicsClient{C: link}, true)
 	go func() {
 		tick := time.NewTicker(forensicsPingInterval)
 		defer tick.Stop()
+		check := time.NewTicker(forensicsIdleCheck)
+		defer check.Stop()
 		for {
 			select {
 			case <-stop:
@@ -245,8 +310,14 @@ func (p *forensicsPage) watch(link backendLink) {
 					}
 				})
 				return
+			case <-check.C:
+				fyne.Do(func() {
+					if p.link == link {
+						p.checkIdle()
+					}
+				})
 			case <-tick.C:
-				_ = sess.Ping() // a dead session surfaces as Done
+				_ = pings.Ping() // a dead session surfaces as Done
 			}
 		}
 	}()
@@ -264,7 +335,8 @@ func (p *forensicsPage) end() {
 	if p.jobRunning() {
 		p.sess.Job().Cancel()
 	}
-	p.link, p.sess = nil, nil
+	p.link, p.sess, p.idle = nil, nil, nil
+	p.warnIdle(false)
 	if p.stopPing != nil {
 		close(p.stopPing)
 		p.stopPing = nil
@@ -467,11 +539,15 @@ func (p *forensicsPage) renderDatasets() {
 func (p *forensicsPage) investigation() fyne.CanvasObject {
 	p.ended = container.NewVBox()
 	p.ended.Hide()
+	p.idleBar = container.NewVBox(newPanel(hfill(boldLabel("This session closes in less than a minute: it is not being used."),
+		newTextButton("Keep it open", p.used))))
+	p.idleBar.Hide()
 	findings := p.buildList()
 	p.models = newModelsView(p)
 	p.tabs = newTabBar(tabItem{"Findings", "magnifying-glass", findings}, tabItem{titleModels, "cpu", p.models.root})
 	p.tabs.trail(newButton("Export dataset", icon("export"), p.exportDatasetDialog), newButton("End session", icon("x"), p.askEnd))
 	p.tabs.onSelect = func(i int) {
+		p.used()
 		if i == 1 {
 			p.models.refresh()
 		}
@@ -480,11 +556,12 @@ func (p *forensicsPage) investigation() fyne.CanvasObject {
 	p.buildFinding()
 	p.buildPivot()
 	p.screen = container.NewStack(p.listRoot)
-	p.session = container.NewBorder(container.NewVBox(p.ended, p.models.strip), nil, nil, nil, p.screen)
+	p.session = container.NewBorder(container.NewVBox(p.ended, p.idleBar, p.models.strip), nil, nil, nil, p.screen)
 	return p.session
 }
 
 func (p *forensicsPage) showScreen(o fyne.CanvasObject) {
+	p.used()
 	p.screen.Objects = []fyne.CanvasObject{o}
 	p.screen.Refresh()
 }
