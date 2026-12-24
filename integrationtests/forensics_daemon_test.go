@@ -337,6 +337,7 @@ var (
 // on collecting: the model is stored without the excluded episode, the guard denies all along, and no
 // worker is left.
 func (s *IntegrationSuite) TestTrain_ModelFittedInJail() {
+	s.skipIfHostCollects()
 	c, _ := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 	// Spread out: the newest fifth of the time calibrates, so it needs episodes too.
@@ -378,6 +379,7 @@ func (s *IntegrationSuite) TestTrain_ModelFittedInJail() {
 // rule reports becomes a finding, while the guard goes on denying; the stealer's finding gets the
 // model's scores. A daemon restart keeps the model loaded and scoring.
 func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
+	s.skipIfHostCollects()
 	c, ds := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 	code, out := s.exec(c, []string{"sh", "-c", "for i in $(seq 120); do " + replayStealer + " contact " + replayKey +
@@ -492,6 +494,7 @@ func replayReason(f *doc.FindingSummary, detector string) doc.Reason {
 // around the guard. The findings cite the exact records: the read's size, the KTime interval to the
 // connect, and each denied bypass attempt; the endpoint the baseline taught is not flagged.
 func (s *IntegrationSuite) TestForensics_DetectsStealerReplay() {
+	s.skipIfHostCollects()
 	c, dataset := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 
@@ -592,6 +595,7 @@ func (s *IntegrationSuite) TestForensics_DetectsStealerReplay() {
 // the one it does use, others still read it, and neither the live admission of catalog binaries nor a
 // catalog refresh undoes it.
 func (s *IntegrationSuite) TestForensics_SuggestedRuleDenies() {
+	s.skipIfHostCollects()
 	const (
 		dir, marker         = "/root/.config/JetBrains", "TOP-SECRET-SUGGEST-61D0"
 		secret              = dir + "/secret"
@@ -819,6 +823,7 @@ func (s *IntegrationSuite) replayBaseline(c testcontainers.Container) string {
 // 3.10: which attacks a trained model catches, and that it stays silent on the baseline's own
 // behavior. Only what it caught in every measured run is asserted; the table in the log has the rest.
 func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
+	s.skipIfHostCollects()
 	c, _ := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/open_by_handle_at"), replayHandle, 0o755))

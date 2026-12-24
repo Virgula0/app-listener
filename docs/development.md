@@ -47,6 +47,9 @@ with RAM.
   Docker and skips when `docker` is not on `PATH`.
   It also runs `TestDaemon_RealBrowserProfiles`, which downloads Firefox and Google Chrome (about
   300 MB) and runs them under Xvfb; `make test-integration APPLISTENER_BROWSER_TESTS=` skips it.
+  The tests that replay an attack or train a model are skipped while this host's own daemon collects
+  a [forensics](forensics.md) dataset (read from its journal, so run them as a user who may read it):
+  each daemon would record the other's processes. Stop the dataset to run them.
   Runs keep what they download under `build/test`: apt's lists and packages per image
   (`_apt-cache/`) and the browsers (`cache/`, fetched again after 7 days). Delete them to start fresh.
 
