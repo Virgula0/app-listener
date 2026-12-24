@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,7 +94,11 @@ func records(n int) []forensics.Record {
 
 func newDataset(t *testing.T, s *DB) Dataset {
 	t.Helper()
-	ds, err := s.CreateDataset(context.Background(), DatasetConfig{Name: "t"})
+	all, err := s.Datasets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds, err := s.CreateDataset(context.Background(), DatasetConfig{Name: fmt.Sprintf("t%d", len(all))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +200,7 @@ func TestStore_SchemaRoundTrip(t *testing.T) {
 func TestStore_DatasetDefaults(t *testing.T) {
 	s, _ := openTest(t)
 	ds := newDataset(t, s)
-	want := DatasetConfig{Name: "t", RetentionSec: int64(forensics.DefaultRetention / time.Second),
+	want := DatasetConfig{Name: "t0", RetentionSec: int64(forensics.DefaultRetention / time.Second),
 		MaxSize: forensics.DefaultMaxDatasetSize, AlertBudget: forensics.DefaultAlertBudget,
 		BaselineMaxSec: int64(forensics.DefaultBaselineMax / time.Second)}
 	if ds.Config != want {
@@ -726,7 +731,7 @@ func TestFindings_RoundTripFilterVerdict(t *testing.T) {
 
 func TestStore_RefusesOverflowingRetention(t *testing.T) {
 	s, _ := openTest(t)
-	if _, err := s.CreateDataset(context.Background(), DatasetConfig{RetentionSec: 1 << 62}); err == nil {
+	if _, err := s.CreateDataset(context.Background(), DatasetConfig{Name: "long", RetentionSec: 1 << 62}); err == nil {
 		t.Fatal("accepted a retention whose cutoff overflows int64 ns")
 	}
 }
@@ -903,5 +908,62 @@ func TestRemoveDataset_BatchedWithProgress(t *testing.T) {
 	}
 	if _, err := s.Dataset(ctx, ds.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("dataset still listed: %v", err)
+	}
+}
+
+func TestDataset_NameIsRequiredAndUnique(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTest(t)
+	create := func(name string) (Dataset, error) { return s.CreateDataset(ctx, DatasetConfig{Name: name}) }
+	laptop, err := create("laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", " \t", "a\x1b[2J", "a\nb", "a\u202eb", strings.Repeat("n", maxNameLen+1)} {
+		if _, err := create(bad); err == nil {
+			t.Errorf("name %q was accepted", bad)
+		}
+	}
+	for _, used := range []string{"laptop", laptop.ID} {
+		if _, err := create(used); !errors.Is(err, ErrExists) {
+			t.Errorf("name %q: %v, want ErrExists", used, err)
+		}
+	}
+	if all, err := s.Datasets(ctx); err != nil || len(all) != 1 {
+		t.Fatalf("a refused name left a dataset: %+v, %v", all, err)
+	}
+	if err := s.RemoveDataset(ctx, laptop.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create("laptop"); err != nil {
+		t.Errorf("the name of a removed dataset: %v", err)
+	}
+}
+
+func TestResolveDataset(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTest(t)
+	a := newDataset(t, s)
+	// Datasets of versions that checked no names: rm by one of these must never pick another dataset.
+	shadow, twin, unnamed := storeLegacy(t, s, a.ID), storeLegacy(t, s, a.Config.Name), storeLegacy(t, s, "")
+	for ref, want := range map[string]string{a.ID: a.ID, shadow: shadow, twin: twin, unnamed: unnamed} {
+		if got, err := s.ResolveDataset(ctx, ref); err != nil || got != want {
+			t.Errorf("ResolveDataset(%q) = %q, %v; want %q", ref, got, err, want)
+		}
+	}
+	if _, err := s.ResolveDataset(ctx, a.Config.Name); err == nil || !strings.Contains(err.Error(), twin) ||
+		!strings.Contains(err.Error(), a.ID) {
+		t.Errorf("a duplicate name: %v, want both ids", err)
+	}
+	if err := s.RemoveDataset(ctx, twin, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveDataset(ctx, a.Config.Name); err != nil || got != a.ID {
+		t.Errorf("by name = %q, %v; want %q", got, err, a.ID)
+	}
+	for _, none := range []string{"", "nope", a.ID[:8], strings.ToUpper(a.Config.Name)} {
+		if _, err := s.ResolveDataset(ctx, none); !errors.Is(err, ErrNotFound) {
+			t.Errorf("ResolveDataset(%q) = %v, want ErrNotFound", none, err)
+		}
 	}
 }

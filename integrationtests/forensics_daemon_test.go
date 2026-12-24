@@ -28,7 +28,7 @@ const (
 	forensicsEvasion = "/exploits/forensics_evasion"
 )
 
-// startForensicsDaemon starts a daemon guarding /protected that begins collecting dataset "it" at
+// startForensicsDaemon starts a daemon guarding /protected that begins collecting a dataset at
 // startup (APPLISTENER_TEST_FORENSICS_START, -tags ci), with env prepended to the command.
 func (s *IntegrationSuite) startForensicsDaemon(env string) testcontainers.Container {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
@@ -48,7 +48,7 @@ func (s *IntegrationSuite) startForensicsDaemon(env string) testcontainers.Conta
 // launchForensicsDaemon starts the daemon on the written config conf with env and waits for its
 // dataset to collect.
 func (s *IntegrationSuite) launchForensicsDaemon(c testcontainers.Container, conf, env string) {
-	code, out := s.exec(c, []string{"sh", "-c", env + " APPLISTENER_TEST_FORENSICS_START=it nohup /app-listener daemon " +
+	code, out := s.exec(c, []string{"sh", "-c", env + " APPLISTENER_TEST_FORENSICS_START=it-$(date +%s%N) nohup /app-listener daemon " +
 		"--config /etc/app-listener/daemon.conf --headless > /tmp/daemon.log 2>&1 &"})
 	s.Require().Equalf(0, code, "starting daemon: %s", out)
 	s.awaitDaemonUp(c, conf)
@@ -832,7 +832,7 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 	table := fmt.Sprintf("%-8s %-7s %-8s %-8s %-8s %-8s %-10s %s\n", "REPLAY", "CAUGHT", "rarity", "markov", "iforest", "ae", "classifier", "RULES")
 	var wrong []string
 	for _, r := range replays {
-		m := replayStarted.FindStringSubmatch(s.forensicsCLI(c, "dataset start --name "+r.name))
+		m := replayStarted.FindStringSubmatch(s.forensicsCLI(c, "dataset start "+r.name))
 		s.Require().NotNil(m, "no dataset id")
 		// The rules judge against this dataset's own baseline: teach it the two endpoints.
 		code, out := s.drive(c, "known-"+r.name, usual)
@@ -848,6 +848,7 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 		}
 		time.Sleep(2 * time.Second)
 		s.forensicsCLI(c, "dataset stop") // scores what is still open
+		s.Require().Contains(s.forensicsCLI(c, "dataset stats "+r.name), "by program", "a dataset by its name")
 		res := s.replayFindings(c, m[1])
 		s.T().Logf("%s\n%s", r.name, res.why)
 		table += fmt.Sprintf("%-8s %-7t", r.name, res.caught())

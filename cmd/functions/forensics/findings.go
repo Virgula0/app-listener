@@ -41,7 +41,7 @@ func newFindingsCmd() *cobra.Command {
 	fl := ls.Flags()
 	fl.String(flagSince, "", "Only findings from this time on: RFC 3339, YYYY-MM-DD, or a span ago (24h, 7d)")
 	fl.String(flagSeverity, "", "Only findings of at least this severity: low, medium, high, critical")
-	fl.String(flagDataset, "", "Only findings of this dataset (its id)")
+	fl.String(flagDataset, "", "Only findings of this dataset (its name or id)")
 	fl.String(flagSource, "", "Only findings raised by: rule, model")
 	fl.String(flagVerdict, "", "Only findings marked: unmarked, benign, malicious, ignore-exe")
 	fl.Int(flagLimit, defaultListLimit, "How many to list")

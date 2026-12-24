@@ -41,12 +41,12 @@ func newReportCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE:  runReportEpisode,
 	}
-	episode.Flags().String(flagDataset, "", "The dataset the episode belongs to")
+	episode.Flags().String(flagDataset, "", "The dataset the episode belongs to (its name or id)")
 	_ = episode.MarkFlagRequired(flagDataset)
 	dataset := &cobra.Command{
-		Use:   "dataset ID",
-		Short: "Report a dataset: its integrity check, segments and findings",
-		Args:  cobra.ExactArgs(1),
+		Use:   "dataset DATASET",
+		Short: "Report a dataset (its name or id): its integrity check, segments and findings",
+		Args:  oneDataset,
 		RunE:  runReportDataset,
 	}
 	for _, sub := range []*cobra.Command{finding, episode, dataset} {

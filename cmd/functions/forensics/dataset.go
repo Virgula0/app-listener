@@ -24,12 +24,14 @@ func newDatasetCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 	start := &cobra.Command{
-		Use:   "start",
+		Use:   "start NAME",
 		Short: "Begin collecting a new dataset",
-		Args:  cobra.NoArgs,
-		RunE:  runDatasetStart,
+		Long: `Begin collecting a new dataset called NAME. No other dataset may have that name:
+every command that takes a DATASET accepts its name or its id.`,
+		Example: "  sudo app-listener forensics dataset start laptop",
+		Args:    oneDataset,
+		RunE:    runDatasetStart,
 	}
-	start.Flags().String(flagName, "", "Dataset name (model review and train accept it)")
 	start.Flags().String(flagRetention, "",
 		"Keep sealed detection segments this long: a Go duration or days, e.g. 90d, 36h (default 90d)")
 	start.Flags().String(flagBaselineMax, "",
@@ -65,9 +67,9 @@ func newDatasetCmd() *cobra.Command {
 			RunE:  runDatasetStop,
 		},
 		&cobra.Command{
-			Use:   "resume ID",
-			Short: "Append a new segment to an existing dataset",
-			Args:  cobra.ExactArgs(1),
+			Use:   "resume DATASET",
+			Short: "Append a new segment to an existing dataset (its name or id)",
+			Args:  oneDataset,
 			RunE:  runDatasetResume,
 		},
 		&cobra.Command{
@@ -78,18 +80,35 @@ func newDatasetCmd() *cobra.Command {
 		},
 		statsCmd(),
 		&cobra.Command{
-			Use:   "rm ID",
-			Short: "Remove a dataset and everything recorded in it",
-			Args:  cobra.ExactArgs(1),
+			Use:   "rm DATASET",
+			Short: "Remove a dataset (its name or id) and everything recorded in it",
+			Args:  oneDataset,
 			RunE:  runDatasetRm,
 		},
 	)
 	return c
 }
 
-func runDatasetStart(cmd *cobra.Command, _ []string) error {
-	req := &wire.Request{Op: wire.OpDatasetStart}
-	req.Name, _ = cmd.Flags().GetString(flagName)
+func oneDataset(cmd *cobra.Command, args []string) error {
+	return oneNamed("dataset", cmd, args)
+}
+
+// oneNamed wants the name of one what.
+func oneNamed(what string, cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("%s needs the %s's name: %s", cmd.CommandPath(), what, cmd.UseLine())
+	}
+	if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(args[0]) == "" {
+		return fmt.Errorf("the %s's name is empty", what)
+	}
+	return nil
+}
+
+func runDatasetStart(cmd *cobra.Command, args []string) error {
+	req := &wire.Request{Op: wire.OpDatasetStart, Name: args[0]}
 	if v, _ := cmd.Flags().GetString(flagRetention); v != "" {
 		d, err := parseSpan(v)
 		if err != nil {
@@ -203,9 +222,9 @@ const flagTop = "top"
 
 func statsCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "stats ID",
-		Short: "Show what fills a dataset: its rows grouped by op, by program and by resource",
-		Args:  cobra.ExactArgs(1),
+		Use:   "stats DATASET",
+		Short: "Show what fills a dataset (its name or id): its rows by op, by program and by resource",
+		Args:  oneDataset,
 		RunE:  runDatasetStats,
 	}
 	c.Flags().Int(flagTop, 0, "Groups per table (default 15, at most 200)")

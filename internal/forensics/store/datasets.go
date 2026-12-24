@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/integrity"
+	"github.com/Virgula0/app-listener/internal/logging"
 )
 
 const (
@@ -110,11 +112,68 @@ func (s *DB) saveDatasetChain(ctx context.Context, q querier, d *datasetRow) err
 	return err
 }
 
-// CreateDataset stores a new dataset; zero config fields take the forensics defaults.
-func (s *DB) CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, error) {
-	if len(cfg.Name) > maxNameLen {
-		return Dataset{}, fmt.Errorf("dataset name longer than %d bytes", maxNameLen)
+// datasetIDs are the datasets ref may mean: the one with that id, else every one with that name.
+// Names are unique since checkName; earlier versions stored duplicates and empty ones, which the
+// dataset's MAC covers, so they stay.
+func datasetIDs(ctx context.Context, q querier, ref string) ([]string, error) {
+	if ref == "" {
+		return nil, nil
 	}
+	rows, err := q.QueryContext(ctx, `SELECT id FROM datasets WHERE id = ?1 OR name = ?1 ORDER BY id = ?1 DESC, created_ns, rowid`,
+		ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) > 0 && ids[0] == ref {
+		ids = ids[:1]
+	}
+	return ids, rows.Err()
+}
+
+func (s *DB) ResolveDataset(ctx context.Context, ref string) (string, error) {
+	ids, err := datasetIDs(ctx, s.db, ref)
+	switch {
+	case err != nil:
+		return "", err
+	case len(ids) == 0:
+		return "", fmt.Errorf("dataset %q: %w", ref, ErrNotFound)
+	case len(ids) > 1:
+		return "", fmt.Errorf("%d datasets are named %q: give the id of one (%s)", len(ids), ref, strings.Join(ids, ", "))
+	}
+	return ids[0], nil
+}
+
+// checkName refuses a name that could not single out its dataset or be typed back.
+func checkName(ctx context.Context, q querier, name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return errors.New("a dataset needs a name")
+	case len(name) > maxNameLen:
+		return fmt.Errorf("dataset name longer than %d bytes", maxNameLen)
+	case name != logging.SanitizeText(name):
+		return fmt.Errorf("dataset name %q: control characters are not allowed", name)
+	}
+	ids, err := datasetIDs(ctx, q, name)
+	if err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		return fmt.Errorf("dataset %q (id %s) is already there, resume it or give another name: %w", name, ids[0], ErrExists)
+	}
+	return nil
+}
+
+// CreateDataset stores a new dataset; zero config fields but the name take the forensics defaults.
+func (s *DB) CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, error) {
 	if cfg.RetentionSec > maxRetentionSec {
 		return Dataset{}, fmt.Errorf("retention %ds exceeds %ds", cfg.RetentionSec, maxRetentionSec)
 	}
@@ -133,18 +192,32 @@ func (s *DB) CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, err
 	if cfg.AlertBudget <= 0 {
 		cfg.AlertBudget = forensics.DefaultAlertBudget
 	}
+	var id string
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		err := checkName(ctx, tx, cfg.Name)
+		if err != nil {
+			return err
+		}
+		id, err = s.insertDataset(ctx, tx, &cfg)
+		return err
+	})
+	if err != nil {
+		return Dataset{}, err
+	}
+	return s.Dataset(ctx, id)
+}
+
+func (s *DB) insertDataset(ctx context.Context, q querier, cfg *DatasetConfig) (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return Dataset{}, err
+		return "", err
 	}
-	d := datasetRow{id: hex.EncodeToString(raw[:]), cfg: cfg, created: s.now().UnixNano(), head: []byte{}, anchor: []byte{}}
+	d := datasetRow{id: hex.EncodeToString(raw[:]), cfg: *cfg, created: s.now().UnixNano(), head: []byte{}, anchor: []byte{}}
 	d.mac = s.key.MAC(d.macMessage())
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO datasets (`+datasetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := q.ExecContext(ctx, `INSERT INTO datasets (`+datasetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.id, cfg.Name, cfg.RetentionSec, cfg.MaxSize, cfg.AlertBudget, d.created, d.head, d.anchor, d.pruned, d.mac,
-		cfg.BaselineMaxSec); err != nil {
-		return Dataset{}, err
-	}
-	return s.Dataset(ctx, d.id)
+		cfg.BaselineMaxSec)
+	return d.id, err
 }
 
 // datasetSummary is the per-dataset segment aggregate behind Dataset's counters; its one

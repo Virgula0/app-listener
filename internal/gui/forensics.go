@@ -115,7 +115,7 @@ func (p *forensicsPage) view() fyne.CanvasObject {
 	p.openGate.box = container.NewVBox(
 		mutedText("Browse the daemon's findings, follow each one's graph and timeline down to the recorded "+
 			"events, pivot on any executable, file or endpoint, mark a verdict, export a report, and train or "+
-			"load a model. Collect a dataset first with sudo app-listener forensics dataset start."),
+			"load a model. Collect a dataset first with sudo app-listener forensics dataset start NAME."),
 		p.openGate.note, container.NewHBox(open))
 	p.over = newFadeVScroll(container.New(layout.NewCustomPaddedLayout(0, 0, 0, 14), newGapVBox(
 		p.statusT.card,

@@ -13,7 +13,7 @@ import (
 func everyVerb(t *testing.T) [][]string {
 	out := filepath.Join(t.TempDir(), "r.html")
 	return [][]string{
-		{"dataset", "start"}, {"dataset", "stop"}, {"dataset", "resume", "d1"}, {"dataset", "ls"},
+		{"dataset", "start", "base"}, {"dataset", "stop"}, {"dataset", "resume", "d1"}, {"dataset", "ls"},
 		{"dataset", "rm", "d1"}, {"findings", "ls"}, {"verdict", "7", "benign"},
 		{"report", "finding", "7", "--format", "html", "-o", out},
 		{"report", "episode", "e", "--dataset", "d1", "--format", "html", "-o", out},
@@ -62,10 +62,10 @@ func TestForensicsCmd_BadFlagsRefusedBeforeDaemon(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"dataset", "start", "--retention", "soon"}, "--retention"},
-		{[]string{"dataset", "start", "--retention", "0d"}, "--retention"},
-		{[]string{"dataset", "start", "--retention", "-5h"}, "--retention"},
-		{[]string{"dataset", "start", "--retention", "500ms"}, "--retention"},
+		{[]string{"dataset", "start", "base", "--retention", "soon"}, "--retention"},
+		{[]string{"dataset", "start", "base", "--retention", "0d"}, "--retention"},
+		{[]string{"dataset", "start", "base", "--retention", "-5h"}, "--retention"},
+		{[]string{"dataset", "start", "base", "--retention", "500ms"}, "--retention"},
 		{[]string{"findings", "ls", "--severity", "urgent"}, "severity"},
 		{[]string{"findings", "ls", "--since", "yesterday"}, "--since"},
 		{[]string{"report", "finding", "7", "--format", "pdf", "-o", out}, "report format"},

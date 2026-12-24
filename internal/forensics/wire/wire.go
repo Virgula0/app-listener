@@ -60,9 +60,11 @@ const (
 
 // Request is one client frame; only the fields its Op uses are read.
 type Request struct {
-	Op      string `json:"op"`
+	Op string `json:"op"`
+	// Dataset is a dataset's name or id.
 	Dataset string `json:"dataset,omitempty"`
-	Name    string `json:"name,omitempty"`
+	// Name is what OpDatasetStart (required, unique) or OpModelTrain creates.
+	Name string `json:"name,omitempty"`
 	// RetentionSec: 0 = forensics.DefaultRetention.
 	RetentionSec int64 `json:"retention_sec,omitempty"`
 	MaxSize      int64 `json:"max_size,omitempty"`

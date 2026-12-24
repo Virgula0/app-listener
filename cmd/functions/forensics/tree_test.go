@@ -43,13 +43,13 @@ func TestForensicsCmd_Tree(t *testing.T) {
 		ok   [][]string
 		bad  [][]string
 	}{
-		{[]string{"dataset", "start"}, [][]string{nil}, [][]string{{"x"}}},
+		{[]string{"dataset", "start"}, [][]string{{"laptop"}}, [][]string{nil, {""}, {" "}, {"a", "b"}}},
 		{[]string{"dataset", "stop"}, [][]string{nil}, [][]string{{"x"}}},
 		{[]string{"dataset", "baseline", "stop"}, [][]string{nil}, [][]string{{"x"}}},
 		{[]string{"dataset", "baseline", "restart"}, [][]string{nil}, [][]string{{"x"}}},
 		{[]string{"dataset", "resume"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"dataset", "ls"}, [][]string{nil}, [][]string{{"x"}}},
-		{[]string{"dataset", "rm"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
+		{[]string{"dataset", "rm"}, [][]string{{"abc"}}, [][]string{nil, {""}, {"a", "b"}}},
 		{[]string{"model", "review"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"model", "train"}, [][]string{{"abc"}}, [][]string{nil, {"a", "b"}}},
 		{[]string{"model", "ls"}, [][]string{nil}, [][]string{{"x"}}},
@@ -83,7 +83,7 @@ func TestForensicsCmd_Tree(t *testing.T) {
 	}
 
 	flags := map[string][]string{
-		"dataset start":  {"name", "retention"},
+		"dataset start":  {"retention", "baseline-max"},
 		"findings ls":    {"since", "severity", "dataset", "source", "verdict", "limit", "all", "before", "group"},
 		"model review":   {"top"},
 		"model train":    {"name", "exclude", "attacks"},

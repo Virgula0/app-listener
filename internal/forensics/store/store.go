@@ -219,7 +219,10 @@ type FindingGroup struct {
 type Store interface {
 	Close() error
 
+	// CreateDataset refuses an empty name and one in use (ErrExists).
 	CreateDataset(ctx context.Context, cfg DatasetConfig) (Dataset, error)
+	// ResolveDataset is the id of the dataset with ref as id or name. Every other method takes ids.
+	ResolveDataset(ctx context.Context, ref string) (string, error)
 	Datasets(ctx context.Context) ([]Dataset, error)
 	Dataset(ctx context.Context, id string) (Dataset, error)
 	// RemoveDataset deletes the dataset with everything recorded in it. An open segment refuses

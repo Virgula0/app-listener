@@ -30,7 +30,7 @@ rule a finding suggests ("suggest apply").
 
 Every subcommand needs the daemon running and the edit-protected password,
 asked on the terminal: forensics data discloses protected paths.`,
-		Example: `  sudo app-listener forensics dataset start --name baseline
+		Example: `  sudo app-listener forensics dataset start laptop
   sudo app-listener forensics findings ls --severity high
   sudo app-listener forensics report finding 12 --format html -o report.html`,
 		Args: cobra.NoArgs,

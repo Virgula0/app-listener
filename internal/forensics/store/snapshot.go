@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -139,19 +138,17 @@ func (s *DB) Snapshot(ctx context.Context, ref string) (*Snapshot, error) {
 }
 
 func (s *DB) FindSnapshot(ctx context.Context, ref string) (*Snapshot, error) {
-	ids, err := s.datasetIDs(ctx, ref)
+	id, err := s.ResolveDataset(ctx, ref)
 	switch {
-	case err != nil:
-		return nil, err
-	case len(ids) > 1:
-		return nil, fmt.Errorf("%d datasets are named %q: give the id of one (%s)", len(ids), ref, strings.Join(ids, ", "))
-	case len(ids) == 0 && !isHashRef(ref):
+	case errors.Is(err, ErrNotFound) && isHashRef(ref):
+		return s.Snapshot(ctx, ref)
+	case errors.Is(err, ErrNotFound):
 		return nil, fmt.Errorf("dataset or snapshot %q (want a dataset's name or id, or %d or more digits of a hash): %w",
 			ref, minHashRef, ErrNotFound)
-	case len(ids) == 0:
-		return s.Snapshot(ctx, ref)
+	case err != nil:
+		return nil, err
 	}
-	d, err := s.verifiedDataset(ctx, s.db, ids[0])
+	d, err := s.verifiedDataset(ctx, s.db, id)
 	if err != nil {
 		return nil, err
 	}
@@ -159,27 +156,6 @@ func (s *DB) FindSnapshot(ctx context.Context, ref string) (*Snapshot, error) {
 		return nil, fmt.Errorf("dataset %q has no sealed segment yet: end its baseline or stop it first", ref)
 	}
 	return s.Snapshot(ctx, hex.EncodeToString(d.head))
-}
-
-// datasetIDs are the datasets with ref as id or name; an unnamed one only by id.
-func (s *DB) datasetIDs(ctx context.Context, ref string) ([]string, error) {
-	if ref == "" {
-		return nil, nil
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM datasets WHERE id = ?1 OR name = ?1 ORDER BY created_ns, rowid`, ref)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 func (s *DB) SnapshotRecords(ctx context.Context, snap *Snapshot, fn func([]forensics.Record) error) error {

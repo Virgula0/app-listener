@@ -158,7 +158,7 @@ func TestFindSnapshot_ByDataset(t *testing.T) {
 			t.Errorf("FindSnapshot(%q) = %v, want an error with %q", ref, err, want)
 		}
 	}
-	laptop, unnamed := create("laptop"), create("")
+	laptop, unnamed := create("laptop"), storeLegacy(t, s, "")
 	refuse("laptop", "no sealed segment")
 	a := collect(t, s, laptop, records(2))
 	find("laptop", a.Hash)
@@ -177,7 +177,7 @@ func TestFindSnapshot_ByDataset(t *testing.T) {
 	}
 	find("laptop", b.Hash)
 
-	twin := create("laptop")
+	twin := storeLegacy(t, s, "laptop")
 	refuse("laptop", twin)
 	find(laptop, b.Hash)
 
@@ -201,4 +201,14 @@ func TestSnapshot_IgnoresDatasetNames(t *testing.T) {
 	if snap := snapshotOf(t, s, a.Hash); snap.Hash != a.Hash || snap.Dataset == ds.ID {
 		t.Errorf("Snapshot(hash) = %+v", snap)
 	}
+}
+
+// storeLegacy stores a dataset as versions without checkName did: any name, empty and duplicates too.
+func storeLegacy(t *testing.T, s *DB, name string) string {
+	t.Helper()
+	id, err := s.insertDataset(context.Background(), s.db, &DatasetConfig{Name: name, RetentionSec: 3600, BaselineMaxSec: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

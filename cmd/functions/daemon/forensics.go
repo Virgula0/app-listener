@@ -127,7 +127,7 @@ func (f *forensicsService) handler() (wire.Handler, error) {
 		analysis = newAnalysis(st, f.uc)
 	}
 	scoring.Restore()
-	f.h = newForensicsRouter(f.coll, analysis, scoring)
+	f.h = newForensicsRouter(st.ResolveDataset, f.coll, analysis, scoring)
 	return f.h, nil
 }
 
@@ -200,19 +200,29 @@ func bootID() string {
 }
 
 // forensicsRouter sends dataset_* ops to the collector, model_* ones to the models' handler and
-// every other op to the analysis service.
+// every other op to the analysis service, the dataset a request names by its name turned into its id.
 type forensicsRouter struct {
+	resolve                    resolveFunc
 	dataset, analysis, scoring wire.Handler
 }
 
-func newForensicsRouter(dataset, analysis, scoring wire.Handler) wire.Handler {
-	return &forensicsRouter{dataset: dataset, analysis: analysis, scoring: scoring}
+type resolveFunc func(ctx context.Context, ref string) (id string, err error)
+
+func newForensicsRouter(resolve resolveFunc, dataset, analysis, scoring wire.Handler) wire.Handler {
+	return &forensicsRouter{resolve: resolve, dataset: dataset, analysis: analysis, scoring: scoring}
 }
 
 // isFit: op takes minutes and changes nothing until it is done.
 func isFit(op string) bool { return op == wire.OpModelReview || op == wire.OpModelTrain }
 
 func (r *forensicsRouter) Handle(ctx context.Context, req *wire.Request) (*wire.Response, error) {
+	if req.Dataset != "" {
+		id, err := r.resolve(ctx, req.Dataset)
+		if err != nil {
+			return nil, err
+		}
+		req.Dataset = id
+	}
 	switch req.Op {
 	case wire.OpPing:
 		return &wire.Response{}, nil

@@ -100,7 +100,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.st.Close() })
-	if f.ds, err = f.st.CreateDataset(ctx, store.DatasetConfig{Name: "base\x1b", AlertBudget: 4}); err != nil {
+	if f.ds, err = f.st.CreateDataset(ctx, store.DatasetConfig{Name: "base", AlertBudget: 4}); err != nil {
 		t.Fatal(err)
 	}
 	seal := func(phase store.Phase, trees int, at func(now int64) []forensics.Record) store.Segment {
@@ -236,7 +236,7 @@ func TestTrain_StoresTheModelWithItsCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "base?-" + f.hash[:8]
+	want := "base-" + f.hash[:8]
 	info, c, err := f.st.OpenModel(t.Context(), want)
 	if err != nil || resp.Model == nil || resp.Model.Hash != info.Hash {
 		t.Fatalf("stored %+v, %v; answered %+v", info, err, resp.Model)

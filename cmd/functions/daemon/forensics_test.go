@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -180,7 +181,7 @@ func TestDataset_ResumeAppendsNeverRewrites(t *testing.T) {
 		Resources: func() []string { return []string{"/res"} }})
 	defer coll.Close()
 	cs := &controlServer{uc: &fakeDaemon{}, verify: func(string) error { return nil },
-		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil, nil), nil }}
+		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(st.ResolveDataset, coll, nil, nil), nil }}
 
 	c, r := serveAuthed(t, cs)
 	send(t, c, "AUTH\nx\n")
@@ -233,7 +234,7 @@ func TestDataset_ResumeAppendsNeverRewrites(t *testing.T) {
 
 func TestForensicsRouter_PingAnswersEmpty(t *testing.T) {
 	// Neither handler is reached: a ping only refreshes the frame deadline.
-	resp, err := newForensicsRouter(nil, nil, nil).Handle(context.Background(), &wire.Request{Op: wire.OpPing})
+	resp, err := newForensicsRouter(nil, nil, nil, nil).Handle(context.Background(), &wire.Request{Op: wire.OpPing})
 	if err != nil || resp == nil || !reflect.DeepEqual(*resp, wire.Response{}) {
 		t.Fatalf("ping: %+v, %v", resp, err)
 	}
@@ -248,14 +249,14 @@ func TestForensicsRouter_BaselineVerbsSwitchPhase(t *testing.T) {
 		Resources: func() []string { return []string{"/res"} }})
 	defer coll.Close()
 	cs := &controlServer{uc: &fakeDaemon{}, verify: func(string) error { return nil },
-		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(coll, nil, nil), nil }}
+		forensicsFn: func() (wire.Handler, error) { return newForensicsRouter(st.ResolveDataset, coll, nil, nil), nil }}
 	c, r := serveAuthed(t, cs)
 	send(t, c, "AUTH\nx\n")
 	if line, _ := r.ReadString('\n'); line != "OK 0\n" {
 		t.Fatalf("AUTH: %q", line)
 	}
 	fc := &frameClient{t: t, c: c, r: r}
-	started := fc.do(&wire.Request{Op: wire.OpDatasetStart})
+	started := fc.do(&wire.Request{Op: wire.OpDatasetStart, Name: "phases"})
 	ended := fc.do(&wire.Request{Op: wire.OpDatasetBaselineStop})
 	if ended.Segment == nil || ended.Segment.Phase != store.PhaseDetection || ended.Segment.ID == started.Segment.ID ||
 		ended.Dataset == nil || ended.Dataset.Phase != store.PhaseDetection || len(ended.Notes) == 0 {
@@ -441,7 +442,7 @@ func TestControl_ClientGoneCancelsTraining(t *testing.T) {
 
 func TestForensicsRouter_ModelOps(t *testing.T) {
 	models := &countingHandler{}
-	r := newForensicsRouter(nil, nil, models)
+	r := newForensicsRouter(nil, nil, nil, models)
 	ops := []string{wire.OpModelTrain, wire.OpModelReview, wire.OpModelLs, wire.OpModelLoad, wire.OpModelUnload, wire.OpModelRm}
 	for _, op := range ops {
 		if _, err := r.Handle(context.Background(), &wire.Request{Op: op}); err != nil {
@@ -450,5 +451,42 @@ func TestForensicsRouter_ModelOps(t *testing.T) {
 	}
 	if int(models.calls.Load()) != len(ops) {
 		t.Errorf("%d model ops reached the handler", models.calls.Load())
+	}
+}
+
+type datasetEcho struct{ got []string }
+
+func (h *datasetEcho) Handle(_ context.Context, req *wire.Request) (*wire.Response, error) {
+	h.got = append(h.got, req.Op+" "+req.Dataset)
+	return &wire.Response{}, nil
+}
+
+// Every op that takes a dataset takes its name, and an unknown one reaches no handler.
+func TestForensicsRouter_DatasetByName(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	ds, err := st.CreateDataset(ctx, store.DatasetConfig{Name: "laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &datasetEcho{}
+	r := newForensicsRouter(st.ResolveDataset, h, h, h)
+	ops := []string{wire.OpDatasetResume, wire.OpDatasetRm, wire.OpDatasetStats, wire.OpReport, wire.OpFindingsLs,
+		wire.OpPivot, wire.OpRecords}
+	for _, op := range ops {
+		for _, ref := range []string{"laptop", ds.ID} {
+			h.got = nil
+			if _, err := r.Handle(ctx, &wire.Request{Op: op, Dataset: ref}); err != nil || !slices.Equal(h.got, []string{op + " " + ds.ID}) {
+				t.Errorf("%s %s: handler got %q, %v", op, ref, h.got, err)
+			}
+		}
+		h.got = nil
+		if _, err := r.Handle(ctx, &wire.Request{Op: op, Dataset: "nope"}); !errors.Is(err, store.ErrNotFound) || h.got != nil {
+			t.Errorf("%s of an unknown dataset: handler got %q, %v", op, h.got, err)
+		}
+	}
+	h.got = nil
+	if _, err := r.Handle(ctx, &wire.Request{Op: wire.OpFindingsLs}); err != nil || !slices.Equal(h.got, []string{"findings_ls "}) {
+		t.Errorf("no dataset filter: %q, %v", h.got, err)
 	}
 }

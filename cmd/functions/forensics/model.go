@@ -100,15 +100,7 @@ func newModelLsCmd() *cobra.Command {
 	}
 }
 
-func oneModel(cmd *cobra.Command, args []string) error {
-	if err := cobra.ExactArgs(1)(cmd, args); err != nil {
-		return err
-	}
-	if args[0] == "" {
-		return errors.New("the model's name is empty")
-	}
-	return nil
-}
+func oneModel(cmd *cobra.Command, args []string) error { return oneNamed("model", cmd, args) }
 
 func runOneModel(cmd *cobra.Command, op, ref, done string) error {
 	resp, err := exchange(cmd, &wire.Request{Op: op, Model: ref})

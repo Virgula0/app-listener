@@ -55,7 +55,7 @@ edit-protected password.`,
 		Args: cobra.NoArgs,
 		RunE: runAnalyze,
 	}
-	c.Flags().String(flagDataset, "", "Only list findings of this dataset")
+	c.Flags().String(flagDataset, "", "Only list findings of this dataset (its name or id)")
 	c.Flags().Int64(flagFinding, 0, "Open this finding first")
 	common.AddServeFlags(c)
 	c.Flags().String(flagTLSCert, "", "PEM certificate for --serve (with --tls-key)")

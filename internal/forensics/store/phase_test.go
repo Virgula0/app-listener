@@ -138,7 +138,7 @@ func TestDataset_BaselineSummaryAndCap(t *testing.T) {
 	if _, err := s.Seal(ctx, open.ID); !errors.Is(err, ErrIntegrity) {
 		t.Fatalf("Seal after a cap edit: %v, want ErrIntegrity", err)
 	}
-	if _, err := s.CreateDataset(ctx, DatasetConfig{BaselineMaxSec: maxRetentionSec + 1}); err == nil {
+	if _, err := s.CreateDataset(ctx, DatasetConfig{Name: "long", BaselineMaxSec: maxRetentionSec + 1}); err == nil {
 		t.Fatal("an out-of-range baseline cap was accepted")
 	}
 }
