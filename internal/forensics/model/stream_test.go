@@ -52,8 +52,8 @@ func TestStream_BatchesDontMatter(t *testing.T) {
 	if !reflect.DeepEqual(whole, small) {
 		t.Fatalf("batching changed the samples: %d vs %d", len(whole), len(small))
 	}
-	if len(whole) != 360 { // each tree: up to the CONNECT, the SEND, the exits
-		t.Fatalf("%d samples of 120 trees, want 360", len(whole))
+	if len(whole) != 120 {
+		t.Fatalf("%d samples of 120 trees", len(whole))
 	}
 	ids := map[string]bool{}
 	for i := range whole {
@@ -98,11 +98,11 @@ func TestStream_ExcludedLeavesHistoryToo(t *testing.T) {
 	f.tree(10*sec, 100, "6.6.6.6:443")
 	f.tree(4000*sec, 200, "6.6.6.6:443")
 	_, all, _ := streamOf(t, f.recs, 100)
-	if len(all) != 6 {
+	if len(all) != 2 {
 		t.Fatalf("%d samples", len(all))
 	}
-	st, kept, _ := streamOf(t, f.recs, 100, all[0].Episode, all[1].Episode, all[2].Episode)
-	if len(kept) != 3 || kept[0].Episode != all[3].Episode {
+	st, kept, _ := streamOf(t, f.recs, 100, all[0].Episode)
+	if len(kept) != 1 || kept[0].Episode != all[1].Episode {
 		t.Fatalf("kept %d samples after excluding the first tree", len(kept))
 	}
 	if left := st.Unmatched(); len(left) != 0 {
@@ -112,7 +112,7 @@ func TestStream_ExcludedLeavesHistoryToo(t *testing.T) {
 	if !reflect.DeepEqual(kept[0].Vector, alone[0].Vector) {
 		t.Error("the excluded tree still counts as seen before")
 	}
-	if reflect.DeepEqual(kept[0].Vector, all[3].Vector) {
+	if reflect.DeepEqual(kept[0].Vector, all[1].Vector) {
 		t.Error("control: the first tree does not show in the second's history")
 	}
 	if st, _, _ = streamOf(t, f.recs, 100, "nope#1"); !slices.Equal(st.Unmatched(), []string{"nope#1"}) {
@@ -124,7 +124,7 @@ func TestStream_ExcludedLeavesHistoryToo(t *testing.T) {
 func TestStream_RebuildMatches(t *testing.T) {
 	f := long()
 	_, samples, refs := streamOf(t, f.recs, 100)
-	for _, i := range []int{0, 1, 77, 359} {
+	for _, i := range []int{0, 1, 77, 119} {
 		from, to := refs[i].Window()
 		var recs []forensics.Record
 		for _, r := range f.recs {
@@ -152,8 +152,8 @@ func TestStream_CountsLateRecords(t *testing.T) {
 	n := len(f.recs)
 	f.tree(10*sec, 9000, "1.2.3.4:443")
 	st, samples, _ := streamOf(t, f.recs, 100)
-	if st.Late != len(f.recs)-n || len(samples) != 360 {
-		t.Errorf("Late = %d, %d samples; want %d, 360", st.Late, len(samples), len(f.recs)-n)
+	if st.Late != len(f.recs)-n || len(samples) != 120 {
+		t.Errorf("Late = %d, %d samples; want %d, 120", st.Late, len(samples), len(f.recs)-n)
 	}
 }
 

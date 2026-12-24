@@ -120,6 +120,9 @@ type Episode struct {
 	End   int64               `json:"end"`
 	// Closed names why the episode ended: "exit", "window", "trigger", or "" while open.
 	Closed string `json:"closed,omitempty"`
+	// Trigger is when a network event or exec first followed a secret read (0: none did), from which
+	// the episode ends early (episode.TriggerGrace).
+	Trigger int64 `json:"-"`
 	// Records are the IDs of every record in the episode, in time order; an episode opened after a
 	// trigger or window close starts with the tree's carried secret reads, which precede Start.
 	Records []int64 `json:"records"`

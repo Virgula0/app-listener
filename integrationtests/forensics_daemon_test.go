@@ -168,7 +168,7 @@ func (s *IntegrationSuite) TestCollector_PathlessExeAttribution() {
 	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
 		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
 	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
-	s.Require().Truef(s.awaitLog(c, "12/12 probes/tracepoints attached", 10*time.Second),
+	s.Require().Truef(s.awaitLog(c, "11/11 probes/tracepoints attached", 10*time.Second),
 		"the network probes did not all attach, log:\n%s", s.readDaemonLog(c))
 
 	code, out = s.exec(c, []string{"sh", "-c", forensicsEvasion + " memfd /protected/secret 9 2>&1"})
@@ -306,7 +306,7 @@ func (s *IntegrationSuite) startReplayDaemon(env string) (testcontainers.Contain
 	s.launchForensicsDaemon(c, replayConf, env)
 	s.Require().Truef(s.awaitLog(c, "edit-protected control socket ready", 20*time.Second),
 		"control socket never came up, log:\n%s", s.readDaemonLog(c))
-	s.Require().Truef(s.awaitLog(c, "12/12 probes/tracepoints attached", 10*time.Second),
+	s.Require().Truef(s.awaitLog(c, "11/11 probes/tracepoints attached", 10*time.Second),
 		"the network probes did not all attach, log:\n%s", s.readDaemonLog(c))
 	m := replayDataset.FindStringSubmatch(s.readDaemonLog(c))
 	s.Require().NotNilf(m, "no dataset id, log:\n%s", s.readDaemonLog(c))
@@ -400,7 +400,7 @@ func (s *IntegrationSuite) TestDaemon_LoadedModelEmitsFinding() {
 	s.Require().Contains(s.readDaemonLog(c), "DAEMON FINDING")
 	before := strings.Count(ls, "\n")
 	why := s.replayFindings(c, ds).why
-	s.Require().Regexpf(`assoc: .*stealer \w+ /root/\.ssh.*, but no \S*stealer CONNECT 127\.0\.0\.0/24:47001: they came together in \d+ of \d+`,
+	s.Require().Regexpf(`assoc: .*(?:EXEC \S*stealer|stealer \w+ /root/\.ssh).*, but no \S*stealer CONNECT 127\.0\.0\.0/24:47001: they came together in \d+ of \d+`,
 		why, "the program printed the key and did not connect, and no finding says so")
 
 	s.stopForensicsDaemon(c)
@@ -631,12 +631,13 @@ var replays = []struct {
 	name, cmd string
 	denied    string // the guard's refusal in its output; "": it must succeed
 	want      bool   // the model must catch it; otherwise the outcome is only reported
+	attack    bool   // the classifier must be one that does
 }{
 	{name: "usual", cmd: replayStealer + " contact " + replayKey + " 47001"},
 	{name: "steal", cmd: replayStealer + " steal " + replayKey + " /tmp/stage " + replayHelper + " 47001 47002", want: true},
 	{name: "denied", cmd: "cat " + replayKey, denied: "Operation not permitted", want: true},
 	{name: "handle", cmd: replayHandle + " " + replayKey + " /root", denied: "open_by_handle_at: Operation not permitted", want: true},
-	{name: "send", cmd: replayStealer + " send " + replayKey + " 47001"},
+	{name: "send", cmd: replayStealer + " send " + replayKey + " 47001", want: true, attack: true},
 	{name: "child", cmd: replayStealer + " child " + replayKey + " 47001", want: true},
 	{name: "show", cmd: replayStealer + " show " + replayKey + " | wc -c", want: true},
 }
@@ -717,13 +718,13 @@ func (s *IntegrationSuite) replayFindings(c testcontainers.Container, dataset st
 	return res
 }
 
-// replayBaseline runs the replays' baseline, env set first, and returns what is usual in it. Two
+// replayBaseline runs the replays' baseline and returns what is usual in it. Two
 // endpoints and a denied listing: neither a contact nor a denial is new by itself.
-func (s *IntegrationSuite) replayBaseline(c testcontainers.Container, env string) string {
+func (s *IntegrationSuite) replayBaseline(c testcontainers.Container) string {
 	contact := replayStealer + " contact " + replayKey
-	usual := env + contact + " 47001 && " + contact + " 47003"
+	usual := contact + " 47001 && " + contact + " 47003"
 	code, out := s.drive(c, "baseline", "for i in $(seq 120); do\n"+
-		"case $((i%3)) in 0) "+usual+" ;; *) "+env+contact+" 47001 ;; esac || return 1\n"+
+		"case $((i%3)) in 0) "+usual+" ;; *) "+contact+" 47001 ;; esac || return 1\n"+
 		"[ $((i%5)) != 0 ] || ls -l /root/.ssh\n"+
 		"sleep 0.15\ndone")
 	s.Require().Equalf(0, code, "baseline: %s", out)
@@ -738,10 +739,11 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 	c, _ := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/open_by_handle_at"), replayHandle, 0o755))
-	usual := s.replayBaseline(c, "")
+	usual := s.replayBaseline(c)
 	trained := s.trainAndLoad(c, "recall", []string{"stealer", "ls"})
 	s.T().Log(trained)
 	s.Require().Containsf(trained, "association rules", "the program always connects after its read: %s", trained)
+	s.Require().Containsf(trained, "attacks learned from", "no classifier: %s", trained)
 	s.forensicsCLI(c, "dataset stop")
 
 	table := fmt.Sprintf("%-8s %-7s %-8s %-8s %-8s %-8s %-10s %s\n", "REPLAY", "CAUGHT", "rarity", "markov", "iforest", "ae", "classifier", "RULES")
@@ -776,46 +778,13 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 			table += fmt.Sprintf(" %-*s", max(8, len(k)), cell)
 		}
 		table += " " + strings.Join(res.rules, ",") + "\n"
-		if r.want && !res.caught() || r.name == "usual" && (res.caught() || len(res.rules) > 0) {
+		if r.want && !res.caught() || r.attack && res.scores["classifier"] <= res.threshold || r.name == "usual" && (res.caught() || len(res.rules) > 0) {
 			wrong = append(wrong, r.name)
 		}
 	}
 	ls := s.forensicsCLI(c, "model ls")
 	s.T().Logf("* above the threshold\n%s\n%s\n%s", table, ls, s.forensicsCLI(c, "findings ls"))
 	s.Require().Emptyf(wrong, "missed, or the control flagged:\n%s\ndaemon:\n%s", table, s.readDaemonLog(c))
-}
-
-// The classifier's own case: the key sent to the server the program always talks to, by a
-// program whose sends the probes record (TestForensics_ModelCatchesReplays' one writes instead).
-func (s *IntegrationSuite) TestForensics_ClassifierCatchesKnownEndpoint() {
-	c, _ := s.startReplayDaemon("")
-	defer c.Terminate(s.ctx)
-	const env = "export REPLAY_SEND=1; "
-	usual := s.replayBaseline(c, env)
-	trained := s.trainAndLoad(c, "recall", []string{"stealer", "ls"})
-	s.Require().Containsf(trained, "attacks learned from", "no classifier: %s", trained)
-	s.forensicsCLI(c, "dataset stop")
-	for _, r := range []struct {
-		name string
-		want bool
-	}{{"contact", false}, {"send", true}} {
-		m := replayStarted.FindStringSubmatch(s.forensicsCLI(c, "dataset start --name "+r.name))
-		s.Require().NotNil(m, "no dataset id")
-		code, out := s.drive(c, "known-"+r.name, usual)
-		s.Require().Equalf(0, code, "%s: its baseline: %s", r.name, out)
-		time.Sleep(time.Second)
-		s.forensicsCLI(c, "dataset baseline stop")
-		code, out = s.drive(c, r.name, env+replayStealer+" "+r.name+" "+replayKey+" 47001")
-		s.Require().Equalf(0, code, "%s: %s", r.name, out)
-		time.Sleep(2 * time.Second)
-		s.forensicsCLI(c, "dataset stop")
-		res := s.replayFindings(c, m[1])
-		s.T().Logf("%s: scores %v, threshold %v\n%s", r.name, res.scores, res.threshold, res.why)
-		s.Require().Equalf(r.want, res.scores["classifier"] > res.threshold && res.threshold > 0, "%s: %v\n%s\n%s", r.name, res.scores, res.why, trained)
-		if !r.want {
-			s.Require().Falsef(res.caught(), "the usual exchange was flagged: %v\n%s", res.scores, res.why)
-		}
-	}
 }
 
 var replayStarted = regexp.MustCompile(`collecting dataset .*\((\S+)\)`)

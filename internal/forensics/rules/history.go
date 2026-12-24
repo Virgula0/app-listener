@@ -1,10 +1,12 @@
 package rules
 
 import (
+	"math"
 	"slices"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/forensics/doc"
+	"github.com/Virgula0/app-listener/internal/forensics/graph"
 )
 
 // NewHistory is what each exe did in recs within window (wall ns, inclusive).
@@ -40,6 +42,12 @@ type HistoryIndex struct {
 	parents  map[forensics.InodeKey]*stamps
 	children map[forensics.InodeKey]map[forensics.InodeKey]int64
 	execs    stamps
+
+	reading *RecentReads
+	// after are the contacts after a read of each resource; sent the sends to each endpoint, and to
+	// any (""), by sizeBin.
+	after map[exeResource]*contactsAfter
+	sent  map[exeEndpoint]map[int]*stamps
 }
 
 func NewHistoryIndex() *HistoryIndex {
@@ -47,7 +55,90 @@ func NewHistoryIndex() *HistoryIndex {
 		firstSeen: map[forensics.InodeKey]int64{}, endpoints: map[string]int64{}, domains: map[string]int64{},
 		resFiles: map[string]map[forensics.InodeKey]int64{}, procs: map[forensics.ProcKey]forensics.InodeKey{},
 		pairs: map[[2]forensics.InodeKey]*stamps{}, parents: map[forensics.InodeKey]*stamps{},
-		children: map[forensics.InodeKey]map[forensics.InodeKey]int64{}}
+		children: map[forensics.InodeKey]map[forensics.InodeKey]int64{},
+		reading:  NewRecentReads(), after: map[exeResource]*contactsAfter{}, sent: map[exeEndpoint]map[int]*stamps{}}
+}
+
+// contactsAfter: a browser has thousands of endpoints, so their totals are kept, not summed.
+type contactsAfter struct {
+	by         map[string]*stamps
+	all, first stamps // every contact; each endpoint's first
+}
+
+// RecentReads is what each process read of the resources, by pid: guard records may carry no start
+// time. Feed it records in time order.
+type RecentReads struct{ by map[pidOf]map[string]int64 }
+
+type pidOf struct {
+	boot string
+	pid  uint32
+}
+
+func NewRecentReads() *RecentReads { return &RecentReads{by: map[pidOf]map[string]int64{}} }
+
+func (t *RecentReads) Note(r *forensics.Record) {
+	k := pidOf{r.Proc.BootID, r.Proc.PID}
+	switch {
+	case r.Kind == forensics.KindLineage && r.Op == "EXIT":
+		delete(t.by, k)
+	case isResourceRead(r):
+		if t.by[k] == nil {
+			t.by[k] = map[string]int64{}
+		}
+		t.by[k][r.Resource] = r.Wall
+	}
+}
+
+// Before are the resources contact r's process read within DefaultNewEndpointWithin before it; none
+// when r is no contact.
+func (t *RecentReads) Before(r *forensics.Record) []string {
+	if !isContact(r) {
+		return nil
+	}
+	var out []string
+	for res, wall := range t.by[pidOf{r.Proc.BootID, r.Proc.PID}] {
+		if d := r.Wall - wall; d >= 0 && d <= int64(DefaultNewEndpointWithin) {
+			out = append(out, res)
+		}
+	}
+	return out
+}
+
+// sizeBin puts sizes within about a fifth of each other together.
+func sizeBin(n int64) int { return int(4 * math.Log2(float64(max(n, 1)))) }
+
+func stamp[K comparable](m map[K]*stamps, k K, wall int64) {
+	if m[k] == nil {
+		m[k] = &stamps{}
+	}
+	m[k].add(wall)
+}
+
+// addExchange notes contact r of exe: after which reads it came, and how much it sent.
+func (x *HistoryIndex) addExchange(r *forensics.Record, exe forensics.InodeKey) {
+	for _, res := range x.reading.Before(r) {
+		k := exeResource{exe, res}
+		c := x.after[k]
+		if c == nil {
+			c = &contactsAfter{by: map[string]*stamps{}}
+			x.after[k] = c
+		}
+		if c.by[r.Endpoint] == nil {
+			c.first.add(r.Wall)
+		}
+		stamp(c.by, r.Endpoint, r.Wall)
+		c.all.add(r.Wall)
+	}
+	if r.Op != "SEND" || r.Bytes <= 0 {
+		return
+	}
+	for _, ep := range []string{r.Endpoint, ""} {
+		k := exeEndpoint{exe, ep}
+		if x.sent[k] == nil {
+			x.sent[k] = map[int]*stamps{}
+		}
+		stamp(x.sent[k], sizeBin(r.Bytes), r.Wall)
+	}
 }
 
 // stamps counts events up to a time: walls appended in any order, sorted on the next count.
@@ -84,10 +175,13 @@ func earliest(m map[string]int64, k string, w int64) {
 func (x *HistoryIndex) Add(recs []forensics.Record) { x.add(recs, func(int64) bool { return true }) }
 
 func (x *HistoryIndex) add(recs []forensics.Record, keep func(wall int64) bool) {
+	recs = slices.Clone(recs)
+	graph.SortRecords(recs) // RecentReads
 	exes := procExes{}
 	for i := range recs {
 		r := &recs[i]
 		exe := exes.of(r)
+		x.reading.Note(r)
 		if !keep(r.Wall) {
 			continue
 		}
@@ -107,6 +201,7 @@ func (x *HistoryIndex) add(recs []forensics.Record, keep func(wall int64) bool) 
 				x.contacts[exe] = m
 			}
 			earliest(m, r.Endpoint, r.Wall)
+			x.addExchange(r, exe)
 		case isResourceRead(r):
 			k := exeResource{exe, r.Resource}
 			if w, ok := x.reads[k]; !ok || r.Wall < w {
@@ -275,4 +370,27 @@ func (v *indexView) ExecTotals() (execs, parents int) {
 		}
 	}
 	return v.x.execs.upTo(to), parents
+}
+
+func (v *indexView) ReadThenContact(exe forensics.InodeKey, resource, endpoint string) (pair, all, endpoints int) {
+	c := v.x.after[exeResource{exe, resource}]
+	if c == nil {
+		return 0, 0, 0
+	}
+	if s := c.by[endpoint]; s != nil {
+		pair = s.upTo(v.window.To)
+	}
+	return pair, c.all.upTo(v.window.To), c.first.upTo(v.window.To)
+}
+
+func (v *indexView) SentLike(exe forensics.InodeKey, endpoint string, size int64) (like, all int) {
+	at := sizeBin(size)
+	for bin, s := range v.x.sent[exeEndpoint{exe, endpoint}] {
+		n := s.upTo(v.window.To)
+		all += n
+		if bin >= at-1 && bin <= at+1 {
+			like += n
+		}
+	}
+	return like, all
 }

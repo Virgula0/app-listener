@@ -107,8 +107,24 @@ func TestLive_ExitedTreeIsReadySoon(t *testing.T) {
 	if got := l.Ready(nil, end+sec, false); len(got) != 0 {
 		t.Errorf("%d episodes before late rows could arrive", len(got))
 	}
-	if got := l.Ready(nil, end+minute, false); len(got) != 3 {
-		t.Errorf("%d episodes a minute after the exit, want 3", len(got))
+	if got := l.Ready(nil, end+minute, false); len(got) != 1 {
+		t.Errorf("%d episodes a minute after the exit, want 1", len(got))
+	}
+}
+
+// Nor must an attack wait for its program to exit.
+func TestLive_TriggeredEpisodeIsReadySoon(t *testing.T) {
+	var f fixture
+	f.tree(10*sec, 100, "1.2.3.4:443")
+	exits := slices.IndexFunc(f.recs, func(r forensics.Record) bool { return r.Op == "EXIT" })
+	l := NewLive(NewHasher(testKey(t, 1)), rules.NewHistoryIndex(), 0)
+	l.Add(f.recs[:exits])
+	end := f.recs[exits-1].Wall
+	if got := l.Ready(nil, end+sec, false); len(got) != 0 {
+		t.Errorf("%d episodes while more of the exchange may come", len(got))
+	}
+	if got := l.Ready(nil, end+minute, false); len(got) != 1 {
+		t.Errorf("%d episodes a minute after the send, want 1", len(got))
 	}
 }
 
@@ -186,7 +202,7 @@ func TestHistory_LeavesExcludedOut(t *testing.T) {
 	if !seen() {
 		t.Error("the endpoint is not in the history")
 	}
-	if seen(all[0].Episode, all[1].Episode, all[2].Episode) {
+	if seen(all[0].Episode) {
 		t.Error("the excluded episode's endpoint is still in the history")
 	}
 }

@@ -109,7 +109,7 @@ func Decode(secs []model.Section) (model.Model, error) {
 	return m, nil
 }
 
-// Score is the probability, 0 to 1, that s is an attack; its reasons, given from model.Likely on, are
+// Score is the probability, 0 to 1, that s is an attack; its reasons, given from model.Plausible on, are
 // the attack group it looks most like, then the features that set it apart from a harmless episode.
 func (m *Model) Score(s *model.Sample) (float64, []model.Reason) {
 	var values []float32
@@ -122,7 +122,7 @@ func (m *Model) Score(s *model.Sample) (float64, []model.Reason) {
 	if math.IsNaN(p) {
 		p = 1 // a value that breaks the network must not hide its episode
 	}
-	if p < model.Likely {
+	if p < model.Plausible {
 		return p, nil
 	}
 	return p, append([]model.Reason{{Kind: model.ReasonExample, Weight: 1, Example: m.nearest(z)}}, m.features(z, logit)...)

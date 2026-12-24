@@ -75,10 +75,11 @@ func quantiles(sorted []float64) []float64 {
 }
 
 // Percentile is raw's percentile for kind k, false when k has no table. Training scores map into
-// [0, n/(n+1)] (right-continuous: a tied value gets the top of its run); a raw past the training
-// max maps into (n/(n+1), 1) strictly increasing, so it ranks above every training score; below
-// the min is 0. A non-finite raw is 1: a broken model must not hide an episode.
-// A classifier's raw below model.Likely is 0: those tie by the thousand, and a tie ranks at its top.
+// [0, n/(n+1)]; a tied value gets the bottom of its run, what is strictly below it: at its top, a
+// habit that ties at one kind's max would put the threshold over every other kind. A raw past the
+// training max maps into (n/(n+1), 1) strictly increasing, so it ranks above every training score;
+// below the min is 0. A non-finite raw is 1: a broken model must not hide an episode.
+// A classifier's raw below model.Plausible is 0.
 func (f *Fusion) Percentile(k model.Kind, raw float64) (float64, bool) {
 	i, ok := slices.BinarySearch(f.kinds, k)
 	if !ok {
@@ -87,7 +88,7 @@ func (f *Fusion) Percentile(k model.Kind, raw float64) (float64, bool) {
 	if math.IsNaN(raw) || math.IsInf(raw, 0) {
 		return 1, true
 	}
-	if k == model.KindClassifier && raw < model.Likely {
+	if k == model.KindClassifier && raw < model.Plausible {
 		return 0, true
 	}
 	q := f.table[i*GridPoints : (i+1)*GridPoints]
@@ -106,17 +107,11 @@ func (f *Fusion) Percentile(k model.Kind, raw float64) (float64, bool) {
 		p := top + (1-top)*x/(1+x)
 		return min(max(p, math.Nextafter(top, 1)), math.Nextafter(1, 0)), true
 	}
-	// j: first grid point > raw, so q[j-1] <= raw < q[j]; raw == hi has j == GridPoints.
-	j, _ := slices.BinarySearchFunc(q, raw, func(e, t float64) int {
-		if e <= t {
-			return -1
-		}
-		return 1
-	})
-	if j == GridPoints {
-		return top, true
+	j, tied := slices.BinarySearch(q, raw) // the first grid point >= raw
+	pos := float64(j)
+	if !tied {
+		pos = float64(j-1) + (raw-q[j-1])/(q[j]-q[j-1])
 	}
-	pos := float64(j-1) + (raw-q[j-1])/(q[j]-q[j-1])
 	return pos / (GridPoints - 1) * top, true
 }
 

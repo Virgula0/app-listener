@@ -23,6 +23,10 @@ const (
 
 	// madeUpDev is no kernel device number (those have 32 bits), so an invented inode is never a real one.
 	madeUpDev = uint64(1) << 62
+	// mergeWithin is how long the collector merges a process's sends to one server, or its receives,
+	// into one record (collector.coalesceAge).
+	mergeWithin = int64(5 * time.Second)
+
 	// madeUpPID is past the kernel's highest pid.
 	madeUpPID = uint32(1) << 23
 )
@@ -40,8 +44,14 @@ type actor struct {
 	exePath string
 	comm    string
 	uid     uint32
-	// sends and recvs: the probes see them.
-	sends, recvs bool
+	// recvs: the probes see what it receives.
+	recvs bool
+}
+
+// run is what exchanges must share to be one record.
+type run struct {
+	proc         forensics.ProcKey
+	op, endpoint string
 }
 
 // graft is one example under construction: the host's records, then a script's.
@@ -57,6 +67,8 @@ type graft struct {
 	inode uint64
 	pid   uint32
 	infos map[forensics.InodeKey]features.ExeInfo
+	// runs is where in recs each open merged record is.
+	runs map[run]int
 	// tells are the records that make the script what it is: an episode without one is the host's own.
 	tells map[int64]bool
 }
@@ -65,8 +77,8 @@ func newGraft(m *Maker, h *host) *graft {
 	a := &h.actor
 	g := &graft{m: m, h: h, rng: m.rng, recs: slices.Clone(h.prefix), wall: a.Wall, ktime: a.KTime, pid: madeUpPID,
 		me: actor{proc: a.Proc, exe: a.Exe, exePath: a.ExePath, comm: a.Comm, uid: a.UID,
-			sends: len(m.sent[a.Exe]) > 0, recvs: len(m.received[a.Exe]) > 0},
-		infos: map[forensics.InodeKey]features.ExeInfo{}, tells: map[int64]bool{}}
+			recvs: len(m.received[a.Exe]) > 0},
+		infos: map[forensics.InodeKey]features.ExeInfo{}, tells: map[int64]bool{}, runs: map[run]int{}}
 	for i := range g.recs {
 		g.id = max(g.id, g.recs[i].ID)
 	}
@@ -138,8 +150,7 @@ func (g *graft) runAs(parent *actor, exePath string, info features.ExeInfo) acto
 	g.pid++
 	child := actor{exe: g.newKey(), exePath: exePath, comm: path.Base(exePath), uid: parent.uid,
 		proc: forensics.ProcKey{BootID: parent.proc.BootID, PID: g.pid, StartTime: max(g.ktime, 1)}}
-	child.sends = g.chance(0.5) // curl calls send(2), bash writes
-	child.recvs = child.sends
+	child.recvs = g.chance(0.5) // curl calls recv(2), bash reads
 	g.infos[child.exe] = info
 	forked := *parent
 	forked.proc = child.proc
@@ -216,18 +227,29 @@ func (g *graft) connect(a *actor, endpoint string) *forensics.Record {
 	return g.add(a, forensics.Record{Kind: forensics.KindNet, Op: opConnect, Endpoint: endpoint, Proto: 6})
 }
 
-// send leaves no record when the probes don't see a's sends.
-func (g *graft) send(a *actor, endpoint string, n int64) {
-	g.wait(time.Millisecond, 200*time.Millisecond)
-	if a.sends {
-		g.tell(g.add(a, forensics.Record{Kind: forensics.KindNet, Op: opSend, Endpoint: endpoint, Proto: 6, Bytes: max(n, 1)}))
+// exchange is n bytes sent or received, in the record the collector would merge them into.
+func (g *graft) exchange(a *actor, op, endpoint string, n int64) *forensics.Record {
+	k := run{a.proc, op, endpoint}
+	if i, ok := g.runs[k]; ok && g.wall-g.recs[i].Wall < mergeWithin {
+		g.recs[i].Bytes += max(n, 1)
+		g.recs[i].Count = max(g.recs[i].Count, 1) + 1
+		return &g.recs[i]
 	}
+	g.runs[k] = len(g.recs)
+	return g.add(a, forensics.Record{Kind: forensics.KindNet, Op: op, Endpoint: endpoint, Proto: 6, Bytes: max(n, 1)})
 }
 
-func (g *graft) recv(a *actor, endpoint string, n int64) {
+func (g *graft) send(a *actor, endpoint string, n int64) {
+	g.wait(time.Millisecond, 200*time.Millisecond)
+	g.tell(g.exchange(a, opSend, endpoint, n))
+}
+
+// recv leaves no record when the probes don't see a's receives (a read(2) on a socket). They report no
+// peer, and the buffer's size.
+func (g *graft) recv(a *actor, n int64) {
 	g.wait(5*time.Millisecond, 300*time.Millisecond)
 	if a.recvs {
-		g.add(a, forensics.Record{Kind: forensics.KindNet, Op: opRecv, Endpoint: endpoint, Proto: 6, Bytes: max(n, 1)})
+		g.exchange(a, opRecv, "", n)
 	}
 }
 
@@ -245,9 +267,22 @@ func (g *graft) stranger() string {
 	return fmt.Sprintf("198.18.%d.%d:%d", g.between(0, 255), g.between(1, 254), port)
 }
 
-// friend is a server the program contacted in the baseline.
+// known is a server the program contacted in the baseline.
+func (g *graft) known() (string, bool) { return g.oneOf(g.m.endpoints[g.me.exe]) }
+
+// friend is one it never contacted after it read the same folder.
 func (g *graft) friend() (string, bool) {
-	eps := g.m.endpoints[g.me.exe]
+	usual := g.m.usual[pair{g.me.exe, g.h.actor.Resource}]
+	return g.oneOf(slices.DeleteFunc(slices.Clone(g.m.endpoints[g.me.exe]),
+		func(ep string) bool { return slices.Contains(usual, ep) }))
+}
+
+// usual is one it contacted after it read the same folder.
+func (g *graft) usual() (string, bool) {
+	return g.oneOf(g.m.usual[pair{g.me.exe, g.h.actor.Resource}])
+}
+
+func (g *graft) oneOf(eps []string) (string, bool) {
 	if len(eps) == 0 {
 		return "", false
 	}

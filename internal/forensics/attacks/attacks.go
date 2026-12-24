@@ -14,6 +14,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/graph"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/rules"
 )
 
 const (
@@ -57,9 +58,17 @@ type Maker struct {
 	files     map[string][]secretFile
 	resources []string // files' keys, in the order seen
 	endpoints map[forensics.InodeKey][]string
-	// sent and received are sizes of each program's exchanges. None: the network probes don't see its
-	// sends (a write(2) on a socket makes no record), so no script may have them either.
-	sent, received map[forensics.InodeKey][]int64
+	// usual are the servers a program contacted after it read a folder, sent the sizes of its sends to
+	// each server, received those of its receives.
+	usual    map[pair][]string
+	reading  *rules.RecentReads
+	sent     map[contact][]int64
+	received map[forensics.InodeKey][]int64
+}
+
+type contact struct {
+	exe      forensics.InodeKey
+	endpoint string
 }
 
 // New makes a Maker that grafts onto the episodes that start within from (while a baseline is young
@@ -68,7 +77,8 @@ type Maker struct {
 func New(from, to int64, seed uint64, emit func(*model.Sample) error) *Maker {
 	return &Maker{from: from, to: to, rng: rand.New(rand.NewPCG(seed, 0x6174)), emit: emit, //nolint:gosec // reproducible, not a secret
 		offered: map[pair]int{}, files: map[string][]secretFile{}, endpoints: map[forensics.InodeKey][]string{},
-		sent: map[forensics.InodeKey][]int64{}, received: map[forensics.InodeKey][]int64{}}
+		usual: map[pair][]string{}, reading: rules.NewRecentReads(), sent: map[contact][]int64{},
+		received: map[forensics.InodeKey][]int64{}}
 }
 
 // Offer takes a baseline episode's input and emits the examples made from it, if any.
@@ -119,6 +129,7 @@ func chosen(n int) bool {
 func (m *Maker) remember(in *features.Input) {
 	for i := range in.Records {
 		r := &in.Records[i]
+		m.reading.Note(r)
 		switch {
 		case graph.IsSecretRead(r, in.Classify):
 			fs, known := m.files[r.Resource]
@@ -133,28 +144,34 @@ func (m *Maker) remember(in *features.Input) {
 				fs = append(fs, secretFile{r.File, r.Path, r.Resource, r.Bytes})
 			}
 			m.files[r.Resource] = fs
-		case r.Kind == forensics.KindNet && r.Op == opConnect && r.Endpoint != "" && !r.Exe.IsZero():
-			if eps := m.endpoints[r.Exe]; len(eps) < maxEndpoints && !slices.Contains(eps, r.Endpoint) {
-				m.endpoints[r.Exe] = append(eps, r.Endpoint)
-			}
-		case r.Kind == forensics.KindNet && r.Bytes > 0 && !r.Exe.IsZero():
-			m.rememberSize(r)
+		case r.Kind == forensics.KindNet && !r.Exe.IsZero():
+			m.rememberContact(r)
 		}
 	}
 }
 
-func (m *Maker) rememberSize(r *forensics.Record) {
-	of := m.sent
-	switch r.Op {
-	case opSend:
-	case opRecv:
-		of = m.received
-	default:
-		return
+func (m *Maker) rememberContact(r *forensics.Record) {
+	if r.Op == opConnect && r.Endpoint != "" {
+		m.endpoints[r.Exe] = remembered(m.endpoints[r.Exe], r.Endpoint)
 	}
-	if len(of[r.Exe]) < maxSizes {
-		of[r.Exe] = append(of[r.Exe], r.Bytes)
+	for _, res := range m.reading.Before(r) {
+		k := pair{r.Exe, res}
+		m.usual[k] = remembered(m.usual[k], r.Endpoint)
 	}
+	switch k := (contact{r.Exe, r.Endpoint}); {
+	case r.Bytes <= 0:
+	case r.Op == opSend && len(m.sent[k]) < maxSizes:
+		m.sent[k] = append(m.sent[k], r.Bytes)
+	case r.Op == opRecv && len(m.received[r.Exe]) < maxSizes:
+		m.received[r.Exe] = append(m.received[r.Exe], r.Bytes)
+	}
+}
+
+func remembered(eps []string, ep string) []string {
+	if len(eps) < maxEndpoints && !slices.Contains(eps, ep) {
+		return append(eps, ep)
+	}
+	return eps
 }
 
 // host is the episode up to the last protected file a program read in it.

@@ -25,7 +25,6 @@ type tool struct {
 	perDay         int
 	helper         string // a program it runs after its read, now and then
 	writes         bool   // updates its own folder
-	unseen         bool   // it sends with write(2): no record
 }
 
 var tools = []tool{
@@ -34,6 +33,9 @@ var tools = []tool{
 	{name: "/usr/bin/node", resource: "/home/u/.claude", files: 25, servers: 6, send: [2]int64{2000, 200_000}, recv: [2]int64{2000, 400_000}, perDay: 120, helper: "/usr/bin/bash", writes: true},
 	{name: "/usr/lib/firefox/firefox", resource: "/home/u/.mozilla", files: 50, servers: 300, send: [2]int64{300, 40_000}, recv: [2]int64{2000, 5_000_000}, perDay: 50, writes: true},
 	{name: "/usr/bin/gpg", resource: "/home/u/.gnupg", files: 5, perDay: 15, writes: true},
+	// The same programs at another job, with servers of its own.
+	{name: "/usr/bin/node", resource: "/home/u/.npm", files: 2, servers: 3, send: [2]int64{300, 9000}, recv: [2]int64{2000, 900_000}, perDay: 40},
+	{name: "/usr/bin/git", resource: "/home/u/.ssh", files: 3, servers: 4, send: [2]int64{900, 60_000}, recv: [2]int64{900, 900_000}, perDay: 30},
 	{name: "/usr/bin/aws", resource: "/home/u/.aws", files: 2, servers: 8, send: [2]int64{600, 6000}, recv: [2]int64{500, 60_000}, perDay: 10},
 }
 
@@ -65,7 +67,7 @@ func (m *machine) session(t *tool, at int64, age float64) {
 	shell := forensics.ProcKey{BootID: "b", PID: 1000, StartTime: 1}
 	me := forensics.ProcKey{BootID: "b", PID: m.pid, StartTime: uint64(at)}
 	exe, bash := exeKey(t.name), exeKey("/usr/bin/bash")
-	now := at
+	now, runs := at, map[string]int{}
 	add := func(r forensics.Record) {
 		now += 1000 + m.rng.Int64N(int64(40*time.Millisecond))
 		r.Wall, r.KTime, r.UID, r.Outcome = now, uint64(now), 1000, max(r.Outcome, forensics.OutcomeAllowed)
@@ -74,6 +76,15 @@ func (m *machine) session(t *tool, at int64, age float64) {
 		}
 		if r.Exe.IsZero() {
 			r.Exe = exe
+		}
+		if r.Bytes > 0 && r.Kind == forensics.KindNet { // the collector merges them
+			k := r.Op + r.Endpoint
+			if i, ok := runs[k]; ok && now-m.recs[i].Wall < mergeWithin {
+				m.recs[i].Bytes += r.Bytes
+				m.recs[i].Count = max(m.recs[i].Count, 1) + 1
+				return
+			}
+			runs[k] = len(m.recs)
 		}
 		m.recs = append(m.recs, r)
 	}
@@ -97,15 +108,20 @@ func (m *machine) session(t *tool, at int64, age float64) {
 			File: forensics.InodeKey{Dev: 9, Ino: exeKey(t.resource).Ino}, Path: t.resource + "/f0", Bytes: m.in([2]int64{50, 4000})})
 	}
 	if t.servers > 0 {
-		s := m.rng.IntN(1 + int(age*float64(t.servers-1)))
-		ep := fmt.Sprintf("10.%d.%d.7:443", exeKey(t.name).Ino%200, s)
+		of := t
+		if m.rng.IntN(30) == 0 { // now and then both jobs in one
+			for i := range tools {
+				if tools[i].name == t.name {
+					of = &tools[i]
+				}
+			}
+		}
+		s := m.rng.IntN(1 + int(age*float64(of.servers-1)))
+		ep := fmt.Sprintf("10.%d.%d.7:443", exeKey(of.name+of.resource).Ino%200, s)
 		add(forensics.Record{Kind: forensics.KindNet, Op: "CONNECT", Endpoint: ep, Proto: 6})
 		for range 1 + m.rng.IntN(4) {
-			if t.unseen {
-				break
-			}
 			add(forensics.Record{Kind: forensics.KindNet, Op: "SEND", Endpoint: ep, Proto: 6, Bytes: m.in(t.send)})
-			add(forensics.Record{Kind: forensics.KindNet, Op: "RECV", Endpoint: ep, Proto: 6, Bytes: m.in(t.recv)})
+			add(forensics.Record{Kind: forensics.KindNet, Op: "RECV", Proto: 6, Bytes: m.in(t.recv)})
 		}
 	}
 	add(forensics.Record{Kind: forensics.KindLineage, Op: "EXIT", Parent: shell})

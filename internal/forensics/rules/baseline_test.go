@@ -64,3 +64,60 @@ func TestHistory_FirstSeenAndPairCounts(t *testing.T) {
 		t.Fatal("Before(6s) must not count what came after it")
 	}
 }
+
+func TestHistory_ContactsAfterReadsAndSizes(t *testing.T) {
+	exe := forensics.InodeKey{Dev: 8, Ino: 2}
+	proc := func(pid uint32) forensics.ProcKey { return forensics.ProcKey{BootID: "b1", PID: pid, StartTime: 9} }
+	var recs []forensics.Record
+	add := func(r forensics.Record, pid uint32) {
+		r.ID, r.Proc, r.Exe = int64(len(recs)+1), proc(pid), exe
+		recs = append(recs, r)
+	}
+	read := func(pid uint32, res string, wall int64) {
+		r := base(0, forensics.KindFile, "READ", wall)
+		r.Resource, r.File = res, forensics.InodeKey{Dev: 9, Ino: 70}
+		if pid == 21 { // the guard reports no start time
+			r.Kind = forensics.KindGuard
+		}
+		add(r, pid)
+		if pid == 21 {
+			recs[len(recs)-1].Proc.StartTime = 0
+		}
+	}
+	sent := func(pid uint32, ep string, n, wall int64) {
+		r := send(0, wall, ep)
+		r.Bytes = n
+		add(r, pid)
+	}
+	const known, other = "1.2.3.4:443", "5.6.7.8:443"
+	sent(20, known, 1050, 6*sec) // stored before the read it followed
+	read(20, "ssh", 5*sec)
+	read(21, "ssh", 7*sec)
+	sent(21, known, 1000, 8*sec)
+	sent(22, other, 90_000, 9*sec) // read nothing
+	read(23, "npm", 10*sec)
+	sent(23, other, 100, 10*sec+int64(DefaultNewEndpointWithin)+1) // too late
+	x := NewHistoryIndex()
+	x.Add(recs)
+	b := x.Before(1000 * sec)
+	for _, tc := range []struct {
+		res, ep   string
+		pair, all int
+	}{{"ssh", known, 2, 2}, {"ssh", other, 0, 2}, {"npm", other, 0, 0}} {
+		if pair, all, _ := b.ReadThenContact(exe, tc.res, tc.ep); pair != tc.pair || all != tc.all {
+			t.Errorf("after %s, %s: %d of %d, want %d of %d", tc.res, tc.ep, pair, all, tc.pair, tc.all)
+		}
+	}
+	for _, tc := range []struct {
+		ep        string
+		size      int64
+		like, all int
+	}{{known, 1020, 2, 2}, {known, 90_000, 0, 2}, {"", 90_000, 1, 4}, {other, 1000, 0, 2}} {
+		if like, all := b.SentLike(exe, tc.ep, tc.size); like != tc.like || all != tc.all {
+			t.Errorf("%d bytes to %q: %d of %d, want %d of %d", tc.size, tc.ep, like, all, tc.like, tc.all)
+		}
+	}
+	if pair, all, _ := x.Before(7*sec).ReadThenContact(exe, "ssh", known); pair != 1 || all != 1 {
+		t.Errorf("before 7s: %d of %d, want 1 of 1", pair, all)
+	}
+}

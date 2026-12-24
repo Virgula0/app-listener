@@ -1,4 +1,4 @@
-v1 aeece30a26450b71b669f2cc0314664fbd09d17ea20004f6976ba39396015601
+v2 96f5de66a23539b8e7d486c82a30353f44da63d9b4ad85b68aa7848ff5555965
 identity has_baseline bool
 identity exe_unseen bool
 identity has_exe_age bool
@@ -77,3 +77,7 @@ causal child_archiver bool
 causal child_encoder bool
 causal staging_match bool
 causal self_delete bool
+causal has_read_contact bool
+causal read_contact_rarity rarity
+causal has_sent_size bool
+causal sent_size_rarity rarity

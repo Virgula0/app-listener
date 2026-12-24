@@ -1,6 +1,8 @@
 // Package episode groups forensics Records into episodes: a process subtree rooted at an exec,
 // closed on tree exit, a max window, or early on a trigger (a secret read followed by any network
-// event or exec in the tree) so a finding never waits for the tree to exit. An episode opened
+// event or exec in the tree) so a finding never waits for the tree to exit. What follows a trigger
+// within TriggerGrace stays in its episode, until another process starts: a connect, what is sent and
+// the answer are one act, and apart none of them says how much of the secret left. An episode opened
 // after a trigger or window close starts with the tree's secret reads of the last MaxWindow
 // (before its Start), so rules still see a read together with what follows it.
 package episode
@@ -18,9 +20,17 @@ import (
 // DefaultMaxWindow is the longest an episode stays open.
 const DefaultMaxWindow = 10 * time.Minute
 
+// TriggerGrace is how long an episode takes records after its trigger.
+const TriggerGrace = 5 * time.Second
+
 // maxCarried bounds the reads an episode inherits, so one burst of reads cannot make every later
 // episode of the tree quadratic in size.
 const maxCarried = 64
+
+const (
+	opFork = "FORK"
+	opExec = "EXEC"
+)
 
 // Closed reasons (graph.Episode.Closed).
 const (
@@ -48,6 +58,8 @@ type tree struct {
 	// reads are the tree's last maxCarried secret reads, oldest first, kept across trigger and
 	// window closes (dropped past MaxWindow, cleared on exit).
 	reads []*forensics.Record
+	// trigger is the process that triggered open.
+	trigger forensics.ProcKey
 }
 
 type builder struct {
@@ -97,11 +109,11 @@ func (b *builder) join(t *tree, p forensics.ProcKey) {
 func (b *builder) place(r *forensics.Record) *tree {
 	if r.Kind == forensics.KindLineage {
 		switch r.Op {
-		case "FORK":
+		case opFork:
 			if r.Parent.PID != 0 {
 				b.join(b.treeOf(r.Parent), r.Proc)
 			}
-		case "EXEC":
+		case opExec:
 			t := b.treeOf(r.Proc)
 			switch {
 			case t.exec:
@@ -122,9 +134,7 @@ func (b *builder) add(r *forensics.Record) {
 	if t.joinExited(r) {
 		return
 	}
-	if ep := t.open; ep != nil && time.Duration(r.Wall-ep.Start) > b.opts.MaxWindow {
-		t.close(ClosedWindow)
-	}
+	t.closeBefore(r, b.opts.MaxWindow)
 	if t.open == nil {
 		b.open(t, r)
 	}
@@ -132,19 +142,37 @@ func (b *builder) add(r *forensics.Record) {
 	ep.Records = append(ep.Records, r.ID)
 	ep.End = r.Wall
 	addProc(ep, r.Proc)
-	if r.Kind == forensics.KindLineage && r.Op == "FORK" && r.Parent.PID != 0 {
+	if r.Kind == forensics.KindLineage && r.Op == opFork && r.Parent.PID != 0 {
 		addProc(ep, r.Parent)
 	}
 
 	switch {
-	case len(t.reads) > 0 && (r.Kind == forensics.KindNet || r.Kind == forensics.KindLineage && r.Op == "EXEC"):
-		t.close(ClosedTrigger)
+	case len(t.reads) > 0 && (r.Kind == forensics.KindNet || r.Kind == forensics.KindLineage && r.Op == opExec):
+		if ep.Trigger == 0 {
+			ep.Trigger, t.trigger = r.Wall, r.Proc
+		}
 	case graph.IsSecretRead(r, b.opts.Classify):
 		t.addRead(r)
 	}
 	if r.Kind == forensics.KindLineage && r.Op == "EXIT" {
 		t.exit(r.Proc)
 	}
+}
+
+// closeBefore closes the open episode if r is no part of it.
+func (t *tree) closeBefore(r *forensics.Record, maxWindow time.Duration) {
+	ep := t.open
+	switch {
+	case ep == nil:
+	case time.Duration(r.Wall-ep.Start) > maxWindow:
+		t.close(ClosedWindow)
+	case ep.Trigger != 0 && (time.Duration(r.Wall-ep.Trigger) > TriggerGrace || r.Proc != t.trigger && starts(r)):
+		t.close(ClosedTrigger)
+	}
+}
+
+func starts(r *forensics.Record) bool {
+	return r.Kind == forensics.KindLineage && (r.Op == opFork || r.Op == opExec)
 }
 
 func (t *tree) exit(p forensics.ProcKey) {

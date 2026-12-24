@@ -96,9 +96,8 @@ func TestSample_TokensCollapseRepeats(t *testing.T) {
 	for _, tok := range nodeSeq(t, &samples[0]).Tokens {
 		got = append(got, tok.String())
 	}
-	// The second READ collapses into the first; the CONNECT after a secret read closes the
-	// episode early (trigger), so the SEND opens the next one.
-	want := []string{"READ:secret", "CONNECT"}
+	// The second READ collapses into the first; the SEND is within the CONNECT's grace.
+	want := []string{"READ:secret", "CONNECT", "SEND"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("node tokens = %v, want %v", got, want)
 	}
@@ -116,6 +115,7 @@ func TestSample_TuplesAreCoarseAndWeighted(t *testing.T) {
 		"/bin/sh EXEC /usr/bin/node":           1,
 		"/usr/bin/node READ ssh":               6, // two coalesced rows of 3
 		"/usr/bin/node CONNECT 1.2.3.0/24:443": 1,
+		"/usr/bin/node SEND 1.2.3.0/24:443":    1,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tuples = %v, want %v", got, want)

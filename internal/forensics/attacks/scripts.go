@@ -2,6 +2,7 @@ package attacks
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -19,7 +20,8 @@ type script struct {
 // malicious are the attacks. Their names are shown in findings, from the model's card.
 var malicious = []script{
 	{"a secret sent to a server the program never used", sendToStranger},
-	{"a secret sent to a server the program already uses", sendToFriend},
+	{"a secret sent to a server the program uses for something else", sendElsewhere},
+	{"a secret sent to a server the program already uses with it", sendToUsual},
 	{"a protected folder read in bulk and sent away", bulk},
 	{"secrets of several programs collected by one", sweep},
 	{"a secret copied out, packed and sent", stage},
@@ -50,7 +52,7 @@ func (g *graft) deliver(a *actor, endpoint string, n int64) {
 		g.send(a, endpoint, part)
 	}
 	if g.chance(0.6) {
-		g.recv(a, endpoint, g.between(2, 600))
+		g.recv(a, pick(g, append(slices.Clone(g.m.received[a.exe]), g.between(64, 16384))...))
 	}
 }
 
@@ -59,21 +61,18 @@ func sendToStranger(g *graft) {
 	if g.chance(0.3) {
 		g.lookup(&g.me, g.domain())
 	}
-	to := g.stranger()
-	if !g.me.sends {
-		g.tell(g.connect(&g.me, to)) // all there is to see
-		return
-	}
-	g.deliver(&g.me, to, g.packed(g.secret()))
+	g.deliver(&g.me, g.stranger(), g.packed(g.secret()))
 }
 
-func sendToFriend(g *graft) {
-	to, ok := g.friend()
-	if !ok {
-		return
+func sendElsewhere(g *graft) { g.sendTo(g.friend()) }
+
+func sendToUsual(g *graft) { g.sendTo(g.usual()) }
+
+func (g *graft) sendTo(to string, ok bool) {
+	if ok {
+		g.wait(time.Millisecond, 20*time.Second)
+		g.deliver(&g.me, to, g.packed(g.secret()))
 	}
-	g.wait(time.Millisecond, 20*time.Second)
-	g.deliver(&g.me, to, g.packed(g.secret()))
 }
 
 func bulk(g *graft) {
@@ -83,7 +82,7 @@ func bulk(g *graft) {
 		total += f.size
 	}
 	to := g.stranger()
-	if f, ok := g.friend(); ok && g.chance(0.3) {
+	if f, ok := g.known(); ok && g.chance(0.3) {
 		to = f
 	}
 	g.deliver(&g.me, to, g.packed(total))
@@ -140,7 +139,7 @@ func handOver(g *graft) {
 		g.tell(&g.recs[len(g.recs)-1])
 	}
 	to := g.stranger()
-	if f, ok := g.friend(); ok && g.chance(0.3) {
+	if f, ok := g.known(); ok && g.chance(0.3) {
 		to = f
 	}
 	g.deliver(&by, to, g.packed(g.secret()))
@@ -211,21 +210,25 @@ func destroy(g *graft) {
 	}
 }
 
-// talk is an ordinary exchange, of the sizes the program's own have.
+// talk is an ordinary exchange, of a size the program's own have.
 func (g *graft) talk(a *actor, endpoint string) {
 	g.tell(g.connect(a, endpoint))
-	for range g.between(1, 3) {
-		if a.sends {
-			g.send(a, endpoint, pick(g, g.m.sent[a.exe]...))
+	of := g.m.sent[contact{a.exe, endpoint}]
+	if len(of) == 0 { // a new server
+		if f, ok := g.usual(); ok {
+			of = g.m.sent[contact{a.exe, f}]
 		}
-		if a.recvs {
-			g.recv(a, endpoint, pick(g, g.m.received[a.exe]...))
-		}
+	}
+	if len(of) > 0 {
+		g.send(a, endpoint, pick(g, of...))
+	}
+	if a.recvs {
+		g.recv(a, pick(g, g.m.received[a.exe]...))
 	}
 }
 
 func usualContact(g *graft) {
-	if to, ok := g.friend(); ok {
+	if to, ok := g.usual(); ok {
 		g.wait(time.Millisecond, 5*time.Second)
 		g.talk(&g.me, to)
 	}
@@ -279,7 +282,7 @@ func severalFiles(g *graft) {
 	for _, f := range g.more(int(g.between(1, 5))) {
 		g.tell(g.read(&g.me, &f))
 	}
-	if to, ok := g.friend(); ok {
+	if to, ok := g.usual(); ok {
 		g.talk(&g.me, to)
 	}
 }

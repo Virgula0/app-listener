@@ -99,11 +99,17 @@ func TestFusion_TiesAndConstantTraining(t *testing.T) {
 		zeros[i] = 1
 	}
 	f := mustFit(t, map[model.Kind][]float64{model.KindRarity: zeros, model.KindAE: {2}})
-	if p := pct(t, f, model.KindRarity, 0); math.Abs(p-0.9) > 0.02 {
-		t.Fatalf("90%% zeros: p(0) = %v, want ~0.9", p)
+	if p := pct(t, f, model.KindRarity, 0); p != 0 {
+		t.Fatalf("90%% zeros: p(0) = %v, want 0: nothing is below", p)
 	}
-	if p := pct(t, f, model.KindAE, 2); p != 0.5 {
-		t.Fatalf("single raw: p(raw) = %v, want n/(n+1)", p)
+	if p := pct(t, f, model.KindRarity, 1); math.Abs(p-0.9) > 0.02 {
+		t.Fatalf("ten tied at the top: p(1) = %v, want ~0.9: a habit is not the rarest", p)
+	}
+	if p := pct(t, f, model.KindRarity, 1.1); p <= 100.0/101 {
+		t.Fatalf("past the tie: p = %v", p)
+	}
+	if p := pct(t, f, model.KindAE, 2); p != 0 {
+		t.Fatalf("single raw: p(raw) = %v, want 0", p)
 	}
 	if p := pct(t, f, model.KindAE, 2.5); p <= 0.5 || p >= 1 {
 		t.Fatalf("single raw: p(past) = %v", p)

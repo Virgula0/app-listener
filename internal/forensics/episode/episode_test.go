@@ -26,35 +26,38 @@ func TestEpisode_TriggerClosesEarly(t *testing.T) {
 	fork.Parent = npm
 	read := rec(4, forensics.KindGuard, "READ", 1300, forensics.ProcKey{BootID: boot, PID: 11})
 	read.File, read.Path, read.Resource, read.Bytes = forensics.InodeKey{Dev: 259, Ino: 77}, "/home/u/.ssh/id_ed25519", "ssh", 411
+	const grace = int64(TriggerGrace)
 	recs := []forensics.Record{
 		rec(1, forensics.KindLineage, "EXEC", 1000, npm),
 		fork,
 		rec(3, forensics.KindLineage, "EXEC", 1200, node),
 		read,
-		rec(5, forensics.KindNet, "SEND", 1400, node),
-		rec(6, forensics.KindNet, "SEND", 1500, node),
-		rec(7, forensics.KindLineage, "EXIT", 1600, node),
-		rec(8, forensics.KindLineage, "EXIT", 1700, npm),
+		rec(5, forensics.KindNet, "CONNECT", 1400, node),
+		rec(6, forensics.KindNet, "SEND", 1400+grace, node),
+		rec(7, forensics.KindNet, "SEND", 1401+grace, node),
+		rec(8, forensics.KindNet, "SEND", 1402+2*grace, node),
+		rec(9, forensics.KindLineage, "EXIT", 1500+2*grace, node),
+		rec(10, forensics.KindLineage, "EXIT", 1600+2*grace, npm),
 	}
 	eps := Build(recs, Options{})
 	if len(eps) != 3 {
 		t.Fatalf("%d episodes %+v, want 3", len(eps), eps)
 	}
 	first := eps[0]
-	if first.Closed != "trigger" || first.Root != npm || first.End != 1400 ||
-		!slices.Equal(first.Records, []int64{1, 2, 3, 4, 5}) {
-		t.Fatalf("first episode %+v: want closed by trigger at the send (record 5), rooted at npm", first)
+	if first.Closed != "trigger" || first.Root != npm || first.End != 1400+grace ||
+		!slices.Equal(first.Records, []int64{1, 2, 3, 4, 5, 6}) {
+		t.Fatalf("first episode %+v: want the connect and what followed it within the grace, rooted at npm", first)
 	}
 	if !slices.Contains(first.Procs, node) || !slices.Contains(first.Procs, npm) {
 		t.Fatalf("first episode procs %v: want npm and the resolved node", first.Procs)
 	}
 	// Later episodes start with the read (before their own Start) and the read re-arms the trigger.
 	second, rest := eps[1], eps[2]
-	if second.Closed != "trigger" || second.Start != 1500 || second.ID == first.ID ||
-		!slices.Equal(second.Records, []int64{4, 6}) || !slices.Contains(second.Procs, node) {
+	if second.Closed != "trigger" || second.Start != 1401+grace || second.ID == first.ID ||
+		!slices.Equal(second.Records, []int64{4, 7}) || !slices.Contains(second.Procs, node) {
 		t.Fatalf("second episode %+v: want the carried read and the next send, closed by trigger", second)
 	}
-	if rest.Closed != "exit" || rest.Root != npm || !slices.Equal(rest.Records, []int64{4, 7, 8}) {
+	if rest.Closed != "exit" || rest.Root != npm || !slices.Equal(rest.Records, []int64{4, 8, 9, 10}) {
 		t.Fatalf("last episode %+v: want the carried read and the tree's remainder, closed on exit", rest)
 	}
 }
@@ -113,5 +116,41 @@ func TestEpisode_GuardRecordsTrailingExitJoinItsEpisode(t *testing.T) {
 		if slices.Contains(ep.Records, 4) {
 			t.Fatalf("the trailing denial also opened episode %+v", ep)
 		}
+	}
+}
+
+// A shell's quick commands stay apart: each is an episode, not one of all in a grace.
+func TestEpisode_AnotherProgramEndsTheGrace(t *testing.T) {
+	sh := forensics.ProcKey{BootID: "b1", PID: 10, StartTime: 100}
+	recs := []forensics.Record{rec(1, forensics.KindLineage, "EXEC", 1000, sh)}
+	add := func(kind forensics.Kind, op string, p forensics.ProcKey) {
+		recs = append(recs, rec(int64(len(recs)+1), kind, op, 1000+int64(len(recs)), p))
+	}
+	for i := range uint32(3) {
+		p := forensics.ProcKey{BootID: "b1", PID: 11 + i, StartTime: uint64(200 + i)}
+		add(forensics.KindLineage, "FORK", p)
+		recs[len(recs)-1].Parent = sh
+		add(forensics.KindLineage, "EXEC", p)
+		add(forensics.KindFile, "READ", p)
+		read := &recs[len(recs)-1]
+		read.File, read.Path, read.Resource, read.Bytes = forensics.InodeKey{Dev: 259, Ino: 77}, "/home/u/.ssh/id_ed25519", "ssh", 411
+		add(forensics.KindNet, "CONNECT", p)
+		add(forensics.KindNet, "SEND", p)
+		add(forensics.KindLineage, "EXIT", p)
+	}
+	eps := Build(recs, Options{})
+	for i, ep := range eps {
+		sends := 0
+		for _, id := range ep.Records {
+			if recs[id-1].Op == "SEND" {
+				sends++
+			}
+		}
+		if sends != 1 {
+			t.Errorf("episode %d (%v) has %d sends", i, ep.Records, sends)
+		}
+	}
+	if len(eps) != 3 {
+		t.Errorf("%d episodes, want 3", len(eps))
 	}
 }

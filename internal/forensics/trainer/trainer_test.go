@@ -612,7 +612,7 @@ func TestTrain_NoClassifierSaysWhy(t *testing.T) {
 
 // The worker may not add a classifier nobody asked for, nor leave one out in silence.
 func TestTrainer_RejectsClassifierMismatch(t *testing.T) {
-	asked, corpus := classifying(), withExamples(corpusOf(300, 1), 120)
+	asked, corpus := classifying(), withExamples(corpusOf(300, 1), 240)
 	res, blob := goodFrames(t, corpus, &asked)
 	if res.NoClassifier != "" {
 		t.Fatal(res.NoClassifier)

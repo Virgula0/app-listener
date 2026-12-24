@@ -10,6 +10,7 @@ import (
 const (
 	opExec    = "EXEC"
 	opConnect = "CONNECT"
+	opSend    = "SEND"
 )
 
 // maxDepth bounds the parent walk of tree_depth: lineage is recorded data, so a cycle is possible.
@@ -111,6 +112,6 @@ func (e *episodeView) history() rules.History {
 
 // isContact is a connect or send with an endpoint, not denied (as the rules count contacts).
 func isContact(r *forensics.Record) bool {
-	return r.Kind == forensics.KindNet && (r.Op == opConnect || r.Op == "SEND") && r.Endpoint != "" &&
+	return r.Kind == forensics.KindNet && (r.Op == opConnect || r.Op == opSend) && r.Endpoint != "" &&
 		r.Outcome != forensics.OutcomeDenied
 }

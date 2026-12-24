@@ -55,6 +55,11 @@ type Baseline interface {
 	Execs(parent, child forensics.InodeKey) (pair, fromParent, children int)
 	// ExecTotals counts every exec with a known parent exe, and the distinct parent exes.
 	ExecTotals() (execs, parents int)
+	// ReadThenContact counts exe's contacts within DefaultNewEndpointWithin of its process reading
+	// resource: those with endpoint, all of them, and the distinct endpoints.
+	ReadThenContact(exe forensics.InodeKey, resource, endpoint string) (pair, all, endpoints int)
+	// SentLike counts exe's sends to endpoint ("": to any) of about size bytes (sizeBin), and all.
+	SentLike(exe forensics.InodeKey, endpoint string, size int64) (like, all int)
 }
 
 // Options tune Evaluate. nil History: only the episode's own earlier contacts count as seen, and

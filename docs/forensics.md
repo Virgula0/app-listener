@@ -494,7 +494,8 @@ files and the history are this machine's, and only the ending is invented. Nothi
 is involved and no file is opened: a script only makes the records the collector would have stored.
 The endings are:
 
-- the secret sent to a server the program never used, or to one it already uses;
+- the secret sent to a server the program never used, to one it uses for something else, or to the one
+  it already uses with that secret;
 - a folder read in bulk and sent away, or the secrets of several programs collected by one;
 - a copy put in a temporary folder, packed and sent;
 - the secret handed to a shell or a download tool;
@@ -505,7 +506,7 @@ The endings are:
 - a protected folder overwritten or emptied.
 
 Sizes, encodings, delays, ports, paths and tools vary. A script only makes the records this machine's
-recorder would: for a program whose sends are [not recorded](#what-the-models-catch), it has none. Harmless endings (a usual connection, a first
+recorder would: a program whose replies are not recorded gets none. Harmless endings (a usual connection, a first
 contact, a helper program, a cache file, an update of the folder, one refused look, more files read)
 are added the same way, so an episode doesn't look like an attack just because its ending is
 invented. Only the part of the baseline that neither starts nor calibrates the model is used, and if no
@@ -513,20 +514,31 @@ program read a protected file in it, there are no scripted attacks and `train` s
 
 What to expect:
 
-- **It mostly recognizes attacks like the ones it was shown.** On a simulated week of
-  desktop use, 64% of the thefts to an already used server were raised, against none without the
-  classifier, and 2% of harmless exchanges with such a server. When that kind of attack was left out of
-  the examples, none were. The other kinds are mostly raised by the four models too.
-- **It can't see what isn't recorded.** The size of a send is recorded only for programs that use
-  `send`, `sendto` or `sendmsg`. Many programs (Node, Go, most uses of OpenSSL) write to the socket
-  instead: for those, a theft to an already used server looks like any other contact and is missed.
+- **It mostly recognizes attacks like the ones it was shown.** Measured on twelve simulated weeks of
+  desktop use, with the default 3 findings a day (all five models together, and without the
+  classifier):
+
+  | Scripted attack | Raised | Without the classifier |
+  |---|---|---|
+  | The secret sent to a server the program never used | 98% | 90% |
+  | ... to one it uses for something else | 98% | 70% |
+  | ... to the one it already uses with that secret | 87% | 45% |
+  | All eleven kinds | 99% | 92% |
+
+  About 1% of the simulated ordinary episodes were raised too, and 9% of the harmless exchanges
+  scripted with a server already used. Harmless things a program had never done (a new server, a new
+  helper, the folder updated) are often raised, with the classifier or without. A simulation is more regular than a real
+  machine: read these as what is hard and what is easy, not as a promise.
+- **It can't read what is sent.** Only the time, the server and the size are recorded, never the content.
+  A theft to the server that normally gets that secret's use, of a size normal there, looks like any other
+  exchange and is missed.
 - `train` prints how it did on kinds of attack left out of the training: how many it recognized, and how
   often it ranked an attack above a harmless episode (50 times in 100 is guessing).
 - It needs at least 10 malicious and 10 benign examples, and must rank a left out attack above a harmless
   episode at least 70 times in 100. Otherwise the model is stored without a classifier, and `train`
   says why.
-- It shares the alert budget with the other models, so it doesn't add findings a day. A score under one
-  half counts as nothing. Alone it raises `medium` at most.
+- It shares the alert budget with the other models, so it doesn't add findings a day. An attack
+  probability under one in ten counts as nothing. Alone it raises `medium` at most.
 - Your `benign` verdicts can only quiet the classifier, never the four other models or the rules.
 - If an episode of the baseline belongs to a finding you marked malicious, `train` names it: it was
   learned as normal. Train again with that episode excluded.
@@ -535,6 +547,8 @@ What to expect:
 
 Some practical limits of training:
 
+- A baseline collected by a version that recorded sends only from `send`, `sendto` and `sendmsg` lacks
+  those of most Node and Go programs: a model trained on it finds them new. Collect a new baseline.
 - It takes from seconds to a few minutes and up to about 2 GiB of memory, at low priority, in
   [a jailed worker](daemon.md#the-model-workers). Ctrl-C stops it and stores nothing. One review or
   training runs at a time. A dataset can go on collecting meanwhile.
@@ -606,8 +620,7 @@ the machine: collect a new one and train again. STATUS is one of:
 
 An integration test (`TestForensics_ModelCatchesReplays`) trains a model on a scripted baseline and
 replays a few attacks against it. In that baseline one whitelisted program reads an SSH key and
-contacts two known endpoints, and an `ls` of the key's directory is denied now and then. In five runs
-out of five:
+contacts two known endpoints, and an `ls` of the key's directory is denied now and then:
 
 | Replay | Models | Rules |
 |---|---|---|
@@ -617,13 +630,12 @@ out of five:
 | `open_by_handle_at` on the key, denied | caught | silent |
 | The program pipes the key to `bash`, which sends it to a known endpoint | caught | caught |
 | The program prints the key | caught | silent |
-| The program sends the key itself to a known endpoint | **missed** | **missed** |
+| The program sends the key itself to a known endpoint, with `write` | caught | silent |
 
-The missed one is the baseline's own sequence with other bytes in it: the same program reads the same
-file and sends to the same endpoint with `write`, whose size is not recorded, so there is nothing to
-tell them apart by. A second test (`TestForensics_ClassifierCatchesKnownEndpoint`) does the same with
-`send`, which is recorded: the [classifier](#learning-what-attacks-look-like) catches it, and so does the
-autoencoder, since this program otherwise always sends the same 6 bytes.
+The last one is the baseline's own sequence with other bytes in it: the same program reads the same file
+and sends to the same endpoint. Only the size differs, so the
+[classifier](#learning-what-attacks-look-like) catches it, and so does the autoencoder, since this
+program otherwise always sends the same 6 bytes.
 
 The baseline is half a minute of one program, far more regular than a real machine. Read the table as
 which shapes of activity stand out, not as a detection rate.
@@ -633,7 +645,7 @@ which shapes of activity stand out, not as a detection rate.
 The models score episodes, not raw events, so each episode is also described
 as a fixed list of numbers: its **features**. A finding or episode report shows them, each with
 its raw value (a count, bytes, milliseconds, a share) and the value a model reads (the log of a
-count, so a burst does not dwarf everything else). The list is versioned (schema v1, 78 values);
+count, so a burst does not dwarf everything else). The list is versioned (schema v2, 82 values);
 a model records the version it was trained on and refuses any other.
 
 | Group | What it measures |
@@ -642,7 +654,7 @@ a model records the version it was trained on and refuses any other.
 | file | resources and guarded files touched; secret bytes and files read, and at what rate; the largest share of a resource's baseline files read at once; stats and directory listings; writes, renames, unlinks and maps in guarded trees; reads of a resource the executable never read in the baseline |
 | denial | refusals in total and per bypass class (plain open, btrfs ioctl, open by handle, io_uring, ptrace, process memory, copy syscalls, raw block device, core dump); distinct classes; the most refusals within one second; suspect launches (`PRELOADED`, `LAUNCH`, `ARGV`) |
 | network | connects and endpoints; endpoints new for this executable and new to every executable; bytes sent and received; DNS lookups and new names; ports outside 22, 53, 80, 443 and 853; connects to a guarded unix socket (an agent) |
-| causal | the shortest time from a secret read to a contact, and whether it is exact; bytes sent within a minute of a read, and their ratio to the bytes read; programs started after the first read, and whether one is a shell, interpreter, downloader, archiver or encoder; whether the deterministic rules match (new endpoint after a read, a staging write, an executable deleting itself) |
+| causal | the shortest time from a secret read to a contact, and whether it is exact; bytes sent within a minute of a read, and their ratio to the bytes read; how rarely, in the baseline, the program contacted that server after reading that folder, and sent about that much there; programs started after the first read, and whether one is a shell, interpreter, downloader, archiver or encoder; whether the deterministic rules match (new endpoint after a read, a staging write, an executable deleting itself) |
 
 How they are computed:
 
@@ -660,7 +672,7 @@ How they are computed:
   unknown. Categories match known programs (`sh`, `python3`, `curl`, `tar`, `base64`, ...) by the
   inode root installed, never by name.
 
-Schema v1 leaves out the terminal and cgroup a process ran in, which are not recorded yet. How likely
+Schema v2 leaves out the terminal and cgroup a process ran in, which are not recorded yet. How likely
 a sequence of operations is has no feature: one of the [models](#what-training-does) scores it.
 
 ## Limitations
@@ -677,9 +689,8 @@ lists:
 - **Sizes in the staging rule.** A read or write without a size (an end-of-file read, the guard's
   copy of the monitor's read) leaves the secret's size known when the same process has a sized
   record of that file; only a file whose records carry no size at all makes the size unknown.
-- **DNS names.** A query's name is recorded when the watched program sends it to port 53 through
-  `sendto`, `sendmsg`, `sendmmsg` or `send` (glibc's resolver), up to the first 256 bytes of the
-  message. Queries written with `write(2)` (Go's own resolver), resolved over a local socket
+- **DNS names.** A query's name is recorded when the watched program sends it to port 53 itself,
+  with any call, up to the first 256 bytes of the message. Queries resolved over a local socket
   (`nss-resolve`), or sent over DNS over TLS or HTTPS carry no name. The name is the program's own:
   it is lowercased and any byte outside letters, digits, `-` and `_` is shown as `\DDD`; it is
   display only. A program tunnelling data out through DNS puts that data in the names, so a

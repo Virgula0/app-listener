@@ -134,8 +134,11 @@ func (l *Live) step(exeCtx features.ExeContext, at, now int64, last bool, waitin
 // final: no record stored after now changes ep.
 func final(ep *graph.Episode, now int64) bool {
 	end := ep.Start + int64(episode.DefaultMaxWindow)
-	if ep.Closed != "" {
+	switch {
+	case ep.Closed != "":
 		end = ep.End
+	case ep.Trigger != 0:
+		end = min(end, ep.Trigger+int64(episode.TriggerGrace))
 	}
 	return end+settle <= now
 }

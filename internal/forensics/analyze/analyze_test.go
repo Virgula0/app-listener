@@ -113,7 +113,7 @@ func TestAnalyze_RepeatsGroupedIntoOneFinding(t *testing.T) {
 	f := newFixture(t)
 	const sites = 8
 	for i := range sites {
-		w := t0 + int64(i)*5*sec
+		w := t0 + int64(i)*7*sec // each in an episode of its own (episode.TriggerGrace)
 		f.add(t, secretRead(procA, exeA, w), send(procA, exeA, w+sec, "10.0.0."+strconv.Itoa(i+1)+":443"))
 	}
 	got := f.run(t, t0, t0+mn)

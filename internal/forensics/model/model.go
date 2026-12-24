@@ -58,9 +58,13 @@ type Model interface {
 	Sections() []Section
 }
 
-// Likely is the probability from which the classifier takes an episode for an attack. Below it the
-// score counts for nothing: most episodes are near 0, and their order there says nothing.
-const Likely = 0.5
+// Likely is the probability from which the classifier takes an episode for an attack, Plausible the one
+// from which its score counts at all: between them the alert budget decides, measured on this host's
+// ordinary episodes. Most are near 0, and their order there says nothing.
+const (
+	Likely    = 0.5
+	Plausible = 0.1
+)
 
 // Decoder rebuilds a model from its own sections (already bounds-checked by Decode).
 type Decoder func(secs []Section) (Model, error)

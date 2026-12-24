@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/schema-v1.golden")
+var update = flag.Bool("update", false, "rewrite testdata/schema-v2.golden")
 
-// A changed schema must bump SchemaVersion and get a new golden: a model trained on v1 vectors
+// A changed schema must bump SchemaVersion and get a new golden: a model trained on older vectors
 // would silently read the wrong columns otherwise.
 func TestFeatures_SchemaStable(t *testing.T) {
-	golden := filepath.Join("testdata", "schema-v1.golden")
+	golden := filepath.Join("testdata", "schema-v2.golden")
 	got := Describe()
 	if *update {
 		if err := os.WriteFile(golden, []byte(got), 0o600); err != nil {
@@ -27,8 +27,8 @@ func TestFeatures_SchemaStable(t *testing.T) {
 		t.Fatalf("schema v%d changed: bump SchemaVersion and regenerate the golden\n got:\n%s\nwant:\n%s",
 			SchemaVersion, got, want)
 	}
-	if SchemaVersion != 1 {
-		t.Fatalf("SchemaVersion = %d, want 1 (golden is v1)", SchemaVersion)
+	if SchemaVersion != 2 {
+		t.Fatalf("SchemaVersion = %d, want 2 (golden is v2)", SchemaVersion)
 	}
 }
 

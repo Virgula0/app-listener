@@ -320,6 +320,38 @@ func TestFeatures_Causal(t *testing.T) {
 		"children_after_read": 0})
 }
 
+// A server the program knows, but not after this folder, and a volume it never sent there.
+func TestFeatures_UnusualContact(t *testing.T) {
+	const npmSrv, sshSrv = "1.2.3.4:443", "5.6.7.8:22"
+	var base []forensics.Record
+	for i := range uint32(30) {
+		p, at := proc(100+i), int64(i)*100*sec
+		res, to := "npm", npmSrv
+		if i >= 20 {
+			res, to = "ssh", sshSrv
+		}
+		base = append(base, fileOp(p, toolExe, "READ", res, 1, 400, at), netOp(p, toolExe, "SEND", to, 1000, at+sec))
+	}
+	const now = 4000 * sec
+	b := baselineOf(t, now, base...)
+	of := func(res, to string, bytes int64) Vector {
+		var f fixture
+		f.add(fileOp(rootProc, toolExe, "READ", res, 1, 400, now))
+		f.add(netOp(rootProc, toolExe, "SEND", to, bytes, now+sec))
+		return f.extract(t, b, nil)
+	}
+	check(t, of("npm", npmSrv, 1000), want{"has_read_contact": 1, "read_contact_rarity": -math.Log(21.0 / 22),
+		"has_sent_size": 1, "sent_size_rarity": 0})
+	check(t, of("ssh", npmSrv, 9000), want{"has_read_contact": 1, "read_contact_rarity": -math.Log(1.0 / 12),
+		"has_sent_size": 1, "sent_size_rarity": -math.Log(1.0 / 21), "read_then_new_endpoint": 0})
+	// Ten sends to that server are too few to say what is usual there: the program's own decide.
+	check(t, of("ssh", sshSrv, 1000), want{"has_sent_size": 1, "sent_size_rarity": 0})
+
+	var f fixture // no secret read: nothing to say
+	f.add(netOp(rootProc, toolExe, "SEND", npmSrv, 9000, now))
+	check(t, f.extract(t, b, nil), want{"has_read_contact": 0, "read_contact_rarity": 0, "has_sent_size": 0, "sent_size_rarity": 0})
+}
+
 func TestFeatures_EncodingByKind(t *testing.T) {
 	raw := make([]float64, numFeatures)
 	raw[hasBaseline], raw[secretBytesRead], raw[bulkFraction], raw[lineageRarity], raw[readToSendMillis] =

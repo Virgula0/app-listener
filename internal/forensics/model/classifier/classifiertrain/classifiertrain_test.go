@@ -62,10 +62,10 @@ func TestSupervised_LearnsMaliciousVerdicts(t *testing.T) {
 		if q, _ := again.Score(&s); q != p {
 			t.Fatalf("decoded, it scores %v, not %v", q, p)
 		}
+		if (p >= model.Plausible) != (why != nil) {
+			t.Errorf("reasons %v at %v", why, p)
+		}
 		if p < model.Likely {
-			if why != nil {
-				t.Errorf("reasons at %v", p)
-			}
 			continue
 		}
 		caught++
@@ -143,16 +143,16 @@ func TestSupervised_SameSeedSameModel(t *testing.T) {
 	}
 }
 
-func TestSupervised_BelowHalfIsZero(t *testing.T) {
-	f, err := fusion.Fit(map[model.Kind][]float64{model.KindClassifier: {0.01, 0.02, 0.03, 0.3}})
+func TestSupervised_ImplausibleIsZero(t *testing.T) {
+	f, err := fusion.Fit(map[model.Kind][]float64{model.KindClassifier: {0.01, 0.02, 0.03, 0.04}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := f.Percentile(model.KindClassifier, 0.49); p != 0 {
-		t.Errorf("0.49, above every calibration score, is percentile %v", p)
+	if p, _ := f.Percentile(model.KindClassifier, 0.09); p != 0 {
+		t.Errorf("0.09, above every calibration score, is percentile %v", p)
 	}
-	if p, _ := f.Percentile(model.KindClassifier, 0.5); p < 0.8 {
-		t.Errorf("0.5 is percentile %v", p)
+	if p, _ := f.Percentile(model.KindClassifier, model.Plausible); p < 0.8 {
+		t.Errorf("a plausible attack is percentile %v", p)
 	}
 }
 

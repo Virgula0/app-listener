@@ -2,6 +2,7 @@ package attacks
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -49,12 +50,21 @@ func TestAttacks_TeachWhatNoveltyMisses(t *testing.T) {
 		}
 		return float64(hit) / float64(n)
 	}
-	friend := slices.Index(Names(), "a secret sent to a server the program already uses")
-	stolen := share(unseen, func(l *model.Label) bool { return l.Group == friend })
+	stolen := func(name string) float64 {
+		k := slices.Index(Names(), name)
+		if k < 0 {
+			t.Fatalf("no script %q", name)
+		}
+		return share(unseen, func(l *model.Label) bool { return l.Group == k })
+	}
+	elsewhere := stolen("a secret sent to a server the program uses for something else")
+	same := stolen("a secret sent to a server the program already uses with it")
 	usual := share(unseen, func(l *model.Label) bool { return l.Group == harmlessGroup })
 	honest := share(normal[at:], nil)
-	t.Logf("%+v; to a known server: %.2f of thefts, %.2f of honest use; %.4f of the newest episodes", rep, stolen, usual, honest)
-	if stolen < 0.5 || usual > 0.1 || honest > 0.01 {
+	t.Logf("%+v; to a known server: %.2f and %.2f of thefts, %.2f of honest use; %.4f of the newest episodes",
+		rep, elsewhere, same, usual, honest)
+	// Only the volume tells a theft to the usual server: some of them look like any exchange.
+	if !(elsewhere >= 0.9 && same >= 0.7 && usual <= 0.1 && honest <= 0.005) {
 		t.Error("the classifier does not tell them apart")
 	}
 }
@@ -148,20 +158,12 @@ func TestMaker_NeedsAProtectedRead(t *testing.T) {
 	}
 }
 
-// A program that sends with write(2) leaves no SEND: an example with one would teach records that never
-// come, and a theft to a known server is no example at all.
+// The probes don't see a read(2) on a socket: a program whose baseline has no RECV must not get one, or
+// having one would tell the examples from what is recorded.
 func TestScripts_OnlyWhatTheProbesSee(t *testing.T) {
-	unseen := slices.Clone(tools)
-	for i := range unseen {
-		unseen[i].unseen = true
-	}
-	mc := baselineOf(unseen, 1, 3)
-	mk := New(0, math.MaxInt64, 1, func(s *model.Sample) error {
-		if s.Label.Malicious && Names()[s.Label.Group] == "a secret sent to a server the program already uses" {
-			t.Error("an example of what leaves no trace")
-		}
-		return nil
-	})
+	mc := baseline(1, 3)
+	mc.recs = slices.DeleteFunc(mc.recs, func(r forensics.Record) bool { return r.Op == opRecv })
+	mk := New(0, math.MaxInt64, 1, func(*model.Sample) error { return nil })
 	inputs(t, mc, func(in *features.Input) {
 		if err := mk.Offer(in); err != nil {
 			t.Fatal(err)
@@ -174,14 +176,35 @@ func TestScripts_OnlyWhatTheProbesSee(t *testing.T) {
 			g := newGraft(mk, h)
 			malicious[i].play(g)
 			for k := range g.recs {
-				if r := &g.recs[k]; r.Exe == g.me.exe && (r.Op == opSend || r.Op == opRecv) {
-					t.Fatalf("%s: a %s of %s", malicious[i].name, r.Op, g.me.exePath)
+				if r := &g.recs[k]; r.Exe == g.me.exe && r.Op == opRecv {
+					t.Fatalf("%s: a RECV of %s", malicious[i].name, g.me.exePath)
 				}
 			}
 		}
 	})
 	if mk.made == 0 {
 		t.Fatal("no examples")
+	}
+}
+
+// The collector merges a process's sends to one server within mergeWithin, so a script must too.
+func TestScripts_MergeLikeTheCollector(t *testing.T) {
+	g := newGraft(New(0, 1, 1, nil), &host{in: &features.Input{}})
+	me := &g.me
+	me.recvs = true
+	g.send(me, "10.0.0.1:443", 100)
+	g.recv(me, 10)
+	g.send(me, "10.0.0.1:443", 50)
+	g.send(me, "10.0.0.2:443", 7)
+	g.wall += mergeWithin
+	g.send(me, "10.0.0.1:443", 9)
+	var got []string
+	for i := range g.recs {
+		got = append(got, fmt.Sprintf("%s %s %d x%d", g.recs[i].Op, g.recs[i].Endpoint, g.recs[i].Bytes, g.recs[i].Count))
+	}
+	want := []string{"SEND 10.0.0.1:443 150 x2", "RECV  10 x0", "SEND 10.0.0.2:443 7 x0", "SEND 10.0.0.1:443 9 x0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("records %q, want %q", got, want)
 	}
 }
 

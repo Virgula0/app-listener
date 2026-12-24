@@ -13,7 +13,7 @@ import (
 )
 
 // SchemaVersion changes with any change to Schema (TestFeatures_SchemaStable).
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Group is a feature's family (the issue's feature groups).
 type Group string
@@ -140,11 +140,15 @@ const (
 	childEncoder
 	stagingMatch
 	selfDelete
+	hasReadContact
+	readContactRarity
+	hasSentSize
+	sentSizeRarity
 
 	numFeatures
 )
 
-// Schema is the v1 column list.
+// Schema is the v2 column list.
 var Schema = [numFeatures]Feature{
 	hasBaseline:      {"has_baseline", GroupIdentity, KindBool},
 	exeUnseen:        {"exe_unseen", GroupIdentity, KindBool},
@@ -228,6 +232,10 @@ var Schema = [numFeatures]Feature{
 	childEncoder:        {"child_encoder", GroupCausal, KindBool},
 	stagingMatch:        {"staging_match", GroupCausal, KindBool},
 	selfDelete:          {"self_delete", GroupCausal, KindBool},
+	hasReadContact:      {"has_read_contact", GroupCausal, KindBool},
+	readContactRarity:   {"read_contact_rarity", GroupCausal, KindRarity},
+	hasSentSize:         {"has_sent_size", GroupCausal, KindBool},
+	sentSizeRarity:      {"sent_size_rarity", GroupCausal, KindRarity},
 }
 
 // Describe is the schema as text: version, hash, then one "group name kind" line per column.
