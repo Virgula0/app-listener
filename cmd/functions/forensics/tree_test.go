@@ -85,7 +85,7 @@ func TestForensicsCmd_Tree(t *testing.T) {
 		"dataset start":  {"name", "retention"},
 		"findings ls":    {"since", "severity", "dataset", "source", "verdict", "limit", "all", "before", "group"},
 		"model review":   {"top"},
-		"model train":    {"name", "exclude"},
+		"model train":    {"name", "exclude", "attacks"},
 		"report finding": {"format", "output"},
 		"report episode": {"format", "output", "dataset"},
 		"report dataset": {"format", "output"},

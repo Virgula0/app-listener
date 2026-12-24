@@ -21,6 +21,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
 	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
+	"github.com/Virgula0/app-listener/internal/forensics/model/classifier"
+	"github.com/Virgula0/app-listener/internal/forensics/model/dense"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -28,7 +30,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
 )
 
-var allKinds = []model.Kind{model.KindRarity, model.KindMarkov, model.KindIForest, model.KindAE}
+var allKinds = []model.Kind{model.KindRarity, model.KindMarkov, model.KindIForest, model.KindAE, model.KindClassifier}
 
 func sampleN(r *rand.Rand, i int) model.Sample {
 	v := make([]float32, len(features.Schema))
@@ -63,14 +65,14 @@ func fitAll(t *testing.T) ([]model.Model, *fusion.Fusion, *model.Container) {
 		ms = append(ms, m)
 	}
 	dim := len(features.Schema)
-	p := ae.Params{Widths: []int{dim, 4, dim}, Mean: make([]float32, dim), Std: slices.Repeat([]float32{1}, dim),
+	p := dense.Params{Widths: []int{dim, 4, dim}, Mean: make([]float32, dim), Std: slices.Repeat([]float32{1}, dim),
 		Seen: make([]uint64, dim), W: [][]float32{make([]float32, 4*dim), make([]float32, 4*dim)},
 		B: [][]float32{make([]float32, 4), make([]float32, dim)}}
 	m, err := ae.New(&p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ms = append(ms, m)
+	ms = append(ms, m, handMade(t))
 	raw := map[model.Kind][]float64{}
 	c := &model.Container{Header: model.Header{Schema: features.SchemaVersion, SchemaHash: features.SchemaHash(),
 		SampleVersion: model.SampleVersion, Card: []byte("{}")}}
@@ -87,6 +89,25 @@ func fitAll(t *testing.T) ([]model.Model, *fusion.Fusion, *model.Container) {
 	}
 	c.Sections = append(c.Sections, f.Sections()...)
 	return ms, f, c
+}
+
+// handMade is a classifier that takes a high first feature for an attack.
+func handMade(t *testing.T) model.Model {
+	t.Helper()
+	dim := len(features.Schema)
+	w := make([]float32, dim)
+	w[0] = 5
+	net, err := dense.New(model.KindClassifier, 1, &dense.Params{Widths: []int{dim, 1}, Mean: make([]float32, dim),
+		Std: slices.Repeat([]float32{1}, dim), Seen: make([]uint64, dim), W: [][]float32{w}, B: [][]float32{{0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := classifier.New(&classifier.Params{Net: net, Base: make([]float32, dim), Groups: []int32{0, 3},
+		Likely: slices.Repeat([]float32{0, 1}, dim)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // fakeClient is a Client whose workers are goroutines running serve over real pipes (deadlines
@@ -329,7 +350,7 @@ func TestScorer_WorkerTextBounded(t *testing.T) {
 	}
 }
 
-// goodReply is a valid reply to s from the four models.
+// goodReply is a valid reply to s from the five models.
 func goodReply(s *model.Sample) reply {
 	exe := s.Seqs[0].Exe
 	return reply{Verdict: Verdict{Fused: 0.9, By: model.KindMarkov, Scores: []Score{
@@ -340,6 +361,8 @@ func goodReply(s *model.Sample) reply {
 			{Kind: model.ReasonTransition, Weight: 1, Exe: exe, From: 8, To: model.SeqEnd}}},
 		{Kind: model.KindIForest, Raw: 1, Percentile: 0.1, Why: []model.Reason{{Kind: model.ReasonFeature, Weight: 1, Feature: 3}}},
 		{Kind: model.KindAE, Raw: 1, Percentile: 0},
+		{Kind: model.KindClassifier, Raw: 1, Percentile: 0.2, Why: []model.Reason{
+			{Kind: model.ReasonExample, Weight: 1, Example: 3}, {Kind: model.ReasonFeature, Weight: 1, Feature: 3}}},
 	}}}
 }
 
@@ -363,7 +386,7 @@ func TestScorer_RejectsMalformedReply(t *testing.T) {
 	why := func(k int) func(*reply) *model.Reason {
 		return func(r *reply) *model.Reason { return &r.Scores[k].Why[0] }
 	}
-	rar, mar, tree := why(0), why(1), why(2)
+	rar, mar, tree, cls := why(0), why(1), why(2), why(4)
 	cases := map[string][]byte{
 		"empty":                 nil,
 		"not json":              []byte("\x00\x01"),
@@ -371,7 +394,7 @@ func TestScorer_RejectsMalformedReply(t *testing.T) {
 		"unknown member":        []byte(`{"extra":1}`),
 		"NaN":                   bytes.Replace(good, []byte(`"raw":1`), []byte(`"raw":NaN`), 1),
 		"infinite":              bytes.Replace(good, []byte(`"raw":1`), []byte(`"raw":1e999`), 1),
-		"missing model":         marshal(func(r *reply) { r.Scores = r.Scores[:3] }),
+		"missing model":         marshal(func(r *reply) { r.Scores = r.Scores[:4] }),
 		"extra model":           marshal(func(r *reply) { r.Scores = append(r.Scores, r.Scores[3]) }),
 		"duplicate model":       marshal(func(r *reply) { r.Scores[3] = r.Scores[2] }),
 		"percentile above 1":    marshal(func(r *reply) { r.Scores[1].Percentile, r.Fused = 1.5, 1.5 }),
@@ -387,6 +410,10 @@ func TestScorer_RejectsMalformedReply(t *testing.T) {
 		"foreign count":         marshal(func(r *reply) { rar(r).Tuple.Count++ }),
 		"foreign exe":           marshal(func(r *reply) { mar(r).Exe++ }),
 		"foreign token":         marshal(func(r *reply) { mar(r).To = 0x700 }),
+		"attack out of range":   marshal(func(r *reply) { cls(r).Example = classifier.MaxGroups }),
+		"negative attack":       marshal(func(r *reply) { cls(r).Example = -1 }),
+		"attack by a tree":      marshal(func(r *reply) { *tree(r) = *cls(r) }),
+		"attack with a feature": marshal(func(r *reply) { cls(r).Feature = 3 }),
 		"stray field":           marshal(func(r *reply) { tree(r).Exe = 7 }),
 	}
 	_, _, c := fitAll(t)

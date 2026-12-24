@@ -32,6 +32,8 @@ type ModelOpinion struct {
 	// Broken are the model's association rules the episode breaks; Names names what they expect.
 	Broken []assoc.Rule
 	Names  map[uint64]string
+	// Attacks names what the classifier was shown, by group.
+	Attacks map[int]string
 }
 
 // ModelReasons words o's causes and cites their records; holds tells which records the finding they
@@ -47,8 +49,11 @@ func ModelReasons(e *model.LiveEpisode, o *ModelOpinion, holds func(id int64) bo
 	for i := range o.Causes {
 		c := &o.Causes[i]
 		cited := held(holds, e.Cite(&c.Reason)...)
-		out = append(out, doc.Reason{Source: doc.SourceModel, Detector: c.Kind, Window: o.Window, Evidence: cited,
-			Text: ModelReason(&c.Reason, &e.Sample, where)})
+		text := ModelReason(&c.Reason, &e.Sample, where)
+		if c.Kind == model.KindClassifier.String() {
+			text = attackReason(&c.Reason, &e.Sample, o.Attacks)
+		}
+		out = append(out, doc.Reason{Source: doc.SourceModel, Detector: c.Kind, Window: o.Window, Evidence: cited, Text: text})
 	}
 	return append(out, broken...)
 }
@@ -96,6 +101,10 @@ func BuildModel(e *model.LiveEpisode, o *ModelOpinion, opts Options) doc.Finding
 	f.Reasons = ModelReasons(e, o, func(id int64) bool { return byID[id] != nil })
 	f.Inferences = []doc.Inference{{Text: InferencePrefix + "this program did something this host's baseline does not show",
 		Unverifiable: "whether it is harmful: a new program, or a new use of one, looks the same to a model"}}
+	if len(o.Causes) > 0 && o.Causes[0].Kind == model.KindClassifier.String() {
+		f.Inferences = []doc.Inference{{Text: InferencePrefix + "this episode resembles attacks the model was shown",
+			Unverifiable: "whether it is one: an honest use of the same program can look alike"}}
+	}
 	settleFacts(&f, e, byID, &opts)
 	return f
 }

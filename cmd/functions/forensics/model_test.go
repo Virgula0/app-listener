@@ -44,17 +44,21 @@ func TestModelTrain_Output(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
 	resp := modelResponse(at)
 	resp.Model = &store.ModelInfo{ID: 4, Name: "m\x07", Hash: "feed", Card: model.Card{Episodes: 900, Fitted: 700, HeldOut: 180,
-		Threshold: 0.9912345, ExpectedPerDay: 2.96, Rules: 12, Excluded: []string{"a", "b"}}}
+		Threshold: 0.9912345, ExpectedPerDay: 2.96, Rules: 12, Excluded: []string{"a", "b"},
+		Examples: &model.Examples{Scripted: 640, Harmless: 410, Malicious: 2, Benign: 7},
+		Metrics:  map[string]float64{"classifier_auc": 0.913, "classifier_caught": 0.506}}}
 	resp.Notes = []string{"short baseline"}
 	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &resp, "" })
-	out, errOut, err := runCmd("model", "train", "01234567", "--name", "m", "--exclude", "a", "--exclude", "b")
+	out, errOut, err := runCmd("model", "train", "01234567", "--name", "m", "--exclude", "a", "--exclude", "b", "--attacks", "scripted")
 	require.NoError(t, err)
-	require.Equal(t, []*wire.Request{{Op: wire.OpModelTrain, Snapshot: "01234567", Name: "m", Exclude: []string{"a", "b"},
+	require.Equal(t, []*wire.Request{{Op: wire.OpModelTrain, Snapshot: "01234567", Name: "m", Attacks: wire.AttacksScripted, Exclude: []string{"a", "b"},
 		Progress: true}}, d.wait())
 	require.Equal(t, `trained model m? (hash feed)
 snapshot 0123456789abcdef of dataset d1: 900 episodes in 1d of collection, 2026-12-01 10:00:00 to 2026-12-02 16:00:00
 fitted on 700 episodes, calibrated on the newest 180, 2 excluded
 threshold 0.99123: about 3.0 findings a day expected
+attacks learned from 640 scripted episodes (and 410 harmless ones like them), 2 findings you marked malicious and 7 benign
+checked on attacks left out of the training: 51% recognized, and an attack ranked above a harmless episode 91 times in 100
 12 association rules
 
 rarest episodes it learned as normal:
@@ -63,6 +67,13 @@ rarest episodes it learned as normal:
         - /bin/x? CONNECT 6.6.6.0/24:443: never in the snapshot's other episodes
 `, out)
 	require.Equal(t, "note: short baseline\n", errOut)
+}
+
+func TestModelTrain_RefusesUnknownAttacks(t *testing.T) {
+	d := stubSystem(t, func(*wire.Request) (*wire.Response, string) { return &wire.Response{}, "" })
+	_, _, err := runCmd("model", "train", "01234567", "--attacks", "all")
+	require.ErrorContains(t, err, "both, scripted, verdicts or none")
+	require.Zero(t, d.prompts, "the password was asked before the flags were checked")
 }
 
 func TestModel_RefusesBadTop(t *testing.T) {

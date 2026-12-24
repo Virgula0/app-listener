@@ -205,6 +205,11 @@ type run struct {
 	newest  model.Sample // the newest held-out one
 	hasHeld bool
 	late    int
+
+	examples model.Examples
+	attacks  map[int]string // by model.Label.Group
+	// learnedBad are episodes learned as normal that hold a finding marked malicious.
+	learnedBad []string
 }
 
 func (r *run) prepare(ctx context.Context) error {
@@ -227,6 +232,14 @@ func (r *run) prepare(ctx context.Context) error {
 		Top: cmp.Or(r.req.Top, defaultTop)}
 	if r.params.Review {
 		return nil
+	}
+	switch r.req.Attacks {
+	case "", wire.AttacksBoth, wire.AttacksScripted, wire.AttacksVerdicts:
+		r.params.Classify = true
+	case wire.AttacksNone:
+	default:
+		return fmt.Errorf("attacks %.40q: want %s, %s, %s or %s", r.req.Attacks, wire.AttacksBoth, wire.AttacksScripted,
+			wire.AttacksVerdicts, wire.AttacksNone)
 	}
 	// The card lists them: found too long only after the fit, the training would be lost.
 	if ids, err := json.Marshal(r.req.Exclude); err != nil || len(ids) > model.MaxCard/2 {
@@ -271,6 +284,14 @@ func (r *run) feed(ctx context.Context, send func(*model.Sample) error) error {
 		}
 		return send(s)
 	})
+	var own []*doc.Finding
+	if !r.params.Review {
+		var err error
+		if own, err = r.verdicts(ctx); err != nil {
+			return err
+		}
+		st.Observe = r.observer(own, send)
+	}
 	err := r.st.SnapshotRecords(ctx, r.snap, func(recs []forensics.Record) error {
 		return st.Add(ctx, recs)
 	})
@@ -285,6 +306,9 @@ func (r *run) feed(ctx context.Context, send func(*model.Sample) error) error {
 			logging.SanitizeText(strings.Join(missing, ", ")))
 	}
 	r.late = st.Late
+	if r.uses(wire.AttacksVerdicts) {
+		return r.sendVerdicts(own, st.Index(), exes, send)
+	}
 	return nil
 }
 
@@ -338,6 +362,9 @@ func (r *run) save(ctx context.Context, out *trainer.Outcome) (*store.ModelInfo,
 		Episodes: out.Sent, Fitted: out.Fitted, HeldOut: out.HeldOut, Excluded: r.req.Exclude, Seed: r.params.Seed,
 		Workers: r.params.Workers, Threshold: out.Threshold, ExpectedPerDay: out.ExpectedPerDay, Metrics: out.Metrics}
 	card.Rules, card.RuleNames = len(out.Rules), ruleNames(out.Rules, r.names)
+	if r.params.Classify {
+		card.Examples, card.Attacks, card.NoClassifier = &r.examples, r.attacks, out.NoClassifier
+	}
 	raw, err := json.Marshal(&card)
 	if err != nil {
 		return nil, err
@@ -424,6 +451,13 @@ func (r *run) notes(out *trainer.Outcome) []string {
 	slices.Sort(degraded)
 	if len(degraded) > 0 {
 		add("probes missing during the baseline: %s", strings.Join(slices.Compact(degraded), ", "))
+	}
+	if len(r.learnedBad) > 0 {
+		add("learned as normal though a finding marked malicious is in them: %s: train again and leave these episodes out",
+			strings.Join(r.learnedBad, ", "))
+	}
+	if r.uses(wire.AttacksScripted) && r.examples.Scripted == 0 {
+		add("no scripted attacks: no program is seen reading a protected file in the part of the baseline they are made from")
 	}
 	if r.late > 0 {
 		add("%d records are stamped before their neighbors (the clock was set back) and are in no episode", r.late)

@@ -320,6 +320,7 @@ The view:
 | | `l`, `u`, `d` | Load the selected model, unload it, remove it (asks first). |
 | | `t` | Train a model: choose a dataset, and `enter` reviews its baseline (`r` reviews again). |
 | Review | `space` | Leave the selected episode out of the training, or take it back in. |
+| | `a` | Change what the model [learns attacks from](#learning-what-attacks-look-like). |
 | | `t` | Train on the reviewed snapshot, under a name you type or the default one. On the result, `l` loads the model. |
 | Anywhere | `c` | Stop the running review or training. |
 | Finding | `tab`, `shift+tab` | Switch between the lineage tree, the timeline and the explanation. |
@@ -418,8 +419,8 @@ is refused, so a planted link cannot redirect the root write.
 ## Models
 
 The rules know a few attack shapes. The models know what is usual on this machine, so that something
-unusual can be raised even when no rule describes it. They learn from a dataset's baseline and need
-no labels. A trained model does nothing until you load it.
+unusual can be raised even when no rule describes it. They learn from a dataset's baseline. One more
+model, the classifier, learns what attacks look like. A trained model does nothing until you load it.
 
 ```bash
 sudo app-listener forensics model review laptop             # what stands out in the dataset's baseline?
@@ -460,7 +461,7 @@ The same steps are in [`analyze`](#analyze) (`m`, then `t`) and on the window's
 
 ### What training does
 
-Four models are fitted: how rare each program, operation and object combination is; how likely each
+Four models are fitted on what is normal: how rare each program, operation and object combination is; how likely each
 sequence of operations is; and two (an isolation forest and a small autoencoder) on the
 [features](#features) of an episode. The newest fifth of the collected time is not learned. It sets
 the threshold, so that at most the dataset's alert budget (3 findings a day) would have been raised
@@ -471,8 +472,68 @@ Training also looks for **association rules**: what always happens together in a
 "when `git` runs `ssh`, `ssh` connects to port 22". A rule has one or two conditions and one
 consequence. It must have held in at least 20 episodes and in 99% of those with its conditions, over
 the whole baseline. The 100 strongest are kept, and `train` prints how many there are. They only
-[explain](#scoring-new-activity) what the four models raise, and don't change a score, the threshold or
+[explain](#scoring-new-activity) what the models raise, and don't change a score, the threshold or
 the number of findings.
+
+### Learning what attacks look like
+
+The four models above only know what is unusual. An attack that does nothing new, such as a program
+sending a key to a server it always talks to, passes them. The **classifier** is a small network that
+learns to tell attacks from harmless episodes, from examples of both. `--attacks` chooses which:
+
+| `--attacks` | Learns from |
+|---|---|
+| `both` (default) | The two below together. One of your verdicts counts as much as five scripted examples. |
+| `scripted` | Attacks the daemon writes itself, usually some hundreds to a few thousand episodes. |
+| `verdicts` | The findings you [marked](#findings) malicious or benign, in any dataset. `ignore-exe` marks are not used. |
+| `none` | Nothing: no classifier. |
+
+**Scripted attacks** are made from your own baseline: each takes an episode in which a program was
+allowed to read a protected file, and continues it the way an attack would. So the program, the
+files and the history are this machine's, and only the ending is invented. Nothing is run, no malware
+is involved and no file is opened: a script only makes the records the collector would have stored.
+The endings are:
+
+- the secret sent to a server the program never used, or to one it already uses;
+- a folder read in bulk and sent away, or the secrets of several programs collected by one;
+- a copy put in a temporary folder, packed and sent;
+- the secret handed to a shell or a download tool;
+- the secret leaked in DNS lookups;
+- attempts to read around the guard (ptrace, process memory, core dumps, file handles, io_uring,
+  sendfile);
+- a dropped program that tries protected files;
+- a protected folder overwritten or emptied.
+
+Sizes, encodings, delays, ports, paths and tools vary. A script only makes the records this machine's
+recorder would: for a program whose sends are [not recorded](#what-the-models-catch), it has none. Harmless endings (a usual connection, a first
+contact, a helper program, a cache file, an update of the folder, one refused look, more files read)
+are added the same way, so an episode doesn't look like an attack just because its ending is
+invented. Only the part of the baseline that neither starts nor calibrates the model is used, and if no
+program read a protected file in it, there are no scripted attacks and `train` says so.
+
+What to expect:
+
+- **It mostly recognizes attacks like the ones it was shown.** On a simulated week of
+  desktop use, 64% of the thefts to an already used server were raised, against none without the
+  classifier, and 2% of harmless exchanges with such a server. When that kind of attack was left out of
+  the examples, none were. The other kinds are mostly raised by the four models too.
+- **It can't see what isn't recorded.** The size of a send is recorded only for programs that use
+  `send`, `sendto` or `sendmsg`. Many programs (Node, Go, most uses of OpenSSL) write to the socket
+  instead: for those, a theft to an already used server looks like any other contact and is missed.
+- `train` prints how it did on kinds of attack left out of the training: how many it recognized, and how
+  often it ranked an attack above a harmless episode (50 times in 100 is guessing).
+- It needs at least 10 malicious and 10 benign examples, and must rank a left out attack above a harmless
+  episode at least 70 times in 100. Otherwise the model is stored without a classifier, and `train`
+  says why.
+- It shares the alert budget with the other models, so it doesn't add findings a day. A score under one
+  half counts as nothing. Alone it raises `medium` at most.
+- Your `benign` verdicts can only quiet the classifier, never the four other models or the rules.
+- If an episode of the baseline belongs to a finding you marked malicious, `train` names it: it was
+  learned as normal. Train again with that episode excluded.
+- A finding the classifier raised says which attack its episode looks most like (a scripted one, or a
+  finding of yours by number) and which features make it look so.
+
+Some practical limits of training:
 
 - It takes from seconds to a few minutes and up to about 2 GiB of memory, at low priority, in
   [a jailed worker](daemon.md#the-model-workers). Ctrl-C stops it and stores nothing. One review or
@@ -488,7 +549,7 @@ the number of findings.
 - A model is stored only after a scoring worker has scored an episode with it.
 - The model keeps the names of the programs, endpoints, domains and folders its rules expect, also after
   its dataset is removed.
-- The same snapshot and exclusions give the same model on the same machine and version, as long as
+- The same snapshot, exclusions and verdicts give the same model on the same machine and version, as long as
   what the daemon knows about the programs (whitelist state, placement) hasn't changed.
 
 ### Scoring new activity
@@ -559,8 +620,10 @@ out of five:
 | The program sends the key itself to a known endpoint | **missed** | **missed** |
 
 The missed one is the baseline's own sequence with other bytes in it: the same program reads the same
-file and sends to the same endpoint, and what is sent is not recorded. A whitelisted program that
-leaks a secret where it always connects looks normal.
+file and sends to the same endpoint with `write`, whose size is not recorded, so there is nothing to
+tell them apart by. A second test (`TestForensics_ClassifierCatchesKnownEndpoint`) does the same with
+`send`, which is recorded: the [classifier](#learning-what-attacks-look-like) catches it, and so does the
+autoencoder, since this program otherwise always sends the same 6 bytes.
 
 The baseline is half a minute of one program, far more regular than a real machine. Read the table as
 which shapes of activity stand out, not as a detection rate.
@@ -598,7 +661,7 @@ How they are computed:
   inode root installed, never by name.
 
 Schema v1 leaves out the terminal and cgroup a process ran in, which are not recorded yet. How likely
-a sequence of operations is has no feature: one of the [four models](#what-training-does) scores it.
+a sequence of operations is has no feature: one of the [models](#what-training-does) scores it.
 
 ## Limitations
 

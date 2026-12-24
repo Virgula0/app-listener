@@ -14,6 +14,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
 	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
+	"github.com/Virgula0/app-listener/internal/forensics/model/classifier"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -30,6 +31,7 @@ var decoders = []struct {
 	{model.KindMarkov, markov.Decode},
 	{model.KindIForest, iforest.Decode},
 	{model.KindAE, ae.Decode},
+	{model.KindClassifier, classifier.Decode},
 }
 
 // KindsOf are the scoring models c holds, ascending.

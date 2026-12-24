@@ -21,11 +21,13 @@ const (
 	// KindAssoc holds association rules (package assoc): they explain an alert and score nothing. A
 	// model without them is complete.
 	KindAssoc
+	// KindClassifier recognizes attacks it was shown (package classifier). Optional too.
+	KindClassifier
 )
 
 var kindNames = map[Kind]string{
 	KindRarity: "rarity", KindMarkov: "markov", KindIForest: "iforest", KindAE: "ae", KindFusion: "fusion",
-	KindAssoc: "assoc",
+	KindAssoc: "assoc", KindClassifier: "classifier",
 }
 
 func (k Kind) String() string {
@@ -56,6 +58,10 @@ type Model interface {
 	Sections() []Section
 }
 
+// Likely is the probability from which the classifier takes an episode for an attack. Below it the
+// score counts for nothing: most episodes are near 0, and their order there says nothing.
+const Likely = 0.5
+
 // Decoder rebuilds a model from its own sections (already bounds-checked by Decode).
 type Decoder func(secs []Section) (Model, error)
 
@@ -77,8 +83,11 @@ const (
 	ReasonTuple ReasonKind = 1 + iota
 	// ReasonTransition: From -> To was rare or unseen for Exe (Markov).
 	ReasonTransition
-	// ReasonFeature: Feature (a features.Schema index) contributed (iforest, AE).
+	// ReasonFeature: Feature (a features.Schema index) contributed (iforest, AE, classifier).
 	ReasonFeature
+	// ReasonExample: Example is the group of attacks the classifier learned (Card.Attacks) that looks
+	// most like it.
+	ReasonExample
 )
 
 // Reason is one structured cause of a score, never free text: explain words it. Seen is the
@@ -91,5 +100,6 @@ type Reason struct {
 	From    Token      `json:"from,omitempty"`
 	To      Token      `json:"to,omitempty"`
 	Feature int        `json:"feature,omitempty"`
+	Example int        `json:"example,omitempty"`
 	Seen    uint64     `json:"seen"`
 }

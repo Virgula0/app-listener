@@ -91,11 +91,23 @@ func (s *Session) Review(dataset, name string) (*Job, error) {
 }
 
 // Train fits a model on the snapshot a review answered with (its hash: the dataset may have sealed
-// another since), without the excluded episodes. An empty name lets the daemon pick one.
-func (s *Session) Train(snapshot, name string, exclude []string) (*Job, error) {
+// another since), without the excluded episodes. An empty name lets the daemon pick one; attacks is
+// wire.Request's.
+func (s *Session) Train(snapshot, name, attacks string, exclude []string) (*Job, error) {
 	name = strings.TrimSpace(name)
 	return s.start("training "+cmp.Or(name, "a model"),
-		&wire.Request{Op: wire.OpModelTrain, Snapshot: snapshot, Name: name, Exclude: exclude})
+		&wire.Request{Op: wire.OpModelTrain, Snapshot: snapshot, Name: name, Attacks: attacks, Exclude: exclude})
+}
+
+// AttackChoice is one wire.Request.Attacks value and what it means.
+type AttackChoice struct{ Value, Label string }
+
+// AttackChoices is what a model can learn attacks from, the default first.
+var AttackChoices = []AttackChoice{
+	{wire.AttacksBoth, "scripted attacks and your verdicts"},
+	{wire.AttacksScripted, "scripted attacks only"},
+	{wire.AttacksVerdicts, "your verdicts only"},
+	{wire.AttacksNone, "nothing: only learn what is normal"},
 }
 
 func (s *Session) start(label string, req *wire.Request) (*Job, error) {
@@ -238,10 +250,27 @@ func TrainingLines(c *model.Card) []string {
 	out := []string{
 		fmt.Sprintf("fitted on %d episodes, calibrated on the newest %d, %d excluded", c.Fitted, c.HeldOut, len(c.Excluded)),
 		fmt.Sprintf("threshold %.5f: about %.1f findings a day expected", c.Threshold, c.ExpectedPerDay)}
+	out = append(out, classifierLines(c)...)
 	if c.Rules > 0 {
 		out = append(out, fmt.Sprintf("%d association rules", c.Rules))
 	}
 	return out
+}
+
+func classifierLines(c *model.Card) []string {
+	e := c.Examples
+	switch {
+	case e == nil:
+		return nil
+	case c.NoClassifier != "":
+		return []string{"no classifier of attacks: " + c.NoClassifier}
+	}
+	return []string{
+		fmt.Sprintf("attacks learned from %d scripted episodes (and %d harmless ones like them), %d findings you marked malicious and %d benign",
+			e.Scripted, e.Harmless, e.Malicious, e.Benign),
+		fmt.Sprintf("checked on attacks left out of the training: %.0f%% recognized, and an attack ranked above a harmless episode %.0f times in 100",
+			100*c.Metrics["classifier_caught"], 100*c.Metrics["classifier_auc"]),
+	}
 }
 
 // SnapshotLine says what a review or training read.

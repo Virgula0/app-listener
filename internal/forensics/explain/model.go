@@ -45,6 +45,25 @@ func tupleText(t *model.Tuple, s *model.Sample) string {
 	return nameOf(t.Exe, s) + " " + t.Op() + " " + nameOf(t.Object, s)
 }
 
+func featureText(i int, s *model.Sample) string {
+	text := features.Schema[i].Name
+	if i < len(s.Vector.Raw) {
+		text += " " + strconv.FormatFloat(s.Vector.Raw[i], 'g', 4, 64)
+	}
+	return text
+}
+
+// attackReason words one cause of the classifier's score of s; attacks names what it was shown.
+func attackReason(r *model.Reason, s *model.Sample, attacks map[int]string) string {
+	switch {
+	case r.Kind == model.ReasonExample:
+		return "of the attacks the model was shown it looks most like: " + cmp.Or(attacks[r.Example], "one it has no name for")
+	case r.Kind == model.ReasonFeature && r.Feature >= 0 && r.Feature < len(features.Schema):
+		return featureText(r.Feature, s) + ": makes it look more like an attack than harmless episodes do"
+	}
+	return "an unknown cause"
+}
+
 // ModelReason words one cause of a model's score of s; where names the episodes r.Seen was counted
 // in: the caller states its window in it or next to it. A feature's value is stated when s has one.
 func ModelReason(r *model.Reason, s *model.Sample, where string) string {
@@ -55,11 +74,7 @@ func ModelReason(r *model.Reason, s *model.Sample, where string) string {
 	case r.Kind == model.ReasonTransition:
 		what = nameOf(r.Exe, s) + " " + r.From.String() + " then " + r.To.String()
 	case r.Kind == model.ReasonFeature && r.Feature >= 0 && r.Feature < len(features.Schema):
-		what = features.Schema[r.Feature].Name
-		if r.Feature < len(s.Vector.Raw) {
-			what += " " + strconv.FormatFloat(s.Vector.Raw[r.Feature], 'g', 4, 64)
-		}
-		what += ", as unusual as here"
+		what = featureText(r.Feature, s) + ", as unusual as here"
 	default:
 		what = "an unknown cause"
 	}

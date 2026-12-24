@@ -135,6 +135,16 @@ type Sample struct {
 	Seqs    []Seq             `json:"seqs"`
 	Tuples  []Tuple           `json:"tuples"`
 	Names   map[uint64]string `json:"-"`
+	// Label marks an example for the classifier; no other model learns from it. nil: an episode.
+	Label *Label `json:"label,omitempty"`
+}
+
+// Label is what an example is. Group puts variants of one attack, or one finding's episodes, together;
+// Own: a verdict of the user, not a scripted one.
+type Label struct {
+	Malicious bool `json:"malicious,omitempty"`
+	Group     int  `json:"group"`
+	Own       bool `json:"own,omitempty"`
 }
 
 func exeTag(k forensics.InodeKey) string { return "exe:" + k.String() }

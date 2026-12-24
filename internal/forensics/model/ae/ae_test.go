@@ -9,12 +9,13 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
+	"github.com/Virgula0/app-listener/internal/forensics/model/dense"
 )
 
 var dim = len(features.Schema)
 
-func randParams(r *rand.Rand, widths []int) Params {
-	p := Params{Widths: widths, Mean: make([]float32, dim), Std: make([]float32, dim), Seen: make([]uint64, dim)}
+func randParams(r *rand.Rand, widths []int) dense.Params {
+	p := dense.Params{Widths: widths, Mean: make([]float32, dim), Std: make([]float32, dim), Seen: make([]uint64, dim)}
 	for i := range dim {
 		p.Mean[i] = float32(r.NormFloat64())
 		p.Std[i] = float32(0.5 + r.Float64())
@@ -93,7 +94,7 @@ func TestDecode_RejectsInconsistentSections(t *testing.T) {
 			return s
 		},
 		"hidden width out of range": func(s []model.Section) []model.Section {
-			s[section(s, "widths")].I32[1] = MaxWidth + 1
+			s[section(s, "widths")].I32[1] = dense.MaxWidth + 1
 			return s
 		},
 		"zero hidden width": func(s []model.Section) []model.Section {
@@ -102,7 +103,7 @@ func TestDecode_RejectsInconsistentSections(t *testing.T) {
 		},
 		"too deep": func(s []model.Section) []model.Section {
 			w := &s[section(s, "widths")]
-			w.I32 = make([]int32, MaxLayers+2)
+			w.I32 = make([]int32, dense.MaxLayers+2)
 			for i := range w.I32 {
 				w.I32[i] = int32(dim) //nolint:gosec // test
 			}
@@ -131,7 +132,7 @@ func TestDecode_RejectsInconsistentSections(t *testing.T) {
 			return s
 		},
 		"std below floor": func(s []model.Section) []model.Section {
-			s[section(s, "std")].F32[5] = StdFloor / 2
+			s[section(s, "std")].F32[5] = dense.StdFloor / 2
 			return s
 		},
 		"nan weight": func(s []model.Section) []model.Section {
@@ -192,9 +193,11 @@ func TestAE_ScoreReasonsBoundedAndSorted(t *testing.T) {
 	if raw <= 0 || math.IsInf(raw, 0) || math.IsNaN(raw) {
 		t.Fatalf("raw %v", raw)
 	}
-	if len(why) == 0 || len(why) > maxReasons {
+	if len(why) == 0 || len(why) > 8 {
 		t.Fatalf("%d reasons", len(why))
 	}
+	secs := m.Sections()
+	seen := secs[section(secs, "seen")].U64
 	sum := 0.0
 	for i, r := range why {
 		if r.Kind != model.ReasonFeature || r.Feature < 0 || r.Feature >= dim {
@@ -203,8 +206,8 @@ func TestAE_ScoreReasonsBoundedAndSorted(t *testing.T) {
 		if i > 0 && r.Weight > why[i-1].Weight {
 			t.Fatalf("reasons not sorted: %+v", why)
 		}
-		if r.Seen != m.seen[r.Feature] {
-			t.Fatalf("reason %d Seen %d, want %d", i, r.Seen, m.seen[r.Feature])
+		if r.Seen != seen[r.Feature] {
+			t.Fatalf("reason %d Seen %d, want %d", i, r.Seen, seen[r.Feature])
 		}
 		sum += r.Weight
 	}

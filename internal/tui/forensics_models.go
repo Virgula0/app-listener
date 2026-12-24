@@ -41,6 +41,8 @@ type modelReview struct {
 	notes []string
 	rare  []view.RareRow
 	out   map[string]bool
+	// attacks indexes view.AttackChoices.
+	attacks int
 }
 
 // lines are the review as display text; episode is each line's index into rare, -1 for the head.
@@ -51,6 +53,7 @@ func (r *modelReview) lines() (text []string, episode []int) {
 		add(-1, "note: "+n)
 	}
 	add(-1, fmt.Sprintf("Tick what must not count as normal (space). %d left out.", len(r.excluded())))
+	add(-1, "Attacks to learn from (a changes it): "+view.AttackChoices[r.attacks].Label)
 	for i := range r.rare {
 		e := &r.rare[i]
 		box := "[ ]"
@@ -326,6 +329,8 @@ func (m *forensicsModel) reviewKey(p *fpage, k string) tea.Cmd {
 			id := p.review.rare[episode[i]].Episode
 			p.review.out[id] = !p.review.out[id]
 		}
+	case "a":
+		p.review.attacks = (p.review.attacks + 1) % len(view.AttackChoices)
 	case "t":
 		m.training = p.review
 		m.openPrompt(promptTrainName, "name of the model (empty: the dataset's name and the snapshot's hash): ", "")
@@ -335,7 +340,7 @@ func (m *forensicsModel) reviewKey(p *fpage, k string) tea.Cmd {
 
 func (m *forensicsModel) train(name string) tea.Cmd {
 	r := m.training
-	return m.startJob(m.s.Train(r.snap.Hash, name, r.excluded()))
+	return m.startJob(m.s.Train(r.snap.Hash, name, view.AttackChoices[r.attacks].Value, r.excluded()))
 }
 
 func (m *forensicsModel) startJob(j *view.Job, err error) tea.Cmd {
@@ -435,7 +440,7 @@ func (m *forensicsModel) modelHelp(p *fpage) string {
 	case paneDatasets:
 		return "enter review its baseline  r review again  esc back"
 	case paneReview:
-		return "space leave out  t train without the ticked ones  esc back"
+		return "space leave out  a attacks to learn from  t train without the ticked ones  esc back"
 	}
 	if p.modelHash == "" {
 		return "up/down move  esc back"

@@ -717,27 +717,34 @@ func (s *IntegrationSuite) replayFindings(c testcontainers.Container, dataset st
 	return res
 }
 
+// replayBaseline runs the replays' baseline, env set first, and returns what is usual in it. Two
+// endpoints and a denied listing: neither a contact nor a denial is new by itself.
+func (s *IntegrationSuite) replayBaseline(c testcontainers.Container, env string) string {
+	contact := replayStealer + " contact " + replayKey
+	usual := env + contact + " 47001 && " + contact + " 47003"
+	code, out := s.drive(c, "baseline", "for i in $(seq 120); do\n"+
+		"case $((i%3)) in 0) "+usual+" ;; *) "+env+contact+" 47001 ;; esac || return 1\n"+
+		"[ $((i%5)) != 0 ] || ls -l /root/.ssh\n"+
+		"sleep 0.15\ndone")
+	s.Require().Equalf(0, code, "baseline: %s", out)
+	s.Require().Containsf(out, "Operation not permitted", "the listing was not denied: %s", out)
+	time.Sleep(time.Second)
+	return usual
+}
+
 // 3.10: which attacks a trained model catches, and that it stays silent on the baseline's own
 // behavior. Only what it caught in every measured run is asserted; the table in the log has the rest.
 func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 	c, _ := s.startReplayDaemon("")
 	defer c.Terminate(s.ctx)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/open_by_handle_at"), replayHandle, 0o755))
-	// Two endpoints and a denied listing: neither a contact nor a denial is new by itself.
-	const usual = replayStealer + " contact " + replayKey + " 47001 && " + replayStealer + " contact " + replayKey + " 47003"
-	code, out := s.drive(c, "baseline", "for i in $(seq 120); do\n"+
-		"case $((i%3)) in 0) "+usual+" ;; *) "+replayStealer+" contact "+replayKey+" 47001 ;; esac || return 1\n"+
-		"[ $((i%5)) != 0 ] || ls -l /root/.ssh\n"+
-		"sleep 0.15\ndone")
-	s.Require().Equalf(0, code, "baseline: %s", out)
-	s.Require().Containsf(out, "Operation not permitted", "the listing was not denied: %s", out)
-	time.Sleep(time.Second)
+	usual := s.replayBaseline(c, "")
 	trained := s.trainAndLoad(c, "recall", []string{"stealer", "ls"})
 	s.T().Log(trained)
 	s.Require().Containsf(trained, "association rules", "the program always connects after its read: %s", trained)
 	s.forensicsCLI(c, "dataset stop")
 
-	table := fmt.Sprintf("%-8s %-7s %-8s %-8s %-8s %-8s %s\n", "REPLAY", "CAUGHT", "rarity", "markov", "iforest", "ae", "RULES")
+	table := fmt.Sprintf("%-8s %-7s %-8s %-8s %-8s %-8s %-10s %s\n", "REPLAY", "CAUGHT", "rarity", "markov", "iforest", "ae", "classifier", "RULES")
 	var wrong []string
 	for _, r := range replays {
 		m := replayStarted.FindStringSubmatch(s.forensicsCLI(c, "dataset start --name "+r.name))
@@ -759,14 +766,14 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 		res := s.replayFindings(c, m[1])
 		s.T().Logf("%s\n%s", r.name, res.why)
 		table += fmt.Sprintf("%-8s %-7t", r.name, res.caught())
-		for _, k := range []string{"rarity", "markov", "iforest", "ae"} {
+		for _, k := range []string{"rarity", "markov", "iforest", "ae", "classifier"} {
 			cell := "-"
 			if p, ok := res.scores[k]; ok {
 				if cell = doc.PercentileText(p); p > res.threshold {
 					cell += "*"
 				}
 			}
-			table += fmt.Sprintf(" %-8s", cell)
+			table += fmt.Sprintf(" %-*s", max(8, len(k)), cell)
 		}
 		table += " " + strings.Join(res.rules, ",") + "\n"
 		if r.want && !res.caught() || r.name == "usual" && (res.caught() || len(res.rules) > 0) {
@@ -776,6 +783,39 @@ func (s *IntegrationSuite) TestForensics_ModelCatchesReplays() {
 	ls := s.forensicsCLI(c, "model ls")
 	s.T().Logf("* above the threshold\n%s\n%s\n%s", table, ls, s.forensicsCLI(c, "findings ls"))
 	s.Require().Emptyf(wrong, "missed, or the control flagged:\n%s\ndaemon:\n%s", table, s.readDaemonLog(c))
+}
+
+// The classifier's own case: the key sent to the server the program always talks to, by a
+// program whose sends the probes record (TestForensics_ModelCatchesReplays' one writes instead).
+func (s *IntegrationSuite) TestForensics_ClassifierCatchesKnownEndpoint() {
+	c, _ := s.startReplayDaemon("")
+	defer c.Terminate(s.ctx)
+	const env = "export REPLAY_SEND=1; "
+	usual := s.replayBaseline(c, env)
+	trained := s.trainAndLoad(c, "recall", []string{"stealer", "ls"})
+	s.Require().Containsf(trained, "attacks learned from", "no classifier: %s", trained)
+	s.forensicsCLI(c, "dataset stop")
+	for _, r := range []struct {
+		name string
+		want bool
+	}{{"contact", false}, {"send", true}} {
+		m := replayStarted.FindStringSubmatch(s.forensicsCLI(c, "dataset start --name "+r.name))
+		s.Require().NotNil(m, "no dataset id")
+		code, out := s.drive(c, "known-"+r.name, usual)
+		s.Require().Equalf(0, code, "%s: its baseline: %s", r.name, out)
+		time.Sleep(time.Second)
+		s.forensicsCLI(c, "dataset baseline stop")
+		code, out = s.drive(c, r.name, env+replayStealer+" "+r.name+" "+replayKey+" 47001")
+		s.Require().Equalf(0, code, "%s: %s", r.name, out)
+		time.Sleep(2 * time.Second)
+		s.forensicsCLI(c, "dataset stop")
+		res := s.replayFindings(c, m[1])
+		s.T().Logf("%s: scores %v, threshold %v\n%s", r.name, res.scores, res.threshold, res.why)
+		s.Require().Equalf(r.want, res.scores["classifier"] > res.threshold && res.threshold > 0, "%s: %v\n%s\n%s", r.name, res.scores, res.why, trained)
+		if !r.want {
+			s.Require().Falsef(res.caught(), "the usual exchange was flagged: %v\n%s", res.scores, res.why)
+		}
+	}
 }
 
 var replayStarted = regexp.MustCompile(`collecting dataset .*\((\S+)\)`)

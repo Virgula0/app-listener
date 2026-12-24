@@ -28,6 +28,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae/aetrain"
+	"github.com/Virgula0/app-listener/internal/forensics/model/classifier/classifiertrain"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
 	"github.com/Virgula0/app-listener/internal/forensics/model/rarity"
@@ -353,7 +354,7 @@ func (s *jailHarness) TestModelsFitInside() {
 	var res trainResult
 	w := s.askRole(RoleTrain, "train", &res)
 	s.Empty(res.Err)
-	s.Equal([]string{"rarity", "markov", "iforest", "ae"}, res.Fitted)
+	s.Equal([]string{"rarity", "markov", "iforest", "ae", "classifier"}, res.Fitted)
 	st, err := statusOf(fmt.Sprintf("/proc/%d/status", w.cmd.Process.Pid))
 	s.Require().NoError(err)
 	s.T().Logf("fit in %v ms: VmPeak %s, VmData %s, VmHWM %s", res.Millis, st["VmPeak"], st["VmData"], st["VmHWM"])
@@ -385,6 +386,20 @@ func trainAll() trainResult {
 			res.Err = err.Error()
 			break
 		}
+		res.Fitted = append(res.Fitted, m.Kind().String())
+	}
+	examples := make([]model.Sample, 600)
+	for i := range examples {
+		examples[i] = corpus[i]
+		examples[i].Vector.Values = slices.Clone(corpus[i].Vector.Values)
+		examples[i].Label = &model.Label{Malicious: i%2 == 0, Group: i % 12}
+		if i%2 == 0 {
+			examples[i].Vector.Values[5] += 8
+		}
+	}
+	if m, _, err := classifiertrain.Fit(context.Background(), corpus, examples, model.FitOptions{Seed: 7, Workers: 2}); err != nil {
+		res.Err = err.Error()
+	} else {
 		res.Fitted = append(res.Fitted, m.Kind().String())
 	}
 	res.Millis = time.Since(start).Milliseconds()

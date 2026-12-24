@@ -21,7 +21,8 @@ import (
 // maxRun bounds a whole run: RLIMIT_CPU doesn't end a worker that sleeps.
 const maxRun = 3 * time.Hour
 
-// Feed calls send for every sample. An error of its own ends the run with that error.
+// Feed calls send for every sample; one with a Label is an example, no episode of the snapshot. An error
+// of its own ends the run with that error.
 type Feed func(send func(*model.Sample) error) error
 
 // Outcome is a finished run. Container (nil for a review) has no card yet.
@@ -32,7 +33,9 @@ type Outcome struct {
 	ExpectedPerDay float64
 	Metrics        map[string]float64
 	Rules          assoc.Rules // Container's
-	// Sent samples, and how many of them were fitted and held out.
+	// NoClassifier is why the container has none though one was asked for.
+	NoClassifier string
+	// Sent episodes, and how many of them were fitted and held out.
 	Sent, Fitted, HeldOut int
 }
 
@@ -111,6 +114,9 @@ func (r *run) do(ctx context.Context, feed Feed) (*Outcome, error) {
 			sendErr = err
 			return err
 		}
+		if s.Label != nil {
+			return nil
+		}
 		r.n++
 		if !r.p.Review && s.Start >= r.p.Split {
 			r.held++
@@ -180,7 +186,7 @@ func (r *run) outcome(res *result) (*Outcome, error) {
 	if err != nil {
 		return nil, err
 	}
-	if got := scorer.KindsOf(c); !slices.Equal(got, trainKinds) {
+	if got := scorer.KindsOf(c); !slices.Equal(got, kindsFor(r.p, res)) {
 		return nil, fmt.Errorf("%w: a container of %v", errAnswer, got)
 	}
 	f, err := fusion.Decode(c.Of(model.KindFusion))
@@ -191,5 +197,8 @@ func (r *run) outcome(res *result) (*Outcome, error) {
 		return nil, err
 	}
 	out.Container, out.Threshold = c, f.Threshold()
+	if r.p.Classify && res.NoClassifier != "" {
+		out.NoClassifier = scorer.WorkerText(res.NoClassifier)
+	}
 	return out, nil
 }

@@ -6,19 +6,14 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
-	"os/exec"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
-
-	"github.com/gomlx/gomlx/core/tensors"
-	gmodel "github.com/gomlx/gomlx/ml/model"
 
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
+	"github.com/Virgula0/app-listener/internal/forensics/model/dense/densetrain"
 )
 
 var dim = len(features.Schema)
@@ -81,19 +76,19 @@ var fixture struct {
 	once   sync.Once
 	man    *manifold
 	corpus []model.Sample
-	res    *result
+	res    model.Model
 	err    error
 }
 
 const fixtureSeed = 7
 
-func fitted(t *testing.T) (*manifold, []model.Sample, *result) {
+func fitted(t *testing.T) (*manifold, []model.Sample, model.Model) {
 	t.Helper()
 	fixture.once.Do(func() {
 		r := rand.New(rand.NewPCG(1, 2))
 		fixture.man = newManifold(r)
 		fixture.corpus = fixture.man.corpus(r, 1500)
-		fixture.res, fixture.err = fit(context.Background(), fixture.corpus, model.FitOptions{Seed: fixtureSeed})
+		fixture.res, fixture.err = Fit(context.Background(), fixture.corpus, model.FitOptions{Seed: fixtureSeed})
 	})
 	if fixture.err != nil {
 		t.Fatal(fixture.err)
@@ -127,7 +122,7 @@ func TestAE_ReconstructionErrorRanksOutlier(t *testing.T) {
 	man, corpus, res := fitted(t)
 	maxIn := 0.0
 	for i := range corpus {
-		raw, _ := res.model.Score(&corpus[i])
+		raw, _ := res.Score(&corpus[i])
 		maxIn = max(maxIn, raw)
 	}
 	r := rand.New(rand.NewPCG(9, 9))
@@ -139,7 +134,7 @@ func TestAE_ReconstructionErrorRanksOutlier(t *testing.T) {
 			}
 		}
 		s := sampleOf(v)
-		if raw, _ := res.model.Score(&s); raw <= maxIn {
+		if raw, _ := res.Score(&s); raw <= maxIn {
 			t.Fatalf("outlier %d scores %v, within the training samples' max %v", k, raw, maxIn)
 		}
 	}
@@ -152,7 +147,7 @@ func TestAE_AttributionNamesFeature(t *testing.T) {
 		v := man.values(r)
 		v[k] += 1.5
 		s := sampleOf(v)
-		_, why := res.model.Score(&s)
+		_, why := res.Score(&s)
 		if len(why) == 0 || why[0].Kind != model.ReasonFeature || why[0].Feature != k {
 			t.Fatalf("feature %d shifted: reasons %+v", k, why)
 		}
@@ -162,62 +157,20 @@ func TestAE_AttributionNamesFeature(t *testing.T) {
 	}
 }
 
-// GoMLX's matmul sums in another order (and may fuse multiply-adds), so outputs agree to ε, not
-// bit for bit.
-const exportEps = 1e-5
-
-func TestModelFile_GoMLXExportRoundTrip(t *testing.T) {
-	_, corpus, res := fitted(t)
-	m, ok := decoded(t, res.model).(*ae.Model)
-	if !ok {
-		t.Fatal("decoded model is not *ae.Model")
-	}
-	exe, err := gmodel.NewExec(res.backend, res.store, res.graphFn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer exe.Finalize()
-	const rows = 256
-	flat := make([]float32, 0, rows*dim)
-	var want [][]float32
-	for i := range rows {
-		z, y := m.Reconstruct(corpus[i].Vector.Values)
-		flat = append(flat, z...)
-		want = append(want, y)
-	}
-	outs, err := exe.Call(tensors.FromFlatDataAndDimensions(flat, rows, dim))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := tensors.MustCopyFlatData[float32](outs[0])
-	worst := 0.0
-	for i := range rows {
-		for j := range dim {
-			a, b := float64(want[i][j]), float64(got[i*dim+j])
-			d := math.Abs(a - b)
-			worst = max(worst, d)
-			if d > exportEps*max(1, math.Abs(a)) {
-				t.Fatalf("row %d col %d: evaluator %v, GoMLX %v", i, j, a, b)
-			}
-		}
-	}
-	t.Logf("max |evaluator - GoMLX| = %.3g", worst)
-}
-
 func TestAE_FitRoundTripScoresEqual(t *testing.T) {
 	_, corpus, res := fitted(t)
-	got := decoded(t, res.model)
+	got := decoded(t, res)
 	if got.Kind() != model.KindAE {
 		t.Fatalf("kind %v", got.Kind())
 	}
 	for i := range 200 {
-		a, wa := res.model.Score(&corpus[i])
+		a, wa := res.Score(&corpus[i])
 		b, wb := got.Score(&corpus[i])
 		if a != b || !slices.Equal(wa, wb) {
 			t.Fatalf("sample %d: decoded %v %v, fitted %v %v", i, b, wb, a, wa)
 		}
 	}
-	for _, s := range res.model.Sections() {
+	for _, s := range res.Sections() {
 		if s.Kind != model.KindAE {
 			t.Errorf("section %q kind %v", s.Name, s.Kind)
 		}
@@ -230,7 +183,7 @@ func TestAE_FitDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(encode(t, res.model), encode(t, again)) {
+	if !bytes.Equal(encode(t, res), encode(t, again)) {
 		t.Fatal("two fits with the same seed encode differently")
 	}
 	par := model.FitOptions{Seed: fixtureSeed, Workers: 2}
@@ -249,7 +202,7 @@ func TestAE_FitDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Equal(encode(t, res.model), encode(t, other)) {
+	if bytes.Equal(encode(t, res), encode(t, other)) {
 		t.Error("another seed gave the same model")
 	}
 }
@@ -257,12 +210,12 @@ func TestAE_FitDeterministic(t *testing.T) {
 func TestAE_FitRefusesTinyOrMalformedCorpus(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 3))
 	man := newManifold(r)
-	short := man.corpus(r, MinCorpus)
+	short := man.corpus(r, densetrain.MinCorpus)
 	short[3].Vector.Values = short[3].Vector.Values[:dim-1]
-	nan := man.corpus(r, MinCorpus)
+	nan := man.corpus(r, densetrain.MinCorpus)
 	nan[5].Vector.Values[2] = float32(math.NaN())
 	for name, c := range map[string][]model.Sample{
-		"empty": nil, "one": man.corpus(r, 1), "below min": man.corpus(r, MinCorpus-1),
+		"empty": nil, "one": man.corpus(r, 1), "below min": man.corpus(r, densetrain.MinCorpus-1),
 		"short vector": short, "nan value": nan,
 	} {
 		if m, err := Fit(context.Background(), c, model.FitOptions{}); err == nil {
@@ -270,7 +223,7 @@ func TestAE_FitRefusesTinyOrMalformedCorpus(t *testing.T) {
 		}
 	}
 	// A constant corpus is degenerate but legal: every std sits at the floor and Score stays finite.
-	same := make([]model.Sample, MinCorpus)
+	same := make([]model.Sample, densetrain.MinCorpus)
 	for i := range same {
 		same[i] = sampleOf(make([]float32, dim))
 	}
@@ -290,54 +243,5 @@ func TestAE_FitHonoursCancel(t *testing.T) {
 	cancel()
 	if _, err := Fit(ctx, newManifold(r).corpus(r, 500), model.FitOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
-	}
-}
-
-func listDeps(t *testing.T, tags string, pkgs ...string) []string {
-	t.Helper()
-	gomod, err := exec.Command("go", "env", "GOMOD").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := append([]string{"list", "-deps", "-tags=" + tags}, pkgs...)
-	cmd := exec.Command("go", args...)
-	cmd.Dir = filepath.Dir(strings.TrimSpace(string(gomod)))
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("go list: %v", err)
-	}
-	return strings.Fields(string(out))
-}
-
-func nativeBackends(deps []string) []string {
-	var bad []string
-	for _, p := range deps {
-		l := strings.ToLower(p)
-		for _, w := range []string{"xla", "pjrt", "purego", "cuda", "onnx"} {
-			if strings.Contains(l, w) {
-				bad = append(bad, p)
-				break
-			}
-		}
-	}
-	return bad
-}
-
-func TestTrain_LinksOnlyPureGoBackend(t *testing.T) {
-	deps := listDeps(t, "", ".", "./internal/forensics/model/...")
-	if bad := nativeBackends(deps); len(bad) > 0 {
-		t.Fatalf("the build links native ML backends: %v", bad)
-	}
-	// Positive control: an empty list would pass the check above.
-	if !slices.Contains(deps, "github.com/gomlx/compute/gobackend") {
-		t.Fatal("the trainer does not link gobackend")
-	}
-}
-
-func TestAE_ScorerLinksNoGoMLX(t *testing.T) {
-	for _, p := range listDeps(t, "", "./internal/forensics/model/ae") {
-		if strings.HasPrefix(p, "github.com/gomlx/") {
-			t.Fatalf("the scorer links %s", p)
-		}
 	}
 }

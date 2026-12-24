@@ -65,7 +65,7 @@ app-listener
 │   ├── verdict FINDING benign|malicious|ignore-exe|unmarked
 │   ├── model review DATASET|SNAPSHOT [--top N]
 │   │                                   a baseline's rarest episodes
-│   ├── model train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]...
+│   ├── model train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]... [--attacks both|scripted|verdicts|none]
 │   ├── model ls                        stored models, with the loaded one's status
 │   ├── model load MODEL                score new activity with it
 │   ├── model unload MODEL

@@ -187,8 +187,10 @@ func TestForensicsModels_ReviewExcludeTrainLoad(t *testing.T) {
 	}
 	v.checks[1].SetChecked(true)
 	v.nameEntry.SetText(" laptop-2 ")
+	v.attackSel.SetSelectedIndex(1)
 	v.trainGo.OnTapped()
-	want := &wire.Request{Op: wire.OpModelTrain, Snapshot: strings.Repeat("ab", 32), Name: "laptop-2", Exclude: []string{"b:4103:3#1"}}
+	want := &wire.Request{Op: wire.OpModelTrain, Snapshot: strings.Repeat("ab", 32), Name: "laptop-2",
+		Attacks: wire.AttacksScripted, Exclude: []string{"b:4103:3#1"}}
 	if jobs := link.jobs(); len(jobs) != 2 || !reflect.DeepEqual(jobs[1], want) {
 		t.Fatalf("train sent %+v, want %+v", jobs[len(jobs)-1], want)
 	}

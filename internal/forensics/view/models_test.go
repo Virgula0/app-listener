@@ -42,11 +42,11 @@ func TestJob_FindingsUsableMeanwhile(t *testing.T) {
 	c := &fakeClient{}
 	reqs, release := make(chan *wire.Request, 1), make(chan struct{})
 	s := NewSession(c, false).WithJobs(blockingRunner(reqs, release))
-	j, err := s.Train("feedc0de", " laptop-1 ", []string{"b:1:2#3"})
+	j, err := s.Train("feedc0de", " laptop-1 ", wire.AttacksVerdicts, []string{"b:1:2#3"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &wire.Request{Op: wire.OpModelTrain, Snapshot: "feedc0de", Name: "laptop-1", Exclude: []string{"b:1:2#3"}}
+	want := &wire.Request{Op: wire.OpModelTrain, Snapshot: "feedc0de", Name: "laptop-1", Attacks: wire.AttacksVerdicts, Exclude: []string{"b:1:2#3"}}
 	if got := <-reqs; !reflect.DeepEqual(got, want) {
 		t.Fatalf("job sent %+v, want %+v", got, want)
 	}
@@ -131,7 +131,7 @@ func TestReadOnlyClient_ModelsListOnly(t *testing.T) {
 	_, _, loadErr := s.LoadModel("aa")
 	_, dsErr := s.Datasets()
 	_, reviewErr := s.Review("ds1", "laptop")
-	_, trainErr := s.Train("feedc0de", "", nil)
+	_, trainErr := s.Train("feedc0de", "", "", nil)
 	for what, err := range map[string]error{"load": loadErr, "unload": s.UnloadModel("aa"), "rm": s.RemoveModel("aa"),
 		"datasets": dsErr, "review": reviewErr, "train": trainErr} {
 		if !errors.Is(err, ErrReadOnly) {

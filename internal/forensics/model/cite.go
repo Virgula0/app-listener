@@ -10,7 +10,7 @@ const maxCited = 5
 // Cite finds the records r rests on, in time order: the first ones of its tuple, or the two of its
 // transition. A feature sums the episode up, so it cites the record that opened it.
 func (e *LiveEpisode) Cite(r *Reason) []int64 {
-	if r.Kind == ReasonFeature {
+	if r.Kind == ReasonFeature || r.Kind == ReasonExample {
 		return []int64{episode.Opening(&e.Episode)}
 	}
 	c := citer{want: *r}

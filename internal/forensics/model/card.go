@@ -34,10 +34,23 @@ type Card struct {
 	Threshold      float64            `json:"threshold"`
 	ExpectedPerDay float64            `json:"expected_per_day"`
 	Metrics        map[string]float64 `json:"metrics,omitempty"`
+	// Examples is what the classifier learned from, NoClassifier why there is none though one was asked
+	// for. Attacks names what it was shown, by Label.Group.
+	Examples     *Examples      `json:"examples,omitempty"`
+	NoClassifier string         `json:"no_classifier,omitempty"`
+	Attacks      map[int]string `json:"attacks,omitempty"`
 	// Rules is how many association rules it holds. RuleNames names what they expect: the thing
 	// missing from an episode has no name there.
 	Rules     int               `json:"rules,omitempty"`
 	RuleNames map[uint64]string `json:"rule_names,omitempty"`
+}
+
+// Examples counts the classifier's: episodes made from scripts, and findings by the user's verdict.
+type Examples struct {
+	Scripted  int `json:"scripted,omitempty"`
+	Harmless  int `json:"harmless,omitempty"`
+	Malicious int `json:"malicious,omitempty"`
+	Benign    int `json:"benign,omitempty"`
 }
 
 // CardOf decodes c's card.

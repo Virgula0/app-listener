@@ -24,7 +24,8 @@ type Fusion struct {
 }
 
 // scorers are the kinds fusion may hold a table for.
-var scorers = []model.Kind{model.KindRarity, model.KindMarkov, model.KindIForest, model.KindAE}
+var scorers = []model.Kind{model.KindRarity, model.KindMarkov, model.KindIForest, model.KindAE,
+	model.KindClassifier}
 
 // Fit builds one quantile table per kind from its training raw scores.
 func Fit(raw map[model.Kind][]float64) (*Fusion, error) {
@@ -77,6 +78,7 @@ func quantiles(sorted []float64) []float64 {
 // [0, n/(n+1)] (right-continuous: a tied value gets the top of its run); a raw past the training
 // max maps into (n/(n+1), 1) strictly increasing, so it ranks above every training score; below
 // the min is 0. A non-finite raw is 1: a broken model must not hide an episode.
+// A classifier's raw below model.Likely is 0: those tie by the thousand, and a tie ranks at its top.
 func (f *Fusion) Percentile(k model.Kind, raw float64) (float64, bool) {
 	i, ok := slices.BinarySearch(f.kinds, k)
 	if !ok {
@@ -84,6 +86,9 @@ func (f *Fusion) Percentile(k model.Kind, raw float64) (float64, bool) {
 	}
 	if math.IsNaN(raw) || math.IsInf(raw, 0) {
 		return 1, true
+	}
+	if k == model.KindClassifier && raw < model.Likely {
+		return 0, true
 	}
 	q := f.table[i*GridPoints : (i+1)*GridPoints]
 	n := float64(f.count[i])

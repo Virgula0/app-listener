@@ -330,7 +330,7 @@ were expected.
 | **Load**, **Unload** | `forensics model load\|unload MODEL` |
 | **Remove** (asks first; not for the loaded model) | `forensics model rm MODEL` |
 | **Train a model**, then a dataset and **Review** | `forensics model review DATASET` |
-| **Train** below the review, with the ticked episodes left out | `forensics model train HASH --name N --exclude EPISODE` |
+| **Train** below the review, with the ticked episodes left out and **Learn attacks from** as chosen | `forensics model train HASH --name N --exclude EPISODE --attacks SOURCE` |
 | **Load it** on the result | `forensics model load MODEL` |
 
 A training learns from the very snapshot its review showed, even if the dataset sealed another one

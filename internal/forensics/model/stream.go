@@ -37,6 +37,9 @@ type Stream struct {
 	// Late counts records stamped too far behind their neighbors to be in any sample (the clock was
 	// set back); they still count as history.
 	Late int
+	// Observe, when set, sees each emitted episode's input before its sample is sent. It may keep
+	// nothing of in: the history behind it goes on growing.
+	Observe func(in *features.Input) error
 
 	hash    *Hasher
 	exeCtx  features.ExeContext
@@ -169,9 +172,19 @@ func (s *Stream) build(at int64) error {
 	if s.emit == nil {
 		return nil
 	}
+	return s.send(&win, at, todo)
+}
+
+func (s *Stream) send(win *stepWindow, at int64, todo []*graph.Episode) error {
 	b := NewBuilder(win.resolved, s.hist, s.exeCtx)
 	for _, ep := range todo {
-		smp := b.Sample(ep, s.hash)
+		in := b.Input(ep)
+		if s.Observe != nil {
+			if err := s.Observe(&in); err != nil {
+				return err
+			}
+		}
+		smp := SampleOf(&in, s.hash)
 		if err := s.emit(Ref{Step: at, Opening: episode.Opening(ep), Newest: win.newest}, &smp); err != nil {
 			return err
 		}

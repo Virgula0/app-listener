@@ -100,11 +100,21 @@ type Request struct {
 	Snapshot string   `json:"snapshot,omitempty"`
 	Top      int      `json:"top,omitempty"`
 	Exclude  []string `json:"exclude,omitempty"`
+	// Attacks is what OpModelTrain's classifier learns from: an Attacks* value, "" for AttacksBoth.
+	Attacks string `json:"attacks,omitempty"`
 	// Model is a stored model's name, or 8 or more digits of its hash.
 	Model string `json:"model,omitempty"`
 	// Progress asks for PROGRESS frames while a long op runs (each one also restarts the deadline).
 	Progress bool `json:"progress,omitempty"`
 }
+
+// Request.Attacks.
+const (
+	AttacksBoth     = "both"
+	AttacksScripted = "scripted"
+	AttacksVerdicts = "verdicts"
+	AttacksNone     = "none"
+)
 
 // SortScore lists the findings with the highest score first.
 const SortScore = "score"

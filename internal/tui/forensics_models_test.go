@@ -163,7 +163,8 @@ func TestForensicsModel_ReviewExcludeTrainLoad(t *testing.T) {
 
 	m = drive(t, m, key("t"))
 	m = drive(t, m, append(typed("laptop-2"), key("enter"))...)
-	want := &wire.Request{Op: wire.OpModelTrain, Snapshot: "feedc0de", Name: "laptop-2", Exclude: []string{"ep-A"}}
+	want := &wire.Request{Op: wire.OpModelTrain, Snapshot: "feedc0de", Name: "laptop-2",
+		Attacks: wire.AttacksBoth, Exclude: []string{"ep-A"}}
 	if len(jobs.reqs) != 2 || !reflect.DeepEqual(jobs.reqs[1], want) {
 		t.Fatalf("train sent %+v, want %+v", jobs.reqs[len(jobs.reqs)-1], want)
 	}
@@ -229,8 +230,8 @@ func TestForensicsModel_TrainsTheReviewOnScreen(t *testing.T) {
 	if m.(*forensicsModel).page().review != first {
 		t.Fatal("not back on the first review")
 	}
-	_ = drive(t, m, key("t"), key("enter"))
-	if r := jobs.reqs[len(jobs.reqs)-1]; r.Op != wire.OpModelTrain || r.Snapshot != "feedc0de" || !slices.Equal(r.Exclude, []string{"ep-A"}) {
+	_ = drive(t, m, key("a"), key("a"), key("t"), key("enter"))
+	if r := jobs.reqs[len(jobs.reqs)-1]; r.Attacks != wire.AttacksVerdicts || r.Op != wire.OpModelTrain || r.Snapshot != "feedc0de" || !slices.Equal(r.Exclude, []string{"ep-A"}) {
 		t.Fatalf("trained on %+v", r)
 	}
 }

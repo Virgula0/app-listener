@@ -32,9 +32,10 @@ const tick = int64(100 * time.Microsecond)
 
 // fakeTrainer takes the feed like the jailed one, then answers.
 type fakeTrainer struct {
-	calls  atomic.Int32
-	params trainer.Params
-	got    []model.Sample
+	calls    atomic.Int32
+	params   trainer.Params
+	got      []model.Sample // without the examples
+	examples []model.Sample
 	// answer edits the outcome; nil keeps it.
 	answer func(ctx context.Context, out *trainer.Outcome) error
 }
@@ -45,6 +46,8 @@ func (f *fakeTrainer) Run(ctx context.Context, p *trainer.Params, feed trainer.F
 	if err := feed(func(s *model.Sample) error { f.got = append(f.got, *s); return nil }); err != nil {
 		return nil, err
 	}
+	f.examples = slices.DeleteFunc(slices.Clone(f.got), func(s model.Sample) bool { return s.Label == nil })
+	f.got = slices.DeleteFunc(f.got, func(s model.Sample) bool { return s.Label != nil })
 	var ms []model.Model
 	raw := map[model.Kind][]float64{}
 	for _, fit := range []model.Fitter{rarity.Fit, iforest.Fit} {

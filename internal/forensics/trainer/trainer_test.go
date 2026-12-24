@@ -19,6 +19,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae"
 	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
+	"github.com/Virgula0/app-listener/internal/forensics/model/classifier"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -300,8 +301,12 @@ func goodFrames(t *testing.T, corpus []model.Sample, p *Params) (res result, blo
 	t.Helper()
 	e := &engine{p: *p, caps: defaultCaps, say: func(string) error { return nil }}
 	e.begin()
+	ord := 0
 	for i := range corpus {
-		e.add(i, &corpus[i])
+		e.add(ord, &corpus[i])
+		if corpus[i].Label == nil {
+			ord++
+		}
 	}
 	r, c, err := e.run(t.Context())
 	if err != nil {
@@ -531,5 +536,104 @@ func TestTrainer_RejectsMalformedRules(t *testing.T) {
 	rule[0].Held = 3
 	if err := run(rule); !errors.Is(err, model.ErrBounds) {
 		t.Errorf("a rule that doesn't hold: %v", err)
+	}
+}
+
+// withExamples puts labelled samples among corpus's episodes: attacks stand out in one feature.
+func withExamples(corpus []model.Sample, attacks int) []model.Sample {
+	out := slices.Clone(corpus)
+	ex := corpusOf(attacks+60, 99)
+	for i := range ex {
+		ex[i].Seqs, ex[i].Tuples = nil, nil
+		ex[i].Label = &model.Label{Group: 1 << 16}
+		if i < attacks {
+			ex[i].Label = &model.Label{Malicious: true, Group: i % 6}
+			ex[i].Vector.Values[4] += 8
+		}
+		out = slices.Insert(out, (i*7)%len(out), ex[i])
+	}
+	return out
+}
+
+func classifying() Params {
+	p := params()
+	p.Classify = true
+	return p
+}
+
+func TestTrain_ClassifierFromExamples(t *testing.T) {
+	corpus := corpusOf(600, 1)
+	out := trained(t, classifying(), withExamples(corpus, 120))
+	if !slices.Contains(scorer.KindsOf(out.Container), model.KindClassifier) || out.NoClassifier != "" {
+		t.Fatalf("kinds %v, %q", scorer.KindsOf(out.Container), out.NoClassifier)
+	}
+	if out.Metrics["classifier_auc"] < 0.8 || out.ExpectedPerDay > params().PerDay {
+		t.Errorf("%v findings a day expected, metrics %v", out.ExpectedPerDay, out.Metrics)
+	}
+	m, err := classifier.Decode(out.Container.Of(model.KindClassifier))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := corpusOf(1, 5)[0]
+	s.Vector.Values[4] += 8
+	if p, _ := m.Score(&s); p < model.Likely {
+		t.Errorf("an attack scores %v", p)
+	}
+}
+
+// An example is no episode: it must not move a count, an ordinal, or another model's bytes.
+func TestTrain_ExamplesTeachOnlyTheClassifier(t *testing.T) {
+	corpus := corpusOf(600, 1)
+	plain, with := trained(t, params(), corpus), trained(t, classifying(), withExamples(corpus, 120))
+	if with.Sent != plain.Sent || with.Fitted != plain.Fitted || with.HeldOut != plain.HeldOut {
+		t.Errorf("counted %d, %d, %d, want %d, %d, %d", with.Sent, with.Fitted, with.HeldOut, plain.Sent, plain.Fitted, plain.HeldOut)
+	}
+	for i := range plain.Rare {
+		if with.Rare[i].Ordinal != plain.Rare[i].Ordinal {
+			t.Errorf("rare %d is episode %d, want %d", i, with.Rare[i].Ordinal, plain.Rare[i].Ordinal)
+		}
+	}
+	for _, k := range append(slices.Clone(trainKinds), model.KindAssoc) {
+		a, b := plain.Container.Of(k), with.Container.Of(k)
+		for i := range a {
+			if !slices.Equal(a[i].F32, b[i].F32) || !slices.Equal(a[i].F64, b[i].F64) || !slices.Equal(a[i].U64, b[i].U64) {
+				t.Errorf("%v section %s changed", k, a[i].Name)
+			}
+		}
+	}
+}
+
+func TestTrain_NoClassifierSaysWhy(t *testing.T) {
+	out := trained(t, classifying(), withExamples(corpusOf(300, 1), 9))
+	if slices.Contains(scorer.KindsOf(out.Container), model.KindClassifier) || !strings.Contains(out.NoClassifier, "9 malicious and 60 benign") {
+		t.Errorf("kinds %v, %q", scorer.KindsOf(out.Container), out.NoClassifier)
+	}
+}
+
+// The worker may not add a classifier nobody asked for, nor leave one out in silence.
+func TestTrainer_RejectsClassifierMismatch(t *testing.T) {
+	asked, corpus := classifying(), withExamples(corpusOf(300, 1), 120)
+	res, blob := goodFrames(t, corpus, &asked)
+	if res.NoClassifier != "" {
+		t.Fatal(res.NoClassifier)
+	}
+	run := func(p Params, r result) error {
+		b, err := json.Marshal(&answer{Result: &r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := inProcess(t, hostile(b, blob))
+		_, err = c.Run(t.Context(), &p, feedOf(corpus))
+		return err
+	}
+	if err := run(asked, res); err != nil {
+		t.Fatalf("control: %v", err)
+	}
+	if run(params(), res) == nil {
+		t.Error("a classifier nobody asked for was accepted")
+	}
+	res.NoClassifier = "no"
+	if run(asked, res) == nil {
+		t.Error("a classifier the worker says it has not was accepted")
 	}
 }

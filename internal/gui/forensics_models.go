@@ -58,6 +58,7 @@ type modelsView struct {
 	snapshot     string
 	trainBar     fyne.CanvasObject
 	nameEntry    *widget.Entry
+	attackSel    *handSelect // view.AttackChoices
 	trainGo      *handButton
 	loadIt       *handButton
 	trainedModel string
@@ -116,7 +117,14 @@ func (v *modelsView) buildTrain() {
 	v.nameEntry.SetPlaceHolder("Name of the model (optional)")
 	v.trainGo = newTextButton("Train", v.train)
 	v.trainGo.Importance = widget.HighImportance
-	v.trainBar = hfill(v.nameEntry, v.trainGo)
+	labels := make([]string, len(view.AttackChoices))
+	for i, c := range view.AttackChoices {
+		labels[i] = c.Label
+	}
+	v.attackSel = newSelect(labels, nil)
+	v.attackSel.SetSelectedIndex(0)
+	v.trainBar = container.NewVBox(container.NewBorder(nil, nil, widget.NewLabel("Learn attacks from"), nil, v.attackSel),
+		hfill(v.nameEntry, v.trainGo))
 	v.loadIt = newTextButton("Load it", func() { v.load(v.trainedModel) })
 	v.loadIt.Importance = widget.HighImportance
 	head := container.NewVBox(newWrapRow(back, boldLabel("Train a model")), hfill(v.datasetSel, v.reviewBtn), v.trainNote)
@@ -378,7 +386,7 @@ func (v *modelsView) train() {
 			out = append(out, v.rare[i].Episode)
 		}
 	}
-	j, err := v.p.sess.Train(v.snapshot, v.nameEntry.Text, out)
+	j, err := v.p.sess.Train(v.snapshot, v.nameEntry.Text, view.AttackChoices[v.attackSel.SelectedIndex()].Value, out)
 	v.follow(j, err, v.showTrained)
 }
 

@@ -388,8 +388,10 @@ score 1000, so `Start` refuses unless the unit's effective `OOMPolicy` is `conti
 gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client treat its answers as
 hostile. `model/assoc` rules only explain an alert (no score; the worker answers indexes the daemon
 re-checks against the episode). `models` (ops `model_*`) builds samples in the daemon, hashing each
-snapshot row as it is read, writes the model card itself and stores a model only once a scoring jail scored with it. An
-unscorable episode is `Result.Unscored`, never dropped (a crash must not hide one), and only
+snapshot row as it is read, makes the classifier's examples there too (`attacks` grafts scripted
+records onto baseline episodes, `models/examples.go` adds verdicts; `Sample.Label` set = an example, which
+no other model, count or ordinal may see), writes the model card itself and stores a model only once a
+scoring jail scored with it. An unscorable episode is `Result.Unscored`, never dropped (a crash must not hide one), and only
 degrades scoring. `models/live.go` scores the collecting dataset's detection episodes on
 `model.Live`'s grid (the one training used) against the model's own snapshot: `Result.Retry` (the
 worker is to blame) keeps the episodes and the saved position, anything else unscored becomes a low

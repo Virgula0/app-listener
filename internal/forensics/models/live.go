@@ -520,7 +520,7 @@ func (m *loaded) scoreDoc(r *scorer.Result) *doc.ModelScore {
 func (m *loaded) opinion(r *scorer.Result) *explain.ModelOpinion {
 	card := &m.info.Card
 	o := &explain.ModelOpinion{Model: *m.scoreDoc(r), Score: r.Fused, Window: card.Window, Episodes: card.Episodes,
-		Broken: r.Broken, Names: card.RuleNames}
+		Broken: r.Broken, Names: card.RuleNames, Attacks: card.Attacks}
 	over := slices.DeleteFunc(slices.Clone(r.Scores), func(s scorer.Score) bool {
 		return s.Kind != r.By && s.Percentile <= card.Threshold
 	})

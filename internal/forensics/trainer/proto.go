@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
@@ -40,6 +41,8 @@ type Params struct {
 	PerDay      float64 `json:"per_day"`
 	// Top is how many of the rarest episodes to list.
 	Top int `json:"top"`
+	// Classify also fits the classifier, on the samples sent with a Label.
+	Classify bool `json:"classify,omitempty"`
 }
 
 // caps bound what is fitted: above them a seeded random subset is.
@@ -52,6 +55,14 @@ var defaultCaps = caps{fit: 200_000, held: 50_000}
 var reviewKinds = []model.Kind{model.KindRarity, model.KindIForest}
 
 var trainKinds = []model.Kind{model.KindRarity, model.KindMarkov, model.KindIForest, model.KindAE}
+
+// kindsFor are the kinds a run's container must hold.
+func kindsFor(p *Params, r *result) []model.Kind {
+	if p.Classify && r.NoClassifier == "" {
+		return append(slices.Clone(trainKinds), model.KindClassifier)
+	}
+	return trainKinds
+}
 
 // Rare is one of the rarest episodes: the Ordinal-th sample sent.
 type Rare struct {
@@ -66,6 +77,8 @@ type result struct {
 	Rare           []Rare             `json:"rare,omitempty"`
 	ExpectedPerDay float64            `json:"expected_per_day"`
 	Metrics        map[string]float64 `json:"metrics,omitempty"`
+	// NoClassifier is why there is none though Params.Classify asked for one.
+	NoClassifier string `json:"no_classifier,omitempty"`
 }
 
 // answer is one worker frame: exactly one field is set.

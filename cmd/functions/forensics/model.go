@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -15,7 +16,10 @@ import (
 
 func init() { register(newModelCmd) }
 
-const flagExclude = "exclude"
+const (
+	flagExclude = "exclude"
+	flagAttacks = "attacks"
+)
 
 func newModelCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -48,6 +52,17 @@ sets the threshold to the findings a day the dataset was started with.
 DATASET is a dataset's name or id: its newest sealed segment is used, and
 its hash printed. SNAPSHOT is a sealed segment's hash (dataset ls), or at
 least 8 digits of it.
+Besides what is normal the model learns what attacks look like, from two
+sources that --attacks chooses between:
+  both      the two below (default)
+  scripted  attacks this program writes itself, each continuing an episode of
+            your baseline in which a program read a protected file; nothing is
+            run, and harmless continuations go with them
+  verdicts  the findings of every dataset you marked malicious or benign, at
+            least 10 of each
+  none      learn only what is normal
+It mostly recognizes attacks like the ones it was shown.
+
 Review it first. Ctrl-C stops the training.`,
 		Example: `  sudo app-listener forensics model review laptop
   sudo app-listener forensics model train laptop --name laptop-1 --exclude 'EPISODE'`,
@@ -56,6 +71,7 @@ Review it first. Ctrl-C stops the training.`,
 	}
 	train.Flags().String(flagName, "", "Name of the model (default: the dataset's name and the snapshot's hash)")
 	train.Flags().StringArray(flagExclude, nil, "Leave this episode out (an id from model review; repeatable)")
+	train.Flags().String(flagAttacks, wire.AttacksBoth, "Learn attacks from: both, scripted, verdicts or none")
 	c.AddCommand(review, train, newModelLsCmd())
 	for _, v := range []struct{ use, short, long, op, done string }{
 		{"load MODEL", "Score new activity with a model",
@@ -157,7 +173,12 @@ func runModelReview(cmd *cobra.Command, args []string) error {
 func runModelTrain(cmd *cobra.Command, args []string) error {
 	name, _ := cmd.Flags().GetString(flagName)
 	exclude, _ := cmd.Flags().GetStringArray(flagExclude)
-	resp, err := exchangeProgress(cmd, &wire.Request{Op: wire.OpModelTrain, Snapshot: args[0], Name: name, Exclude: exclude})
+	attacks, _ := cmd.Flags().GetString(flagAttacks)
+	if !slices.ContainsFunc(view.AttackChoices, func(c view.AttackChoice) bool { return c.Value == attacks }) {
+		return fmt.Errorf("--%s %q: want both, scripted, verdicts or none", flagAttacks, attacks)
+	}
+	resp, err := exchangeProgress(cmd, &wire.Request{Op: wire.OpModelTrain, Snapshot: args[0], Name: name, Attacks: attacks,
+		Exclude: exclude})
 	if err != nil {
 		return err
 	}

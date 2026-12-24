@@ -17,6 +17,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/ae/aetrain"
 	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
+	"github.com/Virgula0/app-listener/internal/forensics/model/classifier/classifiertrain"
+	"github.com/Virgula0/app-listener/internal/forensics/model/dense/densetrain"
 	"github.com/Virgula0/app-listener/internal/forensics/model/fusion"
 	"github.com/Virgula0/app-listener/internal/forensics/model/iforest"
 	"github.com/Virgula0/app-listener/internal/forensics/model/markov"
@@ -101,6 +103,7 @@ type engine struct {
 	caps      caps
 	say       func(stage string) error
 	fit, held pool
+	examples  []model.Sample // for the classifier alone
 }
 
 func (e *engine) begin() {
@@ -109,6 +112,10 @@ func (e *engine) begin() {
 }
 
 func (e *engine) add(ord int, s *model.Sample) {
+	if s.Label != nil {
+		e.examples = append(e.examples, *s)
+		return
+	}
 	if e.p.Review || s.Start < e.p.Split {
 		e.fit.add(ord, s)
 	} else {
@@ -127,7 +134,7 @@ func (e *engine) receive(in io.Reader) error {
 	}
 	e.p.Workers = min(max(e.p.Workers, 1), maxWorkers)
 	e.begin()
-	for ord := 0; ; ord++ {
+	for ord := 0; ; {
 		if body, err = sandbox.ReadFrame(in, maxSample); err != nil {
 			return err
 		}
@@ -142,6 +149,9 @@ func (e *engine) receive(in io.Reader) error {
 			return fmt.Errorf("sample %d has %d features", ord, len(s.Vector.Values))
 		}
 		e.add(ord, &s)
+		if s.Label == nil {
+			ord++ // an example is no episode of the snapshot
+		}
 	}
 }
 
@@ -167,15 +177,15 @@ func (e *engine) run(ctx context.Context) (*result, *model.Container, error) {
 }
 
 func (e *engine) train(ctx context.Context) (*result, *model.Container, error) {
-	if len(e.fit.smp) < aetrain.MinCorpus || len(e.held.smp) < minHeldOut {
+	if len(e.fit.smp) < densetrain.MinCorpus || len(e.held.smp) < minHeldOut {
 		return nil, nil, fmt.Errorf("the snapshot has %d episodes to fit and, in the newest part of the baseline, %d to "+
 			"calibrate on, want at least %d and %d: record a longer baseline", len(e.fit.smp), len(e.held.smp),
-			aetrain.MinCorpus, minHeldOut)
+			densetrain.MinCorpus, minHeldOut)
 	}
 	// While the baseline was young every program and endpoint was new: fitted on that, the vector
 	// models would take novelty for normal. The count models need those first sightings.
 	warm := slices.DeleteFunc(slices.Clone(e.fit.smp), func(s model.Sample) bool { return s.Start < e.p.Warm })
-	if len(warm) < aetrain.MinCorpus {
+	if len(warm) < densetrain.MinCorpus {
 		warm = e.fit.smp
 	}
 	c := &model.Container{Header: model.Header{Schema: features.SchemaVersion, SchemaHash: features.SchemaHash(),
@@ -196,6 +206,16 @@ func (e *engine) train(ctx context.Context) (*result, *model.Container, error) {
 		}
 		models, c.Sections = append(models, m), append(c.Sections, m.Sections()...)
 	}
+	res := &result{Metrics: map[string]float64{}}
+	if e.p.Classify {
+		m, err := e.classifier(ctx, warm, res)
+		if err != nil {
+			return nil, nil, err
+		}
+		if m != nil {
+			models, c.Sections = append(models, m), append(c.Sections, m.Sections()...)
+		}
+	}
 	if err := e.say("looking for association rules"); err != nil {
 		return nil, nil, err
 	}
@@ -208,12 +228,29 @@ func (e *engine) train(ctx context.Context) (*result, *model.Container, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	fu, res, err := e.calibrate(models)
+	fu, err := e.calibrate(models, res)
 	if err != nil {
 		return nil, nil, err
 	}
 	c.Sections = slices.Concat(c.Sections, fu.Sections(), rs.Sections())
 	return res, c, nil
+}
+
+// classifier fits the classifier, or says in res why there is none: the other models do without it.
+func (e *engine) classifier(ctx context.Context, normal []model.Sample, res *result) (model.Model, error) {
+	if err := e.say("learning the attacks"); err != nil {
+		return nil, err
+	}
+	m, rep, err := classifiertrain.Fit(ctx, normal, e.examples, e.options())
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case err != nil:
+		res.NoClassifier = fmt.Sprintf("%.200s", err.Error())
+		return nil, nil
+	}
+	res.Metrics["classifier_auc"], res.Metrics["classifier_caught"], res.Metrics["classifier_false"] = rep.AUC, rep.Caught, rep.False
+	return m, nil
 }
 
 // table fits the percentile tables on smp's raw scores and returns those scores too.
@@ -266,30 +303,30 @@ func fuseAll(f *fusion.Fusion, raw map[model.Kind][]float64, n int) []float64 {
 // calibrate builds the percentile tables and the threshold on the held-out episodes. The fitted
 // ones won't do: rarity finds what it counted normal, so any new pair would exceed its whole
 // table and drown the other models.
-func (e *engine) calibrate(models []model.Model) (*fusion.Fusion, *result, error) {
+func (e *engine) calibrate(models []model.Model, res *result) (*fusion.Fusion, error) {
 	held := e.held.smp
 	f, raw, err := table(models, held)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	days := e.p.HeldOutDays * float64(len(held)) / float64(e.held.seen) // a subset stands for less time
 	fused, err := asNew(f, raw, len(held))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	thr, perDay, err := fusion.ThresholdForBudget(fused, days, e.p.PerDay)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := f.SetThreshold(thr); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	res := &result{ExpectedPerDay: perDay, Metrics: map[string]float64{}}
+	res.ExpectedPerDay = perDay
 	for k, xs := range raw {
 		s := slices.Sorted(slices.Values(xs))
 		res.Metrics[k.String()+"_median"], res.Metrics[k.String()+"_max"] = s[len(s)/2], s[len(s)-1]
 	}
-	return f, res, nil
+	return f, nil
 }
 
 // rarest lists the episodes that stand out most among all those kept, fitted on themselves.

@@ -1,4 +1,4 @@
-package aetrain
+package densetrain
 
 import (
 	"math"

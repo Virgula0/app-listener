@@ -205,3 +205,31 @@ func TestExplain_BrokenRule(t *testing.T) {
 		t.Errorf("a nameless rule is stated: %q", r[len(r)-1].Text)
 	}
 }
+
+// Alone the classifier raises medium at most, and says what the episode resembles and on what grounds.
+func TestSupervised_AloneAtMostMedium(t *testing.T) {
+	eps := liveEpisodes(t, stealer(true))
+	for i := range eps {
+		e := &eps[i]
+		f := BuildModel(e, &ModelOpinion{Score: 0.999, Window: doc.Window{From: t0 - 7*day, To: t0 - day}, Episodes: 1200,
+			Attacks: map[int]string{4: "a secret sent away"}, Causes: []Cause{
+				{Kind: "classifier", Reason: model.Reason{Kind: model.ReasonExample, Example: 4}},
+				{Kind: "classifier", Reason: model.Reason{Kind: model.ReasonFeature, Feature: features.Index("net_connects")}},
+				{Kind: "classifier", Reason: model.Reason{Kind: model.ReasonExample, Example: 99}}}}, Options{})
+		if f.Severity.Rank() > doc.SeverityMedium.Rank() {
+			t.Errorf("severity %s", f.Severity)
+		}
+		if len(f.Reasons) != 3 || !strings.HasSuffix(f.Reasons[0].Text, "most like: a secret sent away") ||
+			!strings.HasPrefix(f.Reasons[1].Text, "net_connects ") || !strings.HasSuffix(f.Reasons[2].Text, "one it has no name for") {
+			t.Fatalf("reasons %+v", f.Reasons)
+		}
+		for _, r := range f.Reasons {
+			if len(r.Evidence) == 0 || strings.Contains(r.Text, "never in") {
+				t.Errorf("reason %+v", r)
+			}
+		}
+		if len(f.Inferences) != 1 || !strings.Contains(f.Inferences[0].Text, "resembles") {
+			t.Errorf("inferences %+v", f.Inferences)
+		}
+	}
+}

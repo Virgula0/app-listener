@@ -14,6 +14,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/features"
 	"github.com/Virgula0/app-listener/internal/forensics/model"
 	"github.com/Virgula0/app-listener/internal/forensics/model/assoc"
+	"github.com/Virgula0/app-listener/internal/forensics/model/classifier"
 )
 
 // The session, in sandbox frames: the model container, answered by helloOK or a refusal, then one
@@ -118,6 +119,11 @@ func hasTransition(s *model.Sample, r *model.Reason) bool {
 	})
 }
 
+// featureKinds give features as reasons.
+var featureKinds = []model.Kind{model.KindIForest, model.KindAE, model.KindClassifier}
+
+func within(i, n int) bool { return i >= 0 && i < n }
+
 // validReason: r holds only its kind's fields, and they name something in s. Ids are looked up in
 // s.Names later, so a foreign one would word a cause that isn't there.
 func validReason(k model.Kind, r *model.Reason, s *model.Sample) bool {
@@ -125,16 +131,19 @@ func validReason(k model.Kind, r *model.Reason, s *model.Sample) bool {
 		return false
 	}
 	only := model.Reason{Kind: r.Kind, Weight: r.Weight, Seen: r.Seen}
-	switch {
-	case k == model.KindRarity && r.Kind == model.ReasonTuple:
+	switch r.Kind {
+	case model.ReasonTuple:
 		only.Tuple, only.Exe = r.Tuple, r.Tuple.Exe
-		return *r == only && slices.Contains(s.Tuples, r.Tuple)
-	case k == model.KindMarkov && r.Kind == model.ReasonTransition:
+		return k == model.KindRarity && *r == only && slices.Contains(s.Tuples, r.Tuple)
+	case model.ReasonTransition:
 		only.Exe, only.From, only.To = r.Exe, r.From, r.To
-		return *r == only && hasTransition(s, r)
-	case (k == model.KindIForest || k == model.KindAE) && r.Kind == model.ReasonFeature:
+		return k == model.KindMarkov && *r == only && hasTransition(s, r)
+	case model.ReasonExample:
+		only.Example = r.Example
+		return k == model.KindClassifier && *r == only && within(r.Example, classifier.MaxGroups)
+	case model.ReasonFeature:
 		only.Feature = r.Feature
-		return *r == only && r.Feature >= 0 && r.Feature < len(features.Schema)
+		return slices.Contains(featureKinds, k) && *r == only && within(r.Feature, len(features.Schema))
 	}
 	return false
 }
