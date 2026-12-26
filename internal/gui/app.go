@@ -62,7 +62,7 @@ var pageDefs = []pageDef{
 	{pageForensics, "magnifying-glass", "Forensics", "Investigate the daemon's findings: what happened, graph, timeline, verdicts"},
 	{pageUpdate, "arrow-clockwise", "Update", "Update the installed daemon to the latest signed release"},
 	{pageInstall, "download-simple", "Install", "Set up the protection daemon"},
-	{pageDaemon, iconPulse, "Daemon", "Start or stop the protection daemon with systemctl"},
+	{pageDaemon, iconPulse, "Daemon", "Start or stop the protection daemon"},
 }
 
 // shell is the window frame: sidebar navigation, page header and the active page.

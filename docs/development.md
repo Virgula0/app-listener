@@ -50,8 +50,18 @@ with RAM.
   The tests that replay an attack or train a model are skipped while this host's own daemon collects
   a [forensics](forensics.md) dataset (read from its journal, so run them as a user who may read it):
   each daemon would record the other's processes. Stop the dataset to run them.
+  Most containers run no systemd: `integrationtests/fake_systemd` answers on its private socket.
+  `TestDaemon_VaultServiceFollowsTheDaemon` boots a real one, with only the units it names.
   Runs keep what they download under `build/test`: apt's lists and packages per image
   (`_apt-cache/`) and the browsers (`cache/`, fetched again after 7 days). Delete them to start fresh.
+
+## systemd
+
+`internal/systemdbus` talks to systemd over D-Bus (`/run/systemd/private`, or the system bus) with
+`godbus`, instead of running `systemctl`. Three things still run a program: `systemctl --user
+--machine=<user>@` for a user's own manager (its socket belongs to the user, and root should not parse
+what it answers), `journalctl` (the journal has no D-Bus API, and reading it directly needs
+libsystemd), and app-listener's own binary.
 
 ## Docker
 

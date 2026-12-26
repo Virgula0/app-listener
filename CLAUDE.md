@@ -409,8 +409,12 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the
   master key" checks that gate `install`, `uninstall`, `edit-protected`.
-- `internal/systemd` — generates the systemd units and the per-user ssh-agent unit, and removes
-  the legacy catalog-refresh triggers earlier versions installed (pacman/apt hooks, boot unit).
+- `internal/systemdbus` — systemd over D-Bus; never exec `systemctl` for a system unit (`UserCtl` stays
+  exec: that socket is the user's). An error means unknown, never "stopped".
+- `internal/systemd` — orders catalog services living in a vault (`CandidateDir.Services`,
+  `SyncServices`: ordering files only, never `Requires=`; the daemon stops nothing itself), generates
+  the systemd units and the per-user ssh-agent unit, and removes the legacy catalog-refresh triggers
+  earlier versions installed (pacman/apt hooks, boot unit).
 - `scripts/install.sh` is the `curl … | sudo bash` installer: `check-compatibility` +
   Ed25519 signature / checksum / GitHub asset-digest verification before atomic install.
 

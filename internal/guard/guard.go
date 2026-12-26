@@ -259,6 +259,8 @@ type Guard struct {
 	links map[string]string
 	// refused: replacements ReSyncBinaries declined, reported once each.
 	refused refusedReplacements
+	// namesakes: executables reportNamesake already named.
+	namesakes seenKeys
 	// eagerPopulate scans the whole guarded tree into guard_inodes while LSM hooks are detached (see WithEagerPopulate).
 	eagerPopulate bool
 	// sweepRootMtime/sweepLastFull fingerprint a DIRECTORY root between SweepInodes ticks:
@@ -2672,11 +2674,18 @@ func (g *Guard) checkCommSpoof(ge *GuardEvent) {
 		return
 	}
 
-	exePath, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", ge.PID))
+	link := fmt.Sprintf("/proc/%d/exe", ge.PID)
+	exePath, err := os.Readlink(link)
 	if err != nil {
 		return
 	}
 	if g.isGuardedBinary(exePath) {
+		return
+	}
+	if truncComm(filepath.Base(strings.TrimSuffix(exePath, " (deleted)"))) == ge.Comm {
+		if ge.Blocked {
+			g.reportNamesake(ge, link, exePath)
+		}
 		return
 	}
 
@@ -2684,15 +2693,64 @@ func (g *Guard) checkCommSpoof(ge *GuardEvent) {
 		ge.PID, ge.Comm, exePath)
 }
 
+// reportNamesake says, once per executable inode, that a denied program under its own name is not
+// the listed file of that name: another copy, a new version, or a container's (whose path is the
+// container's own, hence the inode comparison).
+func (g *Guard) reportNamesake(ge *GuardEvent, link, exePath string) {
+	exe, err := os.Stat(link)
+	if err != nil {
+		return
+	}
+	var listed string
+	for _, b := range g.binaries {
+		if truncComm(filepath.Base(b.Path)) != ge.Comm {
+			continue
+		}
+		if fi, err := os.Stat(b.Path); err == nil && os.SameFile(fi, exe) {
+			return
+		}
+		listed = b.Path
+	}
+	st, ok := exe.Sys().(*syscall.Stat_t)
+	if !ok || !g.namesakes.firstTime(GuardInodeKey{Dev: st.Dev, Ino: st.Ino}) {
+		return
+	}
+	log.Warnf("process %d runs %s, a different file than the listed %s: it has no access of its own. "+
+		"A new version is admitted by the next catalog refresh, or by `app-listener trust` when it asks for it",
+		ge.PID, logging.SanitizeText(exePath), logging.SanitizeText(listed))
+}
+
+// maxNamesakes bounds the inodes seenKeys remembers; past it the set starts over.
+const maxNamesakes = 256
+
+type seenKeys struct {
+	mu   sync.Mutex
+	seen map[GuardInodeKey]struct{}
+}
+
+func (s *seenKeys) firstTime(key GuardInodeKey) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.seen[key]; ok {
+		return false
+	}
+	if s.seen == nil || len(s.seen) >= maxNamesakes {
+		s.seen = make(map[GuardInodeKey]struct{})
+	}
+	s.seen[key] = struct{}{}
+	return true
+}
+
+// truncComm cuts name as the kernel does a comm (TASK_COMM_LEN).
+func truncComm(name string) string {
+	return name[:min(len(name), 15)]
+}
+
 // commMatchesGuardedBinary reports whether comm claims a guarded binary's name; the kernel
 // truncates comm to 15 bytes (TASK_COMM_LEN), so both sides are truncated.
 func commMatchesGuardedBinary(comm string, binaries []BinaryEntry) bool {
 	for _, b := range binaries {
-		base := filepath.Base(b.Path)
-		if len(base) > 15 {
-			base = base[:15]
-		}
-		if comm == base {
+		if comm == truncComm(filepath.Base(b.Path)) {
 			return true
 		}
 	}

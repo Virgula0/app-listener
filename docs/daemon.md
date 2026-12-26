@@ -73,6 +73,37 @@ lingering user managers, cron and `at` jobs wait until every guard is attached (
 user code runs while the whitelisted paths are unguarded. This is ordering only: a failed daemon
 start does not lock users out.
 
+### Services that live in a vault
+
+A system service whose files are in an encrypted folder can't read them until the daemon has unlocked
+it, and the daemon can't lock the folder again while the service keeps a file open. For the services
+the catalog names (NordVPN's `nordvpnd` and its boot kill switch), the daemon therefore has systemd
+order the two. While the section is encrypted it keeps these files up to date, at its start and on
+every reload:
+
+| File in `/etc/systemd/system` | Effect |
+|---|---|
+| `nordvpnd.service.d/app-listener.conf` | Starts after the daemon; systemd stops it before the daemon, on `stop`, `restart` and `update` |
+| `nordvpnd-killswitch.service.d/app-listener.conf` | Starts after the daemon |
+| `app-listener-daemon.service.wants/nordvpnd.service` | Starts again with the daemon. Only while the service is enabled: `systemctl disable nordvpnd` removes it |
+
+The kill switch runs before the network comes up, so at boot the network waits for the unlock too.
+Without this the kill switch would fail and leave the boot unprotected. It is an ordering only: if
+the daemon fails to start, the service and the network still start. Removing the section, or
+`uninstall`, removes the files.
+
+`install`, `install catalog diff` and `delete`, `config record` and `uninstall` stop such a service
+while they encrypt or decrypt its folder, then start it again.
+
+For a service of your own in a section you wrote, add the same drop-in with
+`sudo systemctl edit <service>`:
+
+```ini
+[Unit]
+After=app-listener-daemon.service
+PartOf=app-listener-daemon.service
+```
+
 ### Runtime sections at login
 
 A [runtime section](config-reference.md#runtime) guards a directory in `/run/user/<uid>`,
@@ -171,7 +202,7 @@ daemon: /home/alice/.config/discord is still unlocked: waiting for Discord (pid 
 `lsof` and `fuser` can't tell you: the guard hides a protected app's open files from root. The
 same list is in `/run/app-listener-daemon.lockdown` (root-only, removed when the lockdown ends),
 which `install`, `install catalog refresh` and the GUI's Daemon page relay while they wait for the
-stop. Close the app and the stop finishes.
+stop. A catalog service that lives in the vault is [stopped first](#services-that-live-in-a-vault). Close the app and the stop finishes.
 
 The daemon itself never counts: it lets go of what it holds inside a vault (the confined
 `chrome_crashpad_handler` Discord keeps in its own profile) before locking it, still guarded. A

@@ -1339,6 +1339,37 @@ func TestCatalogSteamDebugInputs(t *testing.T) {
 	}
 }
 
+// Only the sign-in folder: the games' Wine prefixes sit beside it, and Wine or WebKit's shared
+// network process on the whitelist would hand the token to any program.
+func TestCatalogEpicGames(t *testing.T) {
+	bins := []string{"/usr/bin/EpicGamesLauncher", "/usr/lib/epic-games-launcher/bin/EpicGamesLauncher"}
+	e, secret := catalogEntry(t, "Epic Games Launcher"), catalogEntry(t, "Epic Games Launcher token (keyring)")
+	if !slices.Equal(e.RelPaths, []string{".local/share/com.epicgames.eglv2/auth"}) {
+		t.Errorf("guards %v", e.RelPaths)
+	}
+	for _, c := range []CandidateDir{e, secret} {
+		if got := slices.Sorted(maps.Keys(c.Whitelist)); !slices.Equal(got, bins) {
+			t.Errorf("%s whitelists %v, want %v", c.Name, got, bins)
+		}
+	}
+	if !slices.Equal(secret.SecretMatches, []string{"service=com.epicgames.eglv2.*"}) {
+		t.Errorf("keyring items: %v", secret.SecretMatches)
+	}
+	rules := CatalogLaunchRules("EpicGamesLauncher")
+	for _, f := range []string{"-debugtools", "-debugtoolsaccess"} {
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
+			return slices.Equal(r.Words, []string{f}) && r.EitherDash && r.FoldCase && !r.Warn
+		}) {
+			t.Errorf("%s is not refused: %v", f, rules)
+		}
+	}
+	for _, env := range []string{"EGL_DEBUG_TOOLS", "WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER", "HOME", "XDG_DATA_HOME"} {
+		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Env == env && !r.Warn }) {
+			t.Errorf("%s is not refused: %v", env, rules)
+		}
+	}
+}
+
 // Steam's own programs run in a container it builds in a user namespace; nothing else that prints a
 // secret may share the exemption, which goes by basename.
 func TestCatalogOwnMountsIsSteamsOnly(t *testing.T) {
@@ -1508,15 +1539,18 @@ func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
 	}
 }
 
-// Electron apps abort when their crash handler can't open its --database (<userData>/Crashpad):
-// each VS Code family entry scopes its handler to that subtree alone, never its whole location.
-func TestCatalogVSCodeFamilyScopesCrashpadHandler(t *testing.T) {
+// Chromium-based apps abort when their crash handler can't open its --database: each entry guarding a
+// whole profile scopes its handler to that subtree alone, never its whole location.
+func TestCatalogScopesCrashpadHandler(t *testing.T) {
 	want := map[string][]string{
 		"VS Code config":          {".config/Code/Crashpad"},
 		"VS Code Insiders config": {".config/Code - Insiders/Crashpad"},
 		"VSCodium config":         {".config/VSCodium/Crashpad"},
 		"Antigravity":             {".config/Antigravity/Crashpad", ".config/antigravity/Crashpad"},
 		"Antigravity IDE":         {".config/Antigravity IDE/Crashpad"},
+		"Google Chrome profile":   {".config/google-chrome/Crash Reports"},
+		"Chromium profile":        {".config/chromium/Crash Reports"},
+		"Brave profile":           {".config/BraveSoftware/Brave-Browser/Crash Reports"},
 	}
 	for _, entry := range Catalog {
 		rels, ok := want[entry.Name]

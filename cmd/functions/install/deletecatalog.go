@@ -51,9 +51,18 @@ func runDeleteCatalog() error {
 	if err != nil || !proceed {
 		return err
 	}
+	var paused systemd.ServicePause
+	defer paused.Resume()
+	if stopErr := paused.Stop(plan.roots()...); stopErr != nil {
+		return stopErr
+	}
 	next, err := applyCatalogDelete(vault, plan)
 	if err != nil {
 		return err
+	}
+	// The daemon may not be started again below: a service it no longer guards must not wait for it.
+	if err := systemd.SyncServices(next); err != nil {
+		log.Warnf("%v (the daemon retries at its start)", err)
 	}
 	// daemon.conf is written: a failed cleanup only leaves metadata behind, never a reason to skip
 	// offering the start.

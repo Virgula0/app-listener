@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/sys/unix"
 
@@ -115,6 +116,48 @@ func (s *guardUnitTest) TestCommMatchesGuardedBinary() {
 
 	// empty whitelist never matches
 	s.Require().False(commMatchesGuardedBinary("Discord", nil))
+}
+
+// A program under its own name (an unlisted lsof beside the listed one) spoofs nothing: it is named
+// once per inode, and never when it is the listed file reached by another path.
+func (s *guardUnitTest) TestCheckCommSpoofNamesake() {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	exe, err := os.Readlink("/proc/self/exe")
+	s.Require().NoError(err)
+	comm := truncComm(filepath.Base(exe))
+	listed := filepath.Join(s.T().TempDir(), filepath.Base(exe))
+	s.Require().NoError(os.WriteFile(listed, []byte("other"), 0o755))
+	ev := &GuardEvent{PID: uint32(os.Getpid()), Comm: comm, Blocked: true}
+
+	g := &Guard{binaries: []BinaryEntry{{Path: listed}}}
+	for range 3 {
+		g.checkCommSpoof(ev)
+	}
+	s.Require().Len(hook.AllEntries(), 1)
+	s.Require().Contains(hook.LastEntry().Message, "different file than the listed "+listed)
+	s.Require().NotContains(hook.LastEntry().Message, "spoofed")
+
+	hook.Reset()
+	s.Require().NoError(os.Remove(listed))
+	if err := os.Link(exe, listed); err != nil {
+		s.T().Skipf("cannot hard-link the test binary: %v", err)
+	}
+	(&Guard{binaries: []BinaryEntry{{Path: listed}}}).checkCommSpoof(ev)
+	s.Require().Empty(hook.AllEntries(), "the listed inode under another path")
+
+	(&Guard{binaries: []BinaryEntry{{Path: "/usr/bin/Discord"}}}).checkCommSpoof(
+		&GuardEvent{PID: uint32(os.Getpid()), Comm: "Discord", Blocked: true})
+	s.Require().Contains(hook.LastEntry().Message, "spoofed comm", "a borrowed name still warns")
+}
+
+func (s *guardUnitTest) TestSeenKeysIsBounded() {
+	var k seenKeys
+	for i := range uint64(maxNamesakes * 3) {
+		s.Require().True(k.firstTime(GuardInodeKey{Ino: i + 1}))
+		s.Require().LessOrEqual(len(k.seen), maxNamesakes)
+	}
+	s.Require().False(k.firstTime(GuardInodeKey{Ino: maxNamesakes * 3}))
 }
 
 func (s *guardUnitTest) TestEventMaskOpenImplied() {

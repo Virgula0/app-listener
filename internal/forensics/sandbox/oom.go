@@ -1,12 +1,14 @@
 package sandbox
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
+
+	log "github.com/sirupsen/logrus"
+
+	"github.com/Virgula0/app-listener/internal/systemdbus"
 )
 
 // daemonUnit is the unit whose cgroup the workers share.
@@ -21,11 +23,11 @@ func checkOOMPolicy() error {
 		return fmt.Errorf("reading this process's cgroup: %w", err)
 	}
 	return survivesWorkerOOM(string(cgroup), func(unit string) string {
-		out, err := exec.CommandContext(context.Background(), "systemctl", "show", "-p", "OOMPolicy", "--value", unit).Output()
+		policy, err := systemdbus.OOMPolicy(unit)
 		if err != nil {
-			return ""
+			log.Warnf("%v", err)
 		}
-		return string(out)
+		return policy // "" refuses the worker
 	})
 }
 

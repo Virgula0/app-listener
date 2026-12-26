@@ -15,12 +15,12 @@ each, and offers the ones that exist on your host. It covers, among others:
 - **Password managers:** pass, gopass, Bitwarden (and its CLI), 1Password, KeePassXC, GNOME keyring, KDE Wallet
 - **Browsers:** Firefox, Chrome, Chromium, Brave (see the [`file://` block](installation.md#browser-file-block)
   facultative: without it a browser can be handed a `file://` URL of its own profile)
-- **Messaging and apps:** Discord, Telegram, Signal, Element, Steam
+- **Messaging and apps:** Discord, Telegram, Signal, Element, Steam, Epic Games Launcher
 - **VPNs:** NordVPN, Mullvad, ProtonVPN, WireGuard
 - **Crypto wallets:** Monero, Electrum, Sparrow, Wasabi, Ledger Live,
   Trezor Suite, Exodus, geth
-- **Keyring items** ([secret scopes](config-reference.md#secret-name)): the `gh`, Codex
-  and Antigravity CLI tokens, `git`'s libsecret credentials and the Chrome and Chromium Safe Storage keys, plus gnome-keyring's
+- **Keyring items** ([secret scopes](config-reference.md#secret-name)): the `gh`, Codex,
+  Antigravity CLI and Epic Games Launcher tokens, `git`'s libsecret credentials and the Chrome and Chromium Safe Storage keys, plus gnome-keyring's
   sockets as a runtime section. Offered when gnome-keyring and one of the binaries are installed.
 - **Loopback services** ([port sections](config-reference.md#port-tcpn)): the `adb` server, the
   Ollama API, `opencode serve`. Offered when one of their binaries is installed.
@@ -54,8 +54,8 @@ file name, from the rule against a mount namespace a user made: its client runs 
   default, so their entry protects only the files: `gh`, Copilot CLI, Gemini CLI, JetBrains IDEs, Zed,
   ProtonVPN, and anything stored in the GNOME keyring or KDE Wallet. Any of your programs can ask
   the keyring ([Secrets served over IPC](limitations.md#secrets-served-over-ipc)) unless a secret
-  scope covers the item: the catalog has scopes for `gh`, Codex, the Antigravity CLI, git and
-  Chromium browsers only, on gnome-keyring. Codex's keyring mode also caches its token in the
+  scope covers the item: the catalog has scopes for `gh`, Codex, the Antigravity CLI, the
+  Epic Games Launcher, git and Chromium browsers only, on gnome-keyring. Codex's keyring mode also caches its token in the
   session's kernel keyring, which no scope covers: keep `cli_auth_credentials_store = "file"` (the
   default) and the guarded `auth.json`. `install catalog refresh` leaves secret sections as written. The installer
   says when `gh` could keep the token in its guarded file instead
@@ -131,13 +131,16 @@ file name, from the rule against a mount namespace a user made: its client runs 
   they are guarded from the start. `pi install` then fails while the daemon runs: npm and git write
   the package, and they are not pi. A section written by an older installer lacks these `watch:`
   lines: add them with `sudo app-listener edit-protected config`.
-- **Electron crash handlers.** VS Code, VSCodium and Antigravity won't start when their
-  `chrome_crashpad_handler` can't open its database, `Crashpad` inside the guarded profile. The
-  catalog whitelists the handler on that directory alone
-  ([`scoped_binary`](config-reference.md#scoped_binary)). The installer and the daemon's own
-  catalog refresh create `Crashpad` when missing: the handler can't create it in the guarded
-  profile. A section written by an older installer gets the line at the next
-  `install catalog refresh`, if `Crashpad` exists.
+- **Chromium crash handlers.** Brave, Chrome, Chromium, VS Code, VSCodium and Antigravity won't start
+  when their `chrome_crashpad_handler` can't open its database inside the guarded profile: `Crash
+  Reports` for the browsers, `Crashpad` for the others. The catalog whitelists the handler on that
+  directory alone ([`scoped_binary`](config-reference.md#scoped_binary)). The installer and the
+  daemon's own catalog refresh create it when missing: the handler can't create it in the guarded
+  profile. A section written by an older installer gets the line at the daemon's next
+  refresh, or at `install catalog refresh` if the directory exists.
+- **NordVPN.** The entry covers a system service, so systemd starts it after the daemon and stops it
+  before ([Services that live in a vault](daemon.md#services-that-live-in-a-vault)). At boot its kill
+  switch, and the network behind it, wait for the daemon to unlock the folder.
 - **Copilot CLI `/ide`.** The VS Code Copilot extension writes lock files to `~/.copilot/ide`.
   Whitelist the VS Code binary on `~/.copilot` for that integration.
 - **Other clients of a guarded port.** A port entry whitelists the service and its own client: a
@@ -154,7 +157,8 @@ To add catalog directories that appeared after you installed (a newly installed 
 ## Catalog refresh
 
 The daemon keeps the catalog whitelists current by itself. It watches the catalog's directories
-(inotify, as a hint only) and re-expands the catalog whitelists at startup, whenever a binary
+(inotify, as a hint only; for a pattern with several `*`, the existing directories at each level too, up
+to 256) and re-expands the catalog whitelists at startup, whenever a binary
 is written below a catalog pattern, and whenever a match of a home pattern is deleted or moved
 away (below the pattern's last component, only one holding a path of the running config), with
 the same rules as `install catalog refresh`,
@@ -252,6 +256,15 @@ GE-Proton.
 dirs refuse, so the daemon runs it sandboxed and commits only what it validates (see
 [App maintainers](daemon.md#app-maintainers-steam-runtime-updates)). It is a reserved name too:
 only Steam's binaries may write it.
+
+The Epic Games Launcher entry covers the native Linux launcher installed as a package: Epic's `.deb`
+or the AUR's `epic-games-launcher-bin`. It guards `~/.local/share/com.epicgames.eglv2/auth`, where
+the launcher keeps your session, and the key that seals it, when no keyring runs; with gnome-keyring
+a secret scope covers the same session. The rest of that folder holds no login, and Proton and the
+games' prefixes live there, so games start as before. The AppImage can't be protected: it runs from a
+FUSE mount your own user makes, so any program can present the launcher's inode with other code, and
+root can't open the file to check it. With `auth` guarded, the AppImage is refused its own session:
+install the package instead.
 
 There is no npm entry: npm runs as `node`, and whitelisting `node` would let `node -e` read the
 tree.

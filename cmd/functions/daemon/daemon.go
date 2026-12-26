@@ -341,12 +341,15 @@ func recordPinState(pin pinCfg) {
 func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cfg *daemonconfig.Config, vault *fscrypt.Vault,
 	pin pinCfg, control *controlManager, trust *trustManager, login *loginServer) (reload, stop func()) {
 	keeper := startMaintainers(d, trust, cfg)
+	services := &serviceSync{}
+	services.setConfig(cfg)
 	var refresher *catalogRefresher
 	reloadCfg := makeReloadHandler(d, configPath, vault, pin, control, trust, trust.vet, func(next *daemonconfig.Config) {
 		if refresher != nil {
 			refresher.setConfig(next)
 		}
 		keeper.setConfig(next)
+		services.setConfig(next)
 		login.setConfig(next)
 	})
 	reload = func() { _, _ = reloadCfg() }

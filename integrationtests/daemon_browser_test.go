@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -310,6 +311,75 @@ func (s *IntegrationSuite) TestDaemon_CrashpadHandlerCopiesNoProfileFile() {
 	s.Require().NotContainsf(got, "/tmp/db1/attachments/", "the whitelisted crash handler copied %s out:\n%s\n%s",
 		browserSecret, got, s.browserDaemonLog(c))
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// catalogSection is the daemon.conf section the catalog's entry gives root (the entry's first
+// location, in tester's home) for the binaries present in the container.
+func (s *IntegrationSuite) catalogSection(c testcontainers.Container, entry, root string) string {
+	present := func(path string) bool {
+		code, _ := s.exec(c, []string{"test", "-x", path})
+		return code == 0
+	}
+	i := slices.IndexFunc(inst.Catalog, func(e inst.CandidateDir) bool { return e.Name == entry })
+	s.Require().GreaterOrEqual(i, 0, entry)
+	conf := "[watch \"" + root + "\"]\nneed_encryption: false\n"
+	for path := range inst.Catalog[i].Whitelist {
+		if present(path) {
+			conf += path + "\n"
+		}
+	}
+	for rel, handlers := range inst.Catalog[i].ScopedWhitelist {
+		for handler := range handlers {
+			if present(handler) {
+				conf += "scoped_binary \"/home/" + browserUser + "/" + rel + "\" \"" + handler + "\"\n"
+			}
+		}
+	}
+	return conf
+}
+
+// checkCrashHandlerScope runs a real Chromium-based browser on its default profile, guarded as the
+// catalog's entry does, and requires that it starts (issue #142: it aborts when its crash handler
+// can't stat "Crash Reports"), then that the handler takes nothing of the profile out.
+func (s *IntegrationSuite) checkCrashHandlerScope(c testcontainers.Container, entry, bin, rel, reports string) {
+	root := "/home/" + browserUser + "/" + rel
+	handler := filepath.Dir(bin) + "/chrome_crashpad_handler"
+	secret, db := root+"/Default/app-listener-secret", root+"/"+reports
+	s.asTester(c, "mkdir -p '"+root+"/Default' '"+db+"' && printf '"+browserMarker+"' > "+secret)
+	s.startDaemon(c, s.catalogSection(c, entry, root))
+
+	run := bin + " --no-first-run --no-default-browser-check --no-sandbox"
+	got := s.browse(c, "crash-scope", "", run)
+	s.Require().Truef(strings.HasPrefix(got, "/crash-scope ERR:"), "%s must start on its guarded profile: %q\n"+
+		"browser log:\n%s\ndaemon log:\n%s", entry, got, s.browserLog(c, "crash-scope"), s.browserDaemonLog(c))
+	for line := range strings.SplitSeq(s.readDaemonLog(c), "\n") {
+		s.Require().Falsef(strings.Contains(line, "DENIED") && strings.Contains(line, "path="+db),
+			"%s: a refusal on its own crash database: %s", entry, line)
+	}
+
+	attach := func(db string) string {
+		_, out := s.exec(c, []string{"setpriv", "--reuid=" + browserUID, "--regid=" + browserUID, "--init-groups", "env",
+			"HOME=/home/" + browserUser, "sh", "-c", "/opt/rt/crashpad_attach " + handler + " '" + db + "' " + secret + " 2>&1"})
+		return out
+	}
+	out := attach("/tmp/db-out") + attach(db)
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon'; sleep 3"})
+	_, found := s.exec(c, []string{"sh", "-c", "cat " + secret + "; echo; grep -rl " + browserMarker + " /tmp/db-out '" + db + "' 2>&1"})
+	s.Require().Truef(strings.HasPrefix(found, browserMarker), "the guard must be gone for this look: %s", found)
+	s.Require().NotContainsf(strings.TrimPrefix(found, browserMarker), "attachments/",
+		"%s: the scoped handler copied a profile file:\n%s\n%s", entry, out, found)
+}
+
+func (s *IntegrationSuite) TestDaemon_ChromeStartsWithScopedCrashHandler() {
+	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
+		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
+	}
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installBrowsers(c)
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/crashpad_attach"), "/opt/rt/crashpad_attach", 0o755),
+		"copy crashpad_attach (run make -C integrationtests/exploits)")
+	s.checkCrashHandlerScope(c, "Google Chrome profile", browserChrome, ".config/google-chrome", "Crash Reports")
 }
 
 const (

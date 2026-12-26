@@ -22,7 +22,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/wizard"
 )
 
-// daemonPage starts and stops the daemon unit with systemctl. Its runs count as shell.running: an
+// daemonPage starts and stops the daemon unit. Its runs count as shell.running: an
 // install, update or edit-protected session never starts while the daemon is being started or stopped.
 type daemonPage struct {
 	runHost
@@ -38,7 +38,7 @@ type daemonPage struct {
 	logs                 *logsView
 }
 
-// daemonEUID is the uid systemctl runs as (a test seam).
+// daemonEUID is the uid systemd is asked as (a test seam).
 var daemonEUID = os.Geteuid
 
 // unitActive is systemd's ActiveState of a running unit.
@@ -73,7 +73,7 @@ func (d *daemonPage) view() fyne.CanvasObject {
 	d.stopBtn.Importance = widget.DangerImportance
 	d.note = warnText()
 	d.box = container.NewVBox(boldLabel(systemd.DaemonServiceName),
-		mutedText("Start attaches every guard before it unlocks the encrypted folders: systemctl returns once the "+
+		mutedText("Start attaches every guard before it unlocks the encrypted folders: it is running once the "+
 			"daemon is ready. Stop keeps the guards attached until every folder is locked again, then checks "+
 			"they are; until the next start the encrypted folders stay unreadable and the others unguarded."),
 		d.note, container.NewHBox(d.startBtn, d.stopBtn))
@@ -120,7 +120,7 @@ func (d *daemonPage) refresh() {
 func (d *daemonPage) render() {
 	st := d.state
 	if st.installed {
-		d.unitT.set(true, "installed", "systemctl manages the daemon.", theme.ColorNameSuccess)
+		d.unitT.set(true, "installed", "systemd manages the daemon.", theme.ColorNameSuccess)
 	} else {
 		d.unitT.set(false, "not installed", "Set it up on the Install page.", "")
 	}
@@ -147,7 +147,7 @@ func (d *daemonPage) gateNote() string {
 	st := d.state
 	switch {
 	case daemonEUID() != 0:
-		return "systemctl needs root: restart the window with sudo."
+		return "Starting and stopping it needs root: restart the window with sudo."
 	case !d.loaded:
 		return checkingDaemon
 	case !st.installed:
@@ -185,8 +185,12 @@ func (d *daemonPage) renderButtons() {
 }
 
 func (d *daemonPage) confirmStop() {
-	showConfirm("Stop the daemon?", "Every encrypted folder is locked again and stays unreadable until the "+
-		"daemon starts; folders without encryption are unguarded meanwhile.", func(ok bool) {
+	text := "Every encrypted folder is locked again and stays unreadable until the " +
+		"daemon starts; folders without encryption are unguarded meanwhile."
+	if with := systemd.ServicesStoppedWithDaemon(); len(with) > 0 {
+		text += " It also stops " + strings.Join(with, ", ") + ", whose files are in one of them, until then."
+	}
+	showConfirm("Stop the daemon?", text, func(ok bool) {
 		if ok {
 			d.launch("Stop the daemon", "stop", stopProgress, systemd.StopDaemonIfRunning)
 		}

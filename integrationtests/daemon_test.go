@@ -1770,24 +1770,15 @@ func (s *IntegrationSuite) TestDaemon_KillDuringUnlock_FileVault_NeverOrphansPla
 // D. Live catalog-refresh SIGHUP reload (whitelist change on an existing resource): the ordinary
 // reload race window, and a kill landing mid-reload.
 
-// installFakeSystemctl stubs /usr/local/bin/systemctl in the container. The images run no systemd
-// (the daemon is launched via nohup) but install's LIVE refresh path
-// (internal/systemd.IsDaemonActive / EnableAndVerify) shells out to systemctl. The stub covers what
-// that path calls: is-active/is-enabled report the daemon up (live gate passes, no
-// enable/start/restart branch), daemon-reload is a no-op, and reload delivers a real SIGHUP to the
-// daemon via its pid file, making the reload real and worth racing.
-func (s *IntegrationSuite) installFakeSystemctl(c testcontainers.Container) {
-	script := "#!/bin/sh\n" +
-		"case \"$1\" in\n" +
-		"  is-active) echo active; exit 0;;\n" +
-		"  is-enabled) echo enabled; exit 0;;\n" +
-		"  daemon-reload) exit 0;;\n" +
-		"  reload) kill -HUP \"$(cat /run/app-listener-daemon.pid 2>/dev/null)\" 2>/dev/null; exit 0;;\n" +
-		"  *) exit 0;;\n" +
-		"esac\n"
-	code, out := s.exec(c, []string{"sh", "-c",
-		fmt.Sprintf("cat > /usr/local/bin/systemctl <<'EOF'\n%sEOF\nchmod +x /usr/local/bin/systemctl", script)})
-	s.Require().Equalf(0, code, "installing fake systemctl stub: %s", out)
+// installFakeSystemd runs a stand-in for systemd in the container (fake_systemd). The images run none
+// (the daemon is launched via nohup) but install's LIVE refresh path (internal/systemd.IsDaemonActive
+// / EnableAndVerify) asks it over D-Bus: the daemon's unit is up and enabled, and a reload delivers a
+// real SIGHUP, worth racing.
+func (s *IntegrationSuite) installFakeSystemd(c testcontainers.Container) {
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, fakeSystemdAmd64Bin, "/opt/rt/fake_systemd", 0o755))
+	code, out := s.exec(c, []string{"sh", "-c", "(setsid nohup /opt/rt/fake_systemd >/tmp/fake_systemd.log 2>&1 &); " +
+		"for i in $(seq 50); do [ -S /run/systemd/private ] && exit 0; sleep 0.1; done; cat /tmp/fake_systemd.log; exit 1"})
+	s.Require().Equalf(0, code, "starting fake_systemd: %s", out)
 }
 
 // Exercises Reload's documented ordering (new guard attaches before the old detaches) for a
@@ -1805,7 +1796,7 @@ func (s *IntegrationSuite) installFakeSystemctl(c testcontainers.Container) {
 func (s *IntegrationSuite) TestDaemon_KillDuringReload_NoUnprotectedWindow() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const marker = "TOCTOU-RELOAD-SECRET-7F31"
 	const resourceB = "/etc/wireguard/secret.conf"

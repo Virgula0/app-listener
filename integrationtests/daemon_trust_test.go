@@ -671,7 +671,7 @@ func (s *IntegrationSuite) awaitFile(c testcontainers.Container, path string, ti
 func (s *IntegrationSuite) TestDaemon_Bypass_CatalogRefreshInjectsThroughMatchedName() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		marker   = "TOP-SECRET-CONF-INJECT-6D0F"
@@ -735,7 +735,7 @@ need_encryption: false
 func (s *IntegrationSuite) TestDaemon_Bypass_CatalogRefreshFollowsPlantedSymlink() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		discordMarker = "TOP-SECRET-DISCORD-TOKEN-3B8D"
@@ -1121,7 +1121,7 @@ func (s *IntegrationSuite) TestDaemon_Bypass_BunTmpdirPlantedBeforeReservation()
 func (s *IntegrationSuite) TestDaemon_Bypass_CatalogRefreshAdoptsPlantedLibDir() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		helper  = steamDir + "/ubuntu12_64/steamwebhelper"
@@ -1301,7 +1301,7 @@ need_encryption: false
 func (s *IntegrationSuite) TestDaemon_GolandHomeInstallIsReadOnly() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		goland    = "/root/.goland"
@@ -1347,7 +1347,7 @@ func (s *IntegrationSuite) TestDaemon_GolandHomeInstallIsReadOnly() {
 func (s *IntegrationSuite) TestDaemon_AntigravityExtensionsAreReadOnly() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		app = "/usr/share/antigravity/antigravity"
@@ -1393,7 +1393,7 @@ func (s *IntegrationSuite) TestDaemon_AntigravityExtensionsAreReadOnly() {
 func (s *IntegrationSuite) TestDaemon_JetBrainsActionScriptIsReserved() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		launcher = "/opt/idea/bin/idea"
@@ -1490,7 +1490,7 @@ func (s *IntegrationSuite) jetbrainsActionScriptRedirects(c testcontainers.Conta
 func (s *IntegrationSuite) TestDaemon_JetBrainsAnchoredRootPlantedBeforeReload() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		launcher = "/opt/idea/bin/idea"

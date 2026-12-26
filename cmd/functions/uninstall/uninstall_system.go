@@ -16,6 +16,7 @@ import (
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/safeio"
 	"github.com/Virgula0/app-listener/internal/systemd"
+	"github.com/Virgula0/app-listener/internal/systemdbus"
 	"github.com/Virgula0/app-listener/internal/wizard"
 )
 
@@ -26,8 +27,8 @@ import (
 // and only removeMasterKey deletes it.
 func revertSystemFiles(keepGUI bool) error {
 	for _, unit := range []string{systemd.DaemonServiceName, systemd.CatalogRefreshServiceName} {
-		if err := systemd.RunCmd("systemctl", "disable", unit); err != nil {
-			log.Warnf("systemctl disable %s failed: %v", unit, err)
+		if err := systemdbus.Disable(unit); err != nil {
+			log.Warnf("%v", err)
 		}
 	}
 
@@ -60,6 +61,9 @@ func revertSystemFiles(keepGUI bool) error {
 		removed++
 	}
 
+	if err := systemd.SyncServices(nil); err != nil {
+		return err
+	}
 	dropped, err := removeSessionHooks()
 	if err != nil {
 		return err
@@ -74,8 +78,8 @@ func revertSystemFiles(keepGUI bool) error {
 		log.Infof("removed stale %s", editprotected.ControlSocket)
 	}
 
-	if err := systemd.RunCmd("systemctl", "daemon-reload"); err != nil {
-		return fmt.Errorf("systemctl daemon-reload: %w", err)
+	if err := systemdbus.DaemonReload(); err != nil {
+		return err
 	}
 	if removed == 0 {
 		log.Info("no installed daemon files found")

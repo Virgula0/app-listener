@@ -22,6 +22,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/guard"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/protected"
+	"github.com/Virgula0/app-listener/internal/systemd"
 	"github.com/Virgula0/app-listener/internal/wizard"
 )
 
@@ -111,7 +112,9 @@ func uninstallAll(req Request) error {
 	vault := fscrypt.New()
 
 	wizard.Stage("Decrypting")
-	stillEncrypted, err := decryptStep(vault)
+	var paused systemd.ServicePause
+	defer paused.Resume()
+	stillEncrypted, err := decryptStep(vault, &paused)
 	if err != nil {
 		return err
 	}
@@ -260,8 +263,9 @@ func confirmKeyDeletion(stillEncrypted []string) (bool, error) {
 
 // decryptStep scans for fscrypt-encrypted catalog dirs, verifies the master key against each, asks
 // per dir whether to decrypt permanently, decrypts the confirmed ones and cleans the fscrypt
-// metadata they orphan; it returns the dirs left encrypted. No-op when nothing is encrypted.
-func decryptStep(vault *fscrypt.Vault) ([]string, error) {
+// metadata they orphan; it returns the dirs left encrypted. No-op when nothing is encrypted. The
+// services using a decrypted dir are left in paused.
+func decryptStep(vault *fscrypt.Vault, paused *systemd.ServicePause) ([]string, error) {
 	encrypted, scanErr := protected.ScanEncryptedCatalogDirs(vault)
 	if scanErr != nil {
 		return nil, scanErr
@@ -277,6 +281,9 @@ func decryptStep(vault *fscrypt.Vault) ([]string, error) {
 		return nil, pickErr
 	}
 	kept := slices.DeleteFunc(slices.Clone(encrypted), func(p string) bool { return slices.Contains(toDecrypt, p) })
+	if err := paused.Stop(toDecrypt...); err != nil {
+		return nil, err
+	}
 	if decErr := decryptDirectories(vault, toDecrypt); decErr != nil {
 		return nil, decErr
 	}
