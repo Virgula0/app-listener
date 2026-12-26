@@ -81,7 +81,9 @@ func (p *updatePage) view() fyne.CanvasObject {
 		container.NewGridWithColumns(3, p.installedT.card, p.daemonT.card, p.latestT.card),
 		sectionTitle("SOURCE"),
 		p.sourceCard(),
-		sectionTitle("WHAT HAPPENS"),
+		sectionTitle("APP CATALOG"),
+		p.s.catalog.view(),
+		sectionTitle("WHAT HAPPENS TO THE BINARY"),
 		newPanel(mutedText("1. The release's headless asset for this architecture is downloaded with its sha256 "+
 			"checksum and Ed25519 signature. The signature, the checksum and the GitHub digest are verified, "+
 			"and a failed check stops the update.\n"+

@@ -56,6 +56,8 @@ func probeWorker() int {
 	case "probe":
 		spawnThreads(8)
 		reply = probe()
+	case "probenet":
+		reply = probeNet()
 	case "crash":
 		_ = out.Close() // the parent sees EOF before the cause is written
 		time.Sleep(100 * time.Millisecond)
@@ -136,6 +138,22 @@ func probe() map[string]syscall.Errno {
 	}
 	r["fork"] = forkErrno()
 	return r
+}
+
+// probeNet is probe for RoleFetch, which no filter stops: only what is safe to get through.
+func probeNet() map[string]syscall.Errno {
+	p, _ := unix.BytePtrFromString("/")
+	return map[string]syscall.Errno{
+		"open_passwd": openErrno("/etc/passwd", unix.O_RDONLY),
+		"open_shadow": openErrno("/etc/shadow", unix.O_RDONLY),
+		"open_exe":    openErrno("/proc/1/mem", unix.O_RDONLY),
+		"create":      openErrno("/x", unix.O_CREAT|unix.O_WRONLY),
+		"setuid":      raw(unix.SYS_SETUID, 0),
+		"mount":       raw(unix.SYS_MOUNT, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(p)), 0, unix.MS_BIND, 0, 0),
+		"bpf":         raw(unix.SYS_BPF, 0, 0, 0),
+		"socket_inet": raw(unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_STREAM, 0),
+		"kill_parent": raw(unix.SYS_KILL, uintptr(unix.Getppid()), 0),
+	}
 }
 
 type jailHarness struct {
@@ -247,6 +265,35 @@ func (s *jailHarness) unprivileged(role string) {
 }
 
 const zeroCaps = "0000000000000000"
+
+// The download worker keeps the network and what any user may read, and nothing of root's.
+func (s *jailHarness) TestFetchKeepsOnlyTheNetwork() {
+	var e map[string]syscall.Errno
+	w := s.askRole(RoleFetch, "probenet", &e)
+	dir := fmt.Sprintf("/proc/%d", w.cmd.Process.Pid)
+	tasks, err := filepath.Glob(dir + "/task/*/status")
+	s.Require().NoError(err)
+	for _, p := range tasks {
+		st, err := statusOf(p)
+		s.Require().NoError(err)
+		for k, want := range map[string]string{"Uid": "65534 65534 65534 65534", "Gid": "65534 65534 65534 65534",
+			"Groups": "", "CapInh": zeroCaps, "CapPrm": zeroCaps, "CapEff": zeroCaps, "CapAmb": zeroCaps, "NoNewPrivs": "1"} {
+			s.Equalf(want, st[k], "%s of %s", k, p)
+		}
+	}
+	for ns, shared := range map[string]bool{"net": true, "mnt": false, "ipc": false, "pid": false} {
+		mine, err := os.Readlink("/proc/self/ns/" + ns)
+		s.Require().NoError(err)
+		theirs, err := os.Readlink(dir + "/ns/" + ns)
+		s.Require().NoError(err)
+		s.Equalf(shared, mine == theirs, "the %s namespace", ns)
+	}
+	s.Zero(e["open_passwd"], "it resolves names and checks certificates from /etc")
+	s.Zero(e["socket_inet"], "no network")
+	for _, op := range []string{"open_shadow", "open_exe", "create", "setuid", "mount", "bpf"} {
+		s.NotZerof(e[op], "%s worked", op)
+	}
+}
 
 // Out of memory or CPU, the worker goes before the daemon that enforces the guards.
 func (s *jailHarness) TestYieldsToTheDaemon() {

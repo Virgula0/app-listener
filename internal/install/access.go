@@ -27,7 +27,8 @@ func reordered(prev, next *Catalog, was map[string]bool, path string, users []Us
 
 // AccessChanges lists what next allows on this host that prev did not, one line each: empty means
 // next only restricts, or only touches apps cfg doesn't guard. It compares the catalogs, not the
-// configs they produce: a pattern for a program not installed yet would be admitted later, unasked.
+// configs they produce: a pattern for a program not installed yet would be admitted later, unasked. users
+// are all of ListAccounts: a section in a home not mounted now counts too.
 func AccessChanges(prev, next *Catalog, cfg *daemonconfig.Config, users []User) []string {
 	var out []string
 	guarded := map[string]bool{}
@@ -59,6 +60,8 @@ func AccessChanges(prev, next *Catalog, cfg *daemonconfig.Config, users []User) 
 	// By the section's path suffix, whichever entry it is.
 	for _, path := range sectionPaths(cfg) {
 		out = append(out, uncovered(next.AgentSocketsIn(path), prev.AgentSocketsIn(path), "ssh may hand its keys to %s")...)
+		// The section's connections are held to agents while the catalog names a socket (WithAgentSockets).
+		out = append(out, uncovered(prev.AgentSocketsIn(path), next.AgentSocketsIn(path), "%s is no longer only for ssh agents")...)
 	}
 	return append(out, launchChanges(prev, next)...)
 }
@@ -78,7 +81,7 @@ func entryChanges(old, cur *CandidateDir) []string {
 }
 
 func sectionPaths(cfg *daemonconfig.Config) []string {
-	paths := slices.Clone(cfg.RuntimePaths)
+	paths := slices.Concat(cfg.RuntimePaths, cfg.Absent)
 	for i := range cfg.Resources {
 		paths = append(paths, cfg.Resources[i].Path, cfg.Resources[i].EncryptionRootOrPath())
 	}
@@ -142,9 +145,8 @@ var accessRules = map[string]func(old, cur *CandidateDir) []string{
 		return out
 	},
 	"lib_dir_writers": func(old, cur *CandidateDir) []string {
-		// A whitelisted binary writes the lib_dirs already.
-		had := slices.Concat(old.LibDirWriters, slices.Collect(maps.Keys(old.Whitelist)))
-		return uncovered(cur.LibDirWriters, had, "%s may write its libraries")
+		// Not the whitelist's: a line with an event list writes no lib_dir.
+		return uncovered(cur.LibDirWriters, old.LibDirWriters, "%s may write its libraries")
 	},
 	"retired": func(old, cur *CandidateDir) []string {
 		return uncovered(old.Retired, cur.Retired, "%s is no longer refused")

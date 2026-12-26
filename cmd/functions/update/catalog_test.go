@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Virgula0/app-listener/internal/binledger"
 	"github.com/Virgula0/app-listener/internal/catalog"
@@ -21,42 +20,23 @@ func catalogLedger(t *testing.T) *binledger.Ledger {
 	return l
 }
 
-func TestAwaitCatalog(t *testing.T) {
-	const v = "1.99.0"
-	for name, c := range map[string]struct {
-		daemon func(*binledger.Ledger) error
-		want   string // in the error; "" = applied
-	}{
-		"applied": {func(l *binledger.Ledger) error {
-			if err := l.ActivateCatalog(v); err != nil {
-				return err
-			}
-			return l.SettleCatalog(v)
-		}, ""},
-		"stored, not granted yet": {func(l *binledger.Ledger) error { return l.ActivateCatalog(v) }, "not applied yet"},
-		"refused":                 {func(l *binledger.Ledger) error { return l.RejectCatalog(v, "", "bad rules") }, "bad rules"},
-		"waits":                   {func(l *binledger.Ledger) error { return l.NoteCatalog(v, "unloaded edit") }, "unloaded edit"},
-		"no answer":               {func(*binledger.Ledger) error { return nil }, "not applied yet"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			l := catalogLedger(t)
-			b := &catalog.Bundle{Version: v, Index: []byte("i"), Signature: []byte("s"), Catalog: []byte("c")}
-			if err := l.ApproveCatalog(b, false); err != nil {
-				t.Fatal(err)
-			}
-			if err := c.daemon(l); err != nil {
-				t.Fatal(err)
-			}
-			var out strings.Builder
-			err := awaitCatalog(&out, l, v, time.Millisecond)
-			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
-				t.Errorf("err = %v, want %q", err, c.want)
-			}
-			out.Reset()
-			if err := catalogStatus(&out, l, inst.Embedded()); err != nil || !strings.Contains(out.String(), "Last check: never") {
-				t.Errorf("status %q, %v", out.String(), err)
-			}
-		})
+func TestCatalogStatusSaysWhatWaits(t *testing.T) {
+	l := catalogLedger(t)
+	b := &catalog.Bundle{Version: "1.99.0", Index: []byte("i"), Signature: []byte("s"), Catalog: []byte("c")}
+	if _, err := l.StageCatalog(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.NoteCatalog(b.Version, "it allows 2 more"); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := catalogStatus(&out, l, inst.Embedded()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"staged:     1.99.0 (it allows 2 more)", "Last check: never"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
 	}
 }
 

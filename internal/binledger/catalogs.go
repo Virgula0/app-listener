@@ -16,6 +16,9 @@ type CatalogState string
 const (
 	CatalogActive   CatalogState = "active"
 	CatalogPrevious CatalogState = "previous"
+	// CatalogStaged was found by the daemon's own check: it waits for the operator, or for the daemon
+	// to find that it gives no program access here.
+	CatalogStaged CatalogState = "staged"
 	// CatalogApproved waits for the daemon, which makes it active (ActivateCatalog) or rejects it.
 	CatalogApproved CatalogState = "approved"
 	CatalogRejected CatalogState = "rejected"
@@ -27,7 +30,7 @@ type StoredCatalog struct {
 	State CatalogState
 	// Rollback: the operator asked to go back to it, so it may be older than the active one.
 	Rollback bool
-	// Note is why it was rejected, or why an approved one is still waiting.
+	// Note is why it was rejected, or what a staged or approved one is waiting for.
 	Note      string
 	UpdatedAt time.Time
 }
@@ -110,17 +113,34 @@ func (l *Ledger) ApproveCatalog(b *catalog.Bundle, rollback bool) error {
 	})
 }
 
+// StageCatalog keeps b until someone approves it, in place of any other staged one. False: b is stored
+// in another state already (in use, approved, or rejected on this host), which stays.
+func (l *Ledger) StageCatalog(b *catalog.Bundle) (bool, error) {
+	err := l.inTx(func(exec func(string, ...any) error) error {
+		if err := exec(`DELETE FROM catalogs WHERE state = 'staged' AND version <> ?`, b.Version); err != nil {
+			return err
+		}
+		return exec(`INSERT INTO catalogs (version, state, index_json, signature, catalog, updated_at)
+			VALUES (?, 'staged', ?, ?, ?, ?) ON CONFLICT (version) DO NOTHING`, b.Version, b.Index, b.Signature, b.Catalog, time.Now().Unix())
+	})
+	if err != nil {
+		return false, err
+	}
+	c, err := l.CatalogIn(CatalogStaged)
+	return c != nil && c.Version == b.Version, err
+}
+
 // ErrCatalogNotApproved: another command replaced or removed the approved catalog meanwhile.
 var ErrCatalogNotApproved = errors.New("the catalog is not approved any more")
 
-// ActivateCatalog makes the approved version the active one. What it replaces becomes the only
+// ActivateCatalog makes version, approved or staged, the active one. What it replaces becomes the only
 // previous one, or is rejected when the operator rolled back from it.
 func (l *Ledger) ActivateCatalog(version string) error {
-	c, err := l.CatalogIn(CatalogApproved)
+	c, err := l.waiting(version)
 	if err != nil {
 		return err
 	}
-	if c == nil || c.Version != version {
+	if c == nil {
 		return fmt.Errorf("%s: %w", version, ErrCatalogNotApproved)
 	}
 	now := time.Now().Unix()
@@ -139,6 +159,16 @@ func (l *Ledger) ActivateCatalog(version string) error {
 		}
 		return exec(`UPDATE catalogs SET state = 'active', rollback = 0, note = '', updated_at = ? WHERE version = ?`, now, version)
 	})
+}
+
+// waiting returns version while it is approved or staged, else nil.
+func (l *Ledger) waiting(version string) (*StoredCatalog, error) {
+	for _, state := range []CatalogState{CatalogApproved, CatalogStaged} {
+		if c, err := l.CatalogIn(state); err != nil || c != nil && c.Version == version {
+			return c, err
+		}
+	}
+	return nil, nil
 }
 
 // RejectCatalog marks version as failed because of why. When it was the active one, prev (the version
@@ -160,9 +190,9 @@ func (l *Ledger) RejectCatalog(version, prev, why string) error {
 	})
 }
 
-// NoteCatalog records why the approved version still waits.
+// NoteCatalog records what the approved or staged version waits for.
 func (l *Ledger) NoteCatalog(version, note string) error {
-	_, err := l.db.ExecContext(context.Background(), `UPDATE catalogs SET note = ? WHERE version = ? AND state = 'approved'`, note, version)
+	_, err := l.db.ExecContext(context.Background(), `UPDATE catalogs SET note = ? WHERE version = ? AND state IN ('approved', 'staged')`, note, version)
 	return err
 }
 

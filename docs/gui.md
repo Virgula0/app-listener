@@ -67,7 +67,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Protected | `edit-protected`: edit, temporary access, daemon config, password. |
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
 | Forensics | `forensics analyze`, `findings ls`, `verdict`, `suggest`, `report finding` / `report dataset` and `model`: investigate the daemon's findings, train and load models. Datasets are started and removed from the command line. |
-| Update | `update`, from the stable or the pre-release channel. |
+| Update | `update`, from the stable or the pre-release channel, and `update catalog`. |
 | Install | `install`: the wizard and its subcommands. |
 | Daemon | Start or stop `app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
 
@@ -376,6 +376,19 @@ its old version until you restart it; the window's own executable is never copie
 without a desktop build for this architecture updates the daemon only and logs a warning. When the
 daemon is already the newest, **Update** only brings the desktop build to the daemon's version
 (with the option checked; nothing to do when it already is).
+
+**App catalog** is [`update catalog`](catalog.md#updating-the-catalog). It shows the catalog in use, what
+the daemon does with new ones, the last check, and a release that waits for your yes (which also puts the
+dot on **Update**).
+
+| Button | CLI equivalent |
+|---|---|
+| **Check** | `update catalog`: lists what the new release allows on this host, then **Use it** |
+| **Go back** (enabled while a downloaded catalog is in use) | `update catalog rollback` |
+
+The catalogs are in the sealed `binaries.db`, so the window runs the installed binary for all of it, as
+the [Trust](#trust) page does. A running daemon is reloaded, not restarted. No review starts during an
+open edit-protected session, which the reload would end.
 
 The run view, the close confirmation and the guard rule are the Install workspace's (below): no
 update starts while a guard runs in this window, nor while an installer run is in progress.

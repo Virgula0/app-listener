@@ -74,6 +74,8 @@ func TestAccessChanges(t *testing.T) {
 		"name reserved":          {aws, obj{"reserved_names": []string{"%HOME%/.aws-in/a", "%HOME%/.aws-in/b"}}, ""},
 		"name released":          {aws, obj{"reserved_names": nil}, "any program may write %HOME%/.aws-in/a"},
 		"library writer added":   {aws, obj{"lib_dir_writers": []string{"/usr/bin/w", "/usr/bin/w2"}}, "/usr/bin/w2 may write its libraries"},
+		"library writer of READ,WRITE": {aws, obj{"lib_dir_writers": []string{"/usr/bin/w", "/usr/bin/aws"}},
+			"/usr/bin/aws may write its libraries"},
 		"library writer dropped": {aws, obj{"lib_dir_writers": nil}, ""},
 		"library allowed":        {aws, obj{"libs": []string{"/usr/lib/l.so"}}, "Libs changes"},
 		"location added":         {aws, obj{"rel_paths": []string{".aws", ".aws2"}}, "RelPaths changes"},
@@ -106,8 +108,22 @@ func TestAccessChangesAgentSocket(t *testing.T) {
 	e := prev.Entries()[i]
 	cfg := &daemonconfig.Config{RuntimePaths: []string{"/run/user/1000/" + e.RuntimeDir}}
 	next := decode(t, changed(t, e.ID, obj{"agent_socket": e.AgentSocket + "2"}))
-	if got := AccessChanges(prev, next, cfg, nil); len(got) != 1 || !strings.Contains(got[0], "ssh may hand its keys") {
+	if got := AccessChanges(prev, next, cfg, nil); len(got) != 2 || !strings.Contains(got[0], "ssh may hand its keys") {
 		t.Errorf("changes = %q", got)
+	}
+}
+
+func TestAccessChangesAgentSocketDropped(t *testing.T) {
+	prev := Current()
+	for _, e := range prev.Entries() {
+		if e.AgentSocket == "" || !e.IsRuntime() {
+			continue
+		}
+		cfg := &daemonconfig.Config{RuntimePaths: []string{"/run/user/1000/" + e.RuntimeDir}}
+		got := AccessChanges(prev, decode(t, changed(t, e.ID, obj{"agent_socket": nil})), cfg, nil)
+		if !slices.ContainsFunc(got, func(l string) bool { return strings.Contains(l, "no longer only for ssh agents") }) {
+			t.Errorf("%s: changes = %q", e.ID, got)
+		}
 	}
 }
 

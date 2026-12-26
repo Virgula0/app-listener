@@ -35,6 +35,9 @@ func discordRefreshFixture(t *testing.T) (r *catalogRefresher, confPath, oldBin,
 		configPath: confPath, cfg: cfg, cat: install.Current(), engine: engine, ledger: &fakeCatalogs{}, settled: true,
 		editActive: func() bool { return false }, done: make(chan struct{}),
 		listUsers: func() ([]install.User, error) { return []install.User{{Name: "u", Home: home}}, nil },
+		listAccounts: func() ([]install.User, error) {
+			return []install.User{{Name: "u", Home: home}, {Name: "away", Home: home + "/not-mounted"}}, nil
+		},
 	}
 	return r, confPath, oldBin, newBin, engine
 }

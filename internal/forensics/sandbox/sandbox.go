@@ -1,7 +1,7 @@
-// Package sandbox runs this binary again as an unprivileged, filesystem-less worker for code that
-// parses attacker-influenced data (the forensics models). jail.c confines the worker before the Go
-// runtime starts: while the process has one thread, so every later thread inherits the jail. A
-// jail that can't be completed exits instead of running the worker.
+// Package sandbox runs this binary again as an unprivileged worker: without files or network for code
+// that parses attacker-influenced data (the forensics models), with both to download (RoleFetch).
+// jail.c confines the worker before the Go runtime starts: while the process has one thread, so every
+// later thread inherits the jail. A jail that can't be completed exits instead of running the worker.
 package sandbox
 
 /*
@@ -26,10 +26,11 @@ import (
 )
 
 // Roles: RoleScore scores a batch of episodes; RoleTrain fits models, niced, with more memory and
-// CPU time.
+// CPU time; RoleFetch downloads a file.
 const (
 	RoleScore = "score"
 	RoleTrain = "train"
+	RoleFetch = "fetch"
 )
 
 const (
@@ -61,13 +62,13 @@ type Worker struct {
 	err     error
 }
 
-// Start runs role in a new jail. The caller must Stop it.
-func Start(role string) (*Worker, error) {
+// Start runs role in a new jail, with env as its whole environment. The caller must Stop it.
+func Start(role string, env ...string) (*Worker, error) {
 	err := checkOOMPolicy()
 	if err != nil {
 		return nil, err
 	}
-	return start(role, nil)
+	return start(role, env)
 }
 
 func start(role string, env []string) (*Worker, error) {
@@ -89,9 +90,12 @@ func start(role string, env []string) (*Worker, error) {
 	w.cmd.Stderr = &w.stderr
 	w.cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setsid: true,
-		Cloneflags: unix.CLONE_NEWNET | unix.CLONE_NEWNS | unix.CLONE_NEWIPC | unix.CLONE_NEWPID |
-			unix.CLONE_NEWUTS | unix.CLONE_NEWCGROUP,
+		Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWIPC | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
+			unix.CLONE_NEWCGROUP,
 		Pdeathsig: syscall.SIGKILL,
+	}
+	if role != RoleFetch {
+		w.cmd.SysProcAttr.Cloneflags |= unix.CLONE_NEWNET
 	}
 	err = w.cmd.Start()
 	_ = inR.Close()

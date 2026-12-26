@@ -8,6 +8,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/Virgula0/app-listener/cmd"
+	"github.com/Virgula0/app-listener/internal/catalogfetch"
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/forensics/sandbox"
 	"github.com/Virgula0/app-listener/internal/forensics/scorer"
@@ -22,6 +23,8 @@ func main() {
 		os.Exit(scorer.RunWorker())
 	case sandbox.RoleTrain:
 		os.Exit(trainer.RunWorker())
+	case sandbox.RoleFetch:
+		os.Exit(catalogfetch.RunWorker())
 	default:
 		os.Exit(sandbox.FailedJail)
 	}

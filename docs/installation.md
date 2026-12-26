@@ -304,7 +304,9 @@ are not carried over, so re-run `install --allow-metadata-output` after updating
 denials logged.
 
 `sudo app-listener update catalog` updates only the [app catalog](catalog.md#updating-the-catalog), without
-a new binary or a restart.
+a new binary or a restart. The daemon looks for a new one every day and applies it by itself when it gives no
+program access on this host ([automatic updates](catalog.md#automatic-updates)). Set
+[`catalog_updates: off`](config-reference.md#catalog_updates) if this host must not contact GitHub.
 
 ## Uninstall
 

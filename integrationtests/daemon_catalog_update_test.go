@@ -13,6 +13,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 
 	"github.com/Virgula0/app-listener/internal/catalog"
+	"github.com/Virgula0/app-listener/internal/editbackend"
 	"github.com/Virgula0/app-listener/internal/install"
 )
 
@@ -28,18 +29,29 @@ const (
 	updateBadEnv = "AWSNEW_PLUGIN=/tmp/evil"
 )
 
-// signedRelease is the embedded catalog plus awsnew, whitelisted with a launch rule, as a release
-// signed by a new key.
-func (s *IntegrationSuite) signedRelease() (cat, index, sig, pub []byte) {
+// newProgram is a change of the aws entry: awsnew is whitelisted, with a launch rule.
+func newProgram(aws map[string]any) {
+	aws["whitelist"].(map[string]any)[updateNewBin] = []string{"*"}
+	aws["whitelist"].(map[string]any)[updateThread] = []string{"*"}
+	aws["launch_rules"].(map[string]any)["awsnew"] = []any{map[string]any{"env": "AWSNEW_PLUGIN"}}
+}
+
+// newRule only restricts: aws itself is refused updateBadEnv.
+func newRule(aws map[string]any) {
+	rules := aws["launch_rules"].(map[string]any)
+	old, _ := rules["aws"].([]any)
+	rules["aws"] = append(old, map[string]any{"env": "AWSNEW_PLUGIN"})
+}
+
+// signedRelease is the embedded catalog with its aws entry changed, as a release signed by a new key.
+func (s *IntegrationSuite) signedRelease(change func(aws map[string]any)) (cat, index, sig, pub []byte) {
 	base := install.EmbeddedBundle()
 	var doc map[string]any
 	s.Require().NoError(json.Unmarshal(base.Catalog, &doc))
 	doc["version"] = updateVersion
 	for _, e := range doc["entries"].([]any) {
 		if e := e.(map[string]any); e["id"] == "aws" {
-			e["whitelist"].(map[string]any)[updateNewBin] = []string{"*"}
-			e["whitelist"].(map[string]any)[updateThread] = []string{"*"}
-			e["launch_rules"].(map[string]any)["awsnew"] = []any{map[string]any{"env": "AWSNEW_PLUGIN"}}
+			change(e)
 		}
 	}
 	cat, err := json.Marshal(doc)
@@ -65,12 +77,17 @@ print $c defined $d ? "HTTP/1.0 200 OK\r\nContent-Length: " . length($d) . "\r\n
 // startUpdateDaemon runs the daemon on the embedded catalog with a newer release waiting on a local
 // server, which it returns the pid of.
 func (s *IntegrationSuite) startUpdateDaemon(opts ...func(*testcontainers.ContainerRequest)) (c testcontainers.Container, server int) {
+	return s.startDaemonWithRelease(newProgram, opts...)
+}
+
+func (s *IntegrationSuite) startDaemonWithRelease(change func(aws map[string]any), opts ...func(*testcontainers.ContainerRequest)) (
+	c testcontainers.Container, server int) {
 	env := func(req *testcontainers.ContainerRequest) {
 		req.Env["APPLISTENER_TEST_CATALOG_KEY"] = "/release/key.pub"
 		req.Env["APPLISTENER_TEST_CATALOG_URL"] = "http://127.0.0.1:" + updatePort
 	}
 	c = s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin, append(opts, env)...)
-	cat, index, sig, pub := s.signedRelease()
+	cat, index, sig, pub := s.signedRelease(change)
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.aws /release/latest/download /release/download/v" +
 		updateVersion + " && cp /usr/bin/dash /usr/bin/aws && cp /usr/bin/dash " + updateNewBin + " && printf '" + updateMarker +
 		"\\n' > " + updateSecret})
@@ -201,6 +218,70 @@ func (s *IntegrationSuite) TestDaemon_CatalogUpdate_WaitsForARunningProgram() {
 	s.Require().Contains(s.updateRead(c, "", updateNewBin), updateMarker)
 	_, got := s.exec(c, []string{"sh", "-c", "head -c 300 /tmp/early.log"})
 	s.Require().NotContains(strings.TrimSpace(got), updateMarker)
+	s.stopUpdateDaemon(c)
+}
+
+// checksItself makes the daemon look for a release soon after its start, not only once a day.
+func checksItself(req *testcontainers.ContainerRequest) { req.Env["APPLISTENER_TEST_CATALOG_CHECK_AFTER"] = "2s" }
+
+// The daemon's own check, through its unprivileged worker: a release that gives a program access is only
+// staged, over a reload and a restart too, until the operator (here the window's backend) says yes.
+func (s *IntegrationSuite) TestDaemon_CatalogUpdate_OwnCheckAsksForNewAccess() {
+	c, server := s.startDaemonWithRelease(newProgram, checksItself)
+	defer c.Terminate(s.ctx)
+	s.Require().Truef(s.awaitLog(c, "catalog "+updateVersion+" is available and waits for your yes", 60*time.Second), "log:\n%s", s.readDaemonLog(c))
+	s.killPIDs(c, server)
+	refused := func(when string) {
+		s.Require().NotContainsf(s.updateRead(c, "", updateNewBin), updateMarker, "%s; log:\n%s", when, s.readDaemonLog(c))
+		s.Require().Containsf(s.updateCatalog(c, "status"), "staged:     "+updateVersion, "%s", when)
+	}
+	refused("after the check")
+	s.signalDaemon(c, "HUP")
+	s.Require().True(s.awaitLogCount(c, "configuration reloaded", 1, 30*time.Second))
+	time.Sleep(2 * time.Second) // the reload's own look at what waits
+	refused("after a reload")
+	s.stopUpdateDaemon(c)
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, updateConf)
+	time.Sleep(5 * time.Second) // the first refresh, then a check that finds the server gone
+	refused("after a restart")
+
+	r := s.runBackend(c, s.backendScript(
+		editbackend.Request{Op: editbackend.OpHello},
+		editbackend.Request{Op: editbackend.OpCatalogStatus},
+		editbackend.Request{Op: editbackend.OpCatalogUse, Version: updateVersion},
+		editbackend.Request{Op: editbackend.OpCatalogCheck}))
+	s.Require().Truef(r[2].Catalog != nil && len(r[2].Catalog.Stored) == 1 && r[2].Catalog.Stored[0].State == "staged", "status: %+v", r[2])
+	s.Require().Contains(r[3].Err, "not reviewed", "used without a review")
+	s.Require().NotEmpty(r[4].Err, "the server is gone")
+
+	s.capturePID(c, "nohup perl /release/server.pl > /tmp/server.log 2>&1 &")
+	s.Require().True(s.waitPortListening(c, 18765, 10*time.Second))
+	r = s.runBackend(c, s.backendScript(
+		editbackend.Request{Op: editbackend.OpHello},
+		editbackend.Request{Op: editbackend.OpCatalogCheck},
+		editbackend.Request{Op: editbackend.OpCatalogUse, Version: updateVersion}))
+	s.Require().Truef(r[2].CatalogOffer != nil && strings.Contains(strings.Join(r[2].CatalogOffer.Gains, "\n"), updateNewBin), "offer: %+v", r[2])
+	s.Require().Emptyf(r[3].Err, "use: %+v", r[3])
+	s.signalDaemon(c, "HUP")
+	s.Require().Truef(s.awaitLog(c, "catalog "+updateVersion+" is in use", 60*time.Second), "log:\n%s", s.readDaemonLog(c))
+	s.Require().Contains(s.updateRead(c, "", updateNewBin), updateMarker)
+	s.stopUpdateDaemon(c)
+}
+
+// A release that only restricts is applied by the daemon alone. The binary is root's alone, as installed:
+// the worker must not depend on another user being able to run it.
+func (s *IntegrationSuite) TestDaemon_CatalogUpdate_OwnCheckAppliesRestrictions() {
+	c, _ := s.startDaemonWithRelease(newRule, checksItself, func(req *testcontainers.ContainerRequest) {
+		req.Files[0].FileMode = 0o700
+	})
+	defer c.Terminate(s.ctx)
+	_, mode := s.exec(c, []string{"stat", "-c", "%a", "/app-listener"})
+	s.Require().Equal("700", strings.TrimSpace(mode))
+	s.Require().Truef(s.awaitLog(c, "catalog "+updateVersion+" is in use", 60*time.Second), "log:\n%s", s.readDaemonLog(c))
+	s.Require().NotContains(s.updateRead(c, updateBadEnv, "/usr/bin/aws"), updateMarker, "the new rule must hold")
+	s.Require().Contains(s.updateRead(c, "", "/usr/bin/aws"), updateMarker, "a clean launch still reads")
+	s.Require().Contains(s.updateCatalog(c, "status"), "In use:     "+updateVersion)
 	s.stopUpdateDaemon(c)
 }
 

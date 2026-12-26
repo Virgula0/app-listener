@@ -28,6 +28,7 @@ type catalogEngine interface {
 // catalogLedger is the stored catalogs' states (binledger.Ledger).
 type catalogLedger interface {
 	CatalogIn(state binledger.CatalogState) (*binledger.StoredCatalog, error)
+	StageCatalog(b *catalog.Bundle) (bool, error)
 	ActivateCatalog(version string) error
 	RejectCatalog(version, prev, why string) error
 	NoteCatalog(version, note string) error
@@ -95,7 +96,7 @@ func (r *catalogRefresher) markSettled(cat *install.Catalog) error {
 	return nil
 }
 
-// errPostponed wraps a failure that left everything as it was: the release stays approved.
+// errPostponed wraps a failure that left everything as it was: the release keeps waiting.
 var errPostponed = errors.New("not applied yet")
 
 // applyChange moves the running daemon from prev and running to next and p, so that no program ever
@@ -144,13 +145,17 @@ func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *dae
 	return r.markSettled(next)
 }
 
-// applyApproved applies the release `update catalog` approved, if one waits. It never returns an
-// error: the outcome is in the ledger, where the command that approved it looks.
-func (r *catalogRefresher) applyApproved() {
+// applyWaiting applies the release that waits for the daemon: the one `update catalog` approved, else a
+// staged one that needs no yes. It never returns an error: the outcome is in the ledger, where the
+// command that approved it looks.
+func (r *catalogRefresher) applyWaiting() {
 	r.exclusive("catalog update", func(cat *install.Catalog, cfg *daemonconfig.Config) {
 		c, err := r.ledger.CatalogIn(binledger.CatalogApproved)
+		if err == nil && c == nil {
+			c, err = r.stagedUnasked(cat, cfg)
+		}
 		if err != nil {
-			log.Errorf("daemon: reading the approved catalog: %v", err)
+			log.Errorf("daemon: reading the waiting catalog: %v", err)
 			return
 		}
 		if c == nil {
@@ -160,7 +165,7 @@ func (r *catalogRefresher) applyApproved() {
 		case err == nil:
 			log.Infof("daemon: catalog %s is in use (it was %s)", c.Version, cat.Version())
 		case errors.Is(err, errPostponed):
-			log.Warnf("daemon: catalog %s: %v: it stays approved, and is tried again at the next reload or start", c.Version, err)
+			log.Warnf("daemon: catalog %s: %v: it stays %s, and is tried again at the next reload or start", c.Version, err, c.State)
 			if noteErr := r.ledger.NoteCatalog(c.Version, err.Error()); noteErr != nil {
 				log.Errorf("daemon: noting why catalog %s waits: %v", c.Version, noteErr)
 			}
@@ -168,6 +173,40 @@ func (r *catalogRefresher) applyApproved() {
 			log.Errorf("daemon: catalog %s was not applied: %v — keeping %s", c.Version, err, cat.Version())
 		}
 	})
+}
+
+// stagedUnasked returns the staged release when it may be applied without a yes, nil otherwise. Judged
+// where it is applied, under the engine's lock, and never recorded as approved: a section added since the
+// check, or before the next start, can turn the same release into one that gives access.
+func (r *catalogRefresher) stagedUnasked(cat *install.Catalog, cfg *daemonconfig.Config) (*binledger.StoredCatalog, error) {
+	c, err := r.ledger.CatalogIn(binledger.CatalogStaged)
+	if err != nil || c == nil || cfg.CatalogUpdateMode() == daemonconfig.CatalogUpdatesOff {
+		return nil, err
+	}
+	why := "catalog_updates is " + cfg.CatalogUpdateMode()
+	if cfg.CatalogUpdateMode() == daemonconfig.CatalogUpdatesAuto {
+		next, err := loadCatalog(&c.Bundle)
+		if err != nil {
+			return c, nil //nolint:nilerr // applyStored loads it again and rejects it with this error
+		}
+		users, err := r.listAccounts()
+		if err != nil {
+			return nil, fmt.Errorf("listing users: %w", err)
+		}
+		gains := install.AccessChanges(cat, next, cfg, users)
+		if len(gains) == 0 {
+			return c, nil
+		}
+		why = fmt.Sprintf("it allows %d more thing(s) on this host", len(gains))
+	}
+	if why != c.Note {
+		log.Warnf("daemon: catalog %s is available and waits for your yes (%s): `app-listener update catalog` shows what "+
+			"it changes and asks", c.Version, why)
+		if err := r.ledger.NoteCatalog(c.Version, why); err != nil {
+			log.Errorf("daemon: noting why catalog %s waits: %v", c.Version, err)
+		}
+	}
+	return nil, nil
 }
 
 // loadCatalog is catalogstore.Load; a test seam, as tests can't sign.

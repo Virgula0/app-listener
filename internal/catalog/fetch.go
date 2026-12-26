@@ -17,14 +17,20 @@ const (
 	fetchTimeout     = 60 * time.Second
 )
 
-// Client downloads catalog releases. No API call: a fixed URL has no rate limit.
+// Getter returns the file at path below the catalog's releases, refusing one over limit bytes.
+type Getter func(ctx context.Context, path string, limit int64) ([]byte, error)
+
+// Client reads catalog releases and checks everything its Getter returns.
 type Client struct {
-	http *http.Client
-	base string
+	get Getter
 }
 
-func NewClient() *Client {
-	return &Client{base: releases(), http: &http.Client{Timeout: fetchTimeout, CheckRedirect: keepHTTPS}}
+// NewClient reads through get: Download, or a process that runs it (catalogfetch).
+func NewClient(get Getter) *Client { return &Client{get: get} }
+
+// Download is the Getter of this process. No API call: a fixed URL has no rate limit.
+func Download(ctx context.Context, path string, limit int64) ([]byte, error) {
+	return download(ctx, releases(), path, limit)
 }
 
 func keepHTTPS(req *http.Request, via []*http.Request) error {
@@ -58,14 +64,15 @@ func (c *Client) Catalog(ctx context.Context, r *Release) ([]byte, error) {
 	return data, r.Matches(data)
 }
 
-func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, error) {
-	url := c.base + "/" + path
+func download(ctx context.Context, base, path string, limit int64) ([]byte, error) {
+	url := base + "/" + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "app-listener-updater")
-	resp, err := c.http.Do(req)
+	client := &http.Client{Timeout: fetchTimeout, CheckRedirect: keepHTTPS}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("downloading %s: %w", url, err)
 	}

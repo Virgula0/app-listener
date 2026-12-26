@@ -131,6 +131,8 @@ type catalogRefresher struct {
 	resync     func()
 	editActive func() bool
 	listUsers  func() ([]install.User, error)
+	// listAccounts also lists the users whose home is missing now (stagedUnasked).
+	listAccounts func() ([]install.User, error)
 
 	mu         sync.Mutex
 	cfg        *daemonconfig.Config // the running config: Raw for the compare-and-swap, the plan's source
@@ -140,7 +142,7 @@ type catalogRefresher struct {
 	// settled: cat's grants are in daemon.conf. Until then a refresh is a catalog change (applyChange).
 	// Under the engine's lock.
 	settled  bool
-	leftover sync.Once // applyApproved after the first refresh
+	leftover sync.Once // applyWaiting after the first refresh
 	// cause and causes: what asked for the next refresh run (watchSet.takeCause), for its log line.
 	cause  string
 	causes int
@@ -160,7 +162,7 @@ func newCatalogRefresher(configPath string, cat *install.Catalog, cfg *daemoncon
 		return nil, fmt.Errorf("catalog watch: %w", err)
 	}
 	r := &catalogRefresher{configPath: configPath, engine: engine, ledger: ledger, resync: resync, editActive: editActive,
-		listUsers: install.ListUsers, wake: wake, done: make(chan struct{})}
+		listUsers: install.ListUsers, listAccounts: install.ListAccounts, wake: wake, done: make(chan struct{})}
 	r.refreshes = &debouncer{quiet: refreshQuiet, maxWait: refreshMaxWait, minGap: refreshMinGap, fire: r.refresh}
 	r.resyncs = &debouncer{quiet: resyncQuiet, maxWait: resyncMaxWait, minGap: resyncMinGap, fire: resync}
 	r.settled = catalogSettled(ledger, cat)
@@ -209,6 +211,13 @@ func (r *catalogRefresher) stop() {
 		r.resyncs.stop()
 		r.poke()
 	})
+}
+
+// inUse returns the catalog and config the daemon runs.
+func (r *catalogRefresher) inUse() (*install.Catalog, *daemonconfig.Config) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cat, r.cfg
 }
 
 // setConfig records the config the daemon now runs (start, every reload) and rebuilds the watches.
@@ -372,7 +381,7 @@ func (r *catalogRefresher) refresh() {
 		return
 	}
 	// What was approved while the daemon was stopped and AtStart left to it (a rollback).
-	r.leftover.Do(r.applyApproved)
+	r.leftover.Do(r.applyWaiting)
 }
 
 // exclusive runs fn with the catalog and config in use, no reload in between. False once stopped.
@@ -392,10 +401,7 @@ func (r *catalogRefresher) exclusive(what string, fn func(*install.Catalog, *dae
 	}
 	r.engine.Lock()
 	defer r.engine.Unlock()
-	r.mu.Lock()
-	cat, cfg := r.cat, r.cfg
-	r.mu.Unlock()
-	fn(cat, cfg)
+	fn(r.inUse())
 	return true
 }
 

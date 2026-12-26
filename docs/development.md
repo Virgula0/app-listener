@@ -55,6 +55,11 @@ leave hosts with access the catalog took away (`internal/install/catalogsuccesso
 
 `update catalog` enforces the same rules before it applies a release over the one in use.
 
+The daemon's own check (`cmd/functions/daemon/catalogcheck.go`) downloads through `internal/catalogfetch`,
+a worker of `internal/forensics/sandbox` (role `fetch`). The installed binary is mode `0700`, so the worker
+starts as root and `jail.c` drops its identity before the Go runtime runs. It keeps the network and the
+files any user may read. Its reply is untrusted: `catalog.Client` checks it in the daemon.
+
 A new `CandidateDir` field needs a line in `accessRules` (`internal/install/access.go`), which says what a
 change of it allows on a host. `TestAccessRulesCoverEveryField` fails until it has one.
 

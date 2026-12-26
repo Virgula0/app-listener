@@ -1,7 +1,9 @@
 package daemonconfig
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,6 +16,19 @@ const (
 	MaxInodesCeiling = 1 << 22
 )
 
+// [settings] catalog_updates: what the daemon does with a new catalog release.
+const (
+	// CatalogUpdatesAuto applies one that gives no program access here, and keeps any other for a yes.
+	CatalogUpdatesAuto = "auto"
+	// CatalogUpdatesNotify keeps every one for a yes.
+	CatalogUpdatesNotify = "notify"
+	// CatalogUpdatesOff never looks for one.
+	CatalogUpdatesOff = "off"
+)
+
+// CatalogUpdateMode is the catalog_updates in force.
+func (cfg *Config) CatalogUpdateMode() string { return cmp.Or(cfg.CatalogUpdates, CatalogUpdatesAuto) }
+
 // applySetting parses one `key: value` line of a [settings] block. Unknown or repeated keys fail:
 // a misspelled setting must not silently keep the default.
 func applySetting(cfg *Config, line string, lineNo int) error {
@@ -22,9 +37,23 @@ func applySetting(cfg *Config, line string, lineNo int) error {
 	if !ok || key == "" || value == "" {
 		return fmt.Errorf("daemon config line %d: a [settings] line is `key: value`, got %q", lineNo, line)
 	}
-	if key != "max_inodes" {
-		return fmt.Errorf("daemon config line %d: unknown setting %q", lineNo, key)
+	switch key {
+	case "max_inodes":
+		return applyMaxInodes(cfg, value, lineNo)
+	case "catalog_updates":
+		if cfg.CatalogUpdates != "" {
+			return fmt.Errorf("daemon config line %d: duplicate catalog_updates", lineNo)
+		}
+		if !slices.Contains([]string{CatalogUpdatesAuto, CatalogUpdatesNotify, CatalogUpdatesOff}, value) {
+			return fmt.Errorf("daemon config line %d: catalog_updates is auto, notify or off, not %q", lineNo, value)
+		}
+		cfg.CatalogUpdates = value
+		return nil
 	}
+	return fmt.Errorf("daemon config line %d: unknown setting %q", lineNo, key)
+}
+
+func applyMaxInodes(cfg *Config, value string, lineNo int) error {
 	if cfg.MaxInodes != 0 {
 		return fmt.Errorf("daemon config line %d: duplicate max_inodes", lineNo)
 	}

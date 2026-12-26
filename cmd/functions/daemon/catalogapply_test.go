@@ -74,6 +74,7 @@ func (e *fakeEngine) restore(prev *install.Catalog, _ *daemonconfig.Config, comm
 type fakeCatalogs struct {
 	engine       *fakeEngine
 	approved     *binledger.StoredCatalog
+	staged       *binledger.StoredCatalog
 	active       string
 	rejected     string
 	why, note    string
@@ -88,10 +89,21 @@ func (f *fakeCatalogs) step(s string) {
 }
 
 func (f *fakeCatalogs) CatalogIn(state binledger.CatalogState) (*binledger.StoredCatalog, error) {
-	if state == binledger.CatalogApproved {
+	switch state {
+	case binledger.CatalogApproved:
 		return f.approved, nil
+	case binledger.CatalogStaged:
+		return f.staged, nil
 	}
 	return nil, nil
+}
+
+func (f *fakeCatalogs) StageCatalog(b *catalog.Bundle) (bool, error) {
+	if b.Version == f.rejected {
+		return false, nil
+	}
+	f.staged = &binledger.StoredCatalog{Bundle: *b, State: binledger.CatalogStaged}
+	return true, nil
 }
 
 func (f *fakeCatalogs) ActivateCatalog(version string) error {
@@ -99,7 +111,7 @@ func (f *fakeCatalogs) ActivateCatalog(version string) error {
 	if f.failActivate != nil {
 		return f.failActivate
 	}
-	f.approved, f.active = nil, version
+	f.approved, f.staged, f.active = nil, nil, version
 	return nil
 }
 
@@ -108,7 +120,7 @@ func (f *fakeCatalogs) RejectCatalog(version, prev, why string) error {
 	if f.active == version {
 		f.active = prev
 	}
-	f.approved, f.rejected, f.why = nil, version, why
+	f.approved, f.staged, f.rejected, f.why = nil, nil, version, why
 	return nil
 }
 
@@ -134,11 +146,17 @@ func applyFixture(t *testing.T) (r *catalogRefresher, e *fakeEngine, l *fakeCata
 	return r, e, l, confPath, newBin
 }
 
-// newerCatalog is the embedded catalog as release 1.99.0.
-func newerCatalog(t *testing.T) *install.Catalog {
+// newerCatalog is the embedded catalog as release 1.99.0, with each old, new pair replaced.
+func newerCatalog(t *testing.T, oldNew ...string) *install.Catalog {
 	t.Helper()
 	cur := install.Embedded().Version()
 	text := strings.Replace(string(install.EmbeddedBundle().Catalog), `"`+cur+`"`, `"1.99.0"`, 1)
+	for i := 0; i < len(oldNew); i += 2 {
+		if !strings.Contains(text, oldNew[i]) {
+			t.Fatalf("the catalog has no %s", oldNew[i])
+		}
+		text = strings.Replace(text, oldNew[i], oldNew[i+1], 1)
+	}
 	c, err := install.DecodeCatalog([]byte(text))
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +176,7 @@ func TestApplyApprovedRestrictsBeforeItAdmits(t *testing.T) {
 			t.Errorf("at %q the new program is in daemon.conf: %v", step, granted)
 		}
 	}
-	r.applyApproved()
+	r.applyWaiting()
 	want := []string{"tighten " + old + "+1.99.0", "store 1.99.0", "reload 1.99.0", "settle 1.99.0"}
 	if !slices.Equal(e.steps, want) {
 		t.Errorf("steps %q, want %q", e.steps, want)
@@ -191,7 +209,7 @@ func TestApplyApprovedUndoesAFailure(t *testing.T) {
 			old := r.cat.Version()
 			before, _ := os.ReadFile(confPath)
 			c.fail(e, l)
-			r.applyApproved()
+			r.applyWaiting()
 			want := []string{"tighten " + old + "+1.99.0"}
 			for _, s := range c.undo {
 				want = append(want, strings.Replace(s, "OLD", old, 1))
@@ -229,7 +247,7 @@ func TestApplyApprovedKeepsTheRulesWhenTheFileCannotBeRestored(t *testing.T) {
 			}
 		}
 	}
-	r.applyApproved()
+	r.applyWaiting()
 	if want := []string{"tighten " + old.Version() + "+1.99.0", "store 1.99.0", "reload 1.99.0"}; !slices.Equal(e.steps, want) {
 		t.Errorf("steps %q, want %q", e.steps, want)
 	}
@@ -244,7 +262,7 @@ func TestApplyApprovedLeavesAnUnloadedEditAlone(t *testing.T) {
 	if err := os.WriteFile(confPath, []byte(edited), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.applyApproved()
+	r.applyWaiting()
 	if got, _ := os.ReadFile(confPath); string(got) != edited || len(e.steps) != 0 {
 		t.Errorf("steps %q, file:\n%s", e.steps, got)
 	}
@@ -256,7 +274,7 @@ func TestApplyApprovedLeavesAnUnloadedEditAlone(t *testing.T) {
 func TestApplyApprovedRejectsWhatDoesNotVerify(t *testing.T) {
 	r, e, l, _, _ := applyFixture(t)
 	loadCatalog = func(*catalog.Bundle) (*install.Catalog, error) { return nil, errors.New("bad signature") }
-	r.applyApproved()
+	r.applyWaiting()
 	if l.rejected != "1.99.0" || l.why != "bad signature" || !slices.Equal(e.steps, []string{"reject 1.99.0"}) {
 		t.Errorf("steps %q, %+v", e.steps, l)
 	}
@@ -269,7 +287,7 @@ func TestApplyApprovedGoesBackOnlyForARollback(t *testing.T) {
 		r.cat = newerCatalog(t)
 		loadCatalog = func(*catalog.Bundle) (*install.Catalog, error) { return older, nil }
 		l.approved.Version, l.approved.Rollback = older.Version(), rollback
-		r.applyApproved()
+		r.applyWaiting()
 		if applied := l.active == older.Version() && l.rejected == ""; applied != rollback {
 			t.Errorf("rollback %v: applied %v (%s)", rollback, applied, l.why)
 		}

@@ -90,6 +90,9 @@ type shell struct {
 	daemon   *daemonPage
 	// forensics is the Forensics page, built on first show.
 	forensics *forensicsPage
+	catalog   *catalogCard
+	// releaseNewer: the last lookup found a newer app-listener (badgeUpdate).
+	releaseNewer bool
 	// startBackend runs the installed binary's edit-protected backend (a fake in tests).
 	startBackend func() (backendLink, error)
 
@@ -183,6 +186,9 @@ func (s *shell) closeBackends() {
 	}
 	if s.trust.link != nil {
 		s.trust.link.Close()
+	}
+	if s.catalog.link != nil {
+		s.catalog.link.Close()
 	}
 	if s.forensics != nil && s.forensics.link != nil {
 		s.forensics.link.Close()
@@ -297,6 +303,7 @@ func newShell(a fyne.App, w fyne.Window, opts *Options) *shell {
 	s.subtitle.Truncation = fyne.TextTruncateEllipsis
 	s.home = newHomePage(s)
 	s.trust = newTrustPage(s)
+	s.catalog = &catalogCard{s: s}
 	s.startBackend = startBackend
 	s.files = workbench.NewFiles(workbench.RealFileEngines())
 	s.network = workbench.NewNetwork(workbench.RealNetEngines())

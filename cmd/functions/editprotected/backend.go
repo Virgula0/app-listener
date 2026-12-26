@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/cmd/common"
+	"github.com/Virgula0/app-listener/internal/catalogstore"
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/editbackend"
@@ -90,6 +91,11 @@ var backendOps = map[string]backendOp{
 	editbackend.OpTrustInspect: {[]backendState{stNew, stAuthed, stTrusting}, (*backend).trustInspect},
 	editbackend.OpTrustAdd:     {[]backendState{stTrusting}, (*backend).trustAdd},
 
+	editbackend.OpCatalogStatus:   {[]backendState{stNew}, (*backend).catalogStatus},
+	editbackend.OpCatalogCheck:    {[]backendState{stNew}, (*backend).catalogCheck},
+	editbackend.OpCatalogRollback: {[]backendState{stNew}, (*backend).catalogRollback},
+	editbackend.OpCatalogUse:      {[]backendState{stNew}, (*backend).catalogUse},
+
 	editbackend.OpForensics:       {[]backendState{stAuthed, stForensics}, (*backend).forensics},
 	editbackend.OpForensicsJob:    {[]backendState{stForensics}, (*backend).forensicsJob},
 	editbackend.OpForensicsCancel: {[]backendState{stForensics}, (*backend).forensicsCancel},
@@ -123,6 +129,8 @@ type backend struct {
 	record    *recordFlow
 	// inspected are the lines the last trust_inspect showed: trust_add records only those.
 	inspected []string
+	// offer is the catalog the last catalog_check or catalog_rollback showed: catalog_use takes only it.
+	offer *catalogstore.Offer
 	// fsess is the AUTHed connection once the first forensics frame went out.
 	fsess *ForensicsSession
 	job   *backendJob

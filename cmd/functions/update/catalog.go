@@ -33,7 +33,8 @@ var catalogCmd = &cobra.Command{
 	Long: `Download the latest signed catalog (the apps, their directories, whitelists and
 launch rules), show what would gain access on this host and ask. A running
 daemon applies it at once, a stopped one at its next start; if it can't be
-applied, the catalog in use stays.`,
+applied, the catalog in use stays. The daemon also looks for one every day and
+applies it when no program gains access here ([settings] catalog_updates).`,
 	Example: `  sudo app-listener update catalog
   sudo app-listener update catalog status
   sudo app-listener update catalog rollback`,
@@ -107,7 +108,7 @@ func withCatalogs(run func(l *binledger.Ledger, running *inst.Catalog) error) er
 }
 
 func updateCatalog(ctx context.Context, out io.Writer, l *binledger.Ledger, running *inst.Catalog) error {
-	up, blocked, err := catalogstore.Check(ctx, l, catalog.NewClient(), running)
+	up, blocked, err := catalogstore.Check(ctx, l, catalog.NewClient(catalog.Download), running)
 	if err != nil {
 		return fmt.Errorf("checking for a new catalog: %w", err)
 	}
@@ -118,114 +119,63 @@ func updateCatalog(ctx context.Context, out io.Writer, l *binledger.Ledger, runn
 		fmt.Fprintf(out, "Catalog %s is up to date.\n", running.Version())
 		return nil
 	}
-	stored, err := l.Catalogs()
-	if err != nil {
-		return err
-	}
-	for i := range stored {
-		if c := &stored[i]; c.State == binledger.CatalogRejected && c.Version == up.Bundle.Version {
-			fmt.Fprintf(out, "Catalog %s was dropped on this host before: %s\n", c.Version, logging.SanitizeText(c.Note))
-		}
-	}
 	return approveCatalog(out, l, running, up.Catalog, up.Bundle, false)
 }
 
 // approveCatalog shows what next changes, asks, and hands b to the daemon.
 func approveCatalog(out io.Writer, l *binledger.Ledger, running, next *inst.Catalog, b *catalog.Bundle, rollback bool) error {
-	if err := describeCatalog(out, running, next); err != nil {
+	offer, err := catalogstore.NewOffer(l, running, next, b, rollback)
+	if err != nil {
 		return err
 	}
+	describeOffer(out, offer)
 	if !catalogYes {
-		ok, err := wizard.ConfirmOnce(fmt.Sprintf("Use catalog %s?", b.Version), "Use it")
-		if err != nil {
-			return err
+		ok, confirmErr := wizard.ConfirmOnce(fmt.Sprintf("Use catalog %s?", offer.Version), "Use it")
+		if confirmErr != nil {
+			return confirmErr
 		}
 		if !ok {
 			fmt.Fprintln(out, "Nothing changed.")
 			return nil
 		}
 	}
-	if err := l.ApproveCatalog(b, rollback); err != nil {
-		return fmt.Errorf("storing catalog %s: %w", b.Version, err)
-	}
-	if !systemd.IsDaemonActive() {
-		fmt.Fprintf(out, "Catalog %s is stored: the daemon uses it from its next start.\n", b.Version)
-		return nil
-	}
-	if err := systemd.ReloadDaemonIfActive(); err != nil {
-		return fmt.Errorf("catalog %s is stored, but reloading the daemon failed (%w): run `systemctl reload %s`",
-			b.Version, err, systemd.DaemonServiceName)
-	}
-	fmt.Fprintf(out, "Applying catalog %s ...\n", b.Version)
-	return awaitCatalog(out, l, b.Version, catalogApplyWait)
-}
-
-func describeCatalog(out io.Writer, running, next *inst.Catalog) error {
-	changes, err := next.Diff(running)
+	applying, err := offer.Approve(l)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Catalog %s -> %s: %d change(s).\n", running.Version(), next.Version(), len(changes))
-	cfg, err := daemonconfig.Load(systemd.SystemConfigPath)
-	if err != nil {
-		return fmt.Errorf("reading what this host guards: %w", err)
-	}
-	users, err := inst.ListUsers()
-	if err != nil {
-		return fmt.Errorf("listing users: %w", err)
-	}
-	gains := inst.AccessChanges(running, next, cfg, users)
-	if len(gains) == 0 {
-		fmt.Fprintln(out, "No program gains access to what this host guards.")
+	if !applying {
+		fmt.Fprintf(out, "Catalog %s is stored: the daemon uses it from its next start.\n", offer.Version)
 		return nil
 	}
-	fmt.Fprintln(out, "On this host it allows more:")
-	for _, g := range gains {
-		fmt.Fprintf(out, "  + %s\n", logging.SanitizeText(g))
+	fmt.Fprintf(out, "Applying catalog %s ...\n", offer.Version)
+	if err := catalogstore.Await(l, offer.Version, catalogstore.ApplyWait); err != nil {
+		return err
 	}
+	fmt.Fprintf(out, "Catalog %s is in use.\n", offer.Version)
 	return nil
 }
 
-// catalogApplyWait outlasts a refresh and a reload of a large config; an open edit-protected session
-// can hold the change back for longer.
-const catalogApplyWait = 90 * time.Second
-
-// awaitCatalog reports what the daemon did with the approved version.
-func awaitCatalog(out io.Writer, l *binledger.Ledger, version string, wait time.Duration) error {
-	for deadline := time.Now().Add(wait); ; time.Sleep(300 * time.Millisecond) {
-		all, err := l.Catalogs()
-		if err != nil {
-			return err
-		}
-		settled, err := l.SettledCatalog()
-		if err != nil {
-			return err
-		}
-		for i := range all {
-			c := &all[i]
-			if c.Version != version {
-				continue
-			}
-			switch {
-			case c.State == binledger.CatalogActive && settled == version:
-				fmt.Fprintf(out, "Catalog %s is in use.\n", version)
-				return nil
-			case c.State == binledger.CatalogRejected:
-				return fmt.Errorf("catalog %s was not applied, the previous one stays in use: %s", version, logging.SanitizeText(c.Note))
-			case c.State == binledger.CatalogApproved && c.Note != "":
-				return fmt.Errorf("catalog %s waits for the next reload or start of the daemon: %s", version, logging.SanitizeText(c.Note))
-			}
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("catalog %s is not applied yet (an open edit-protected session holds it back): see "+
-				"`app-listener update catalog status`", version)
-		}
+func describeOffer(out io.Writer, o *catalogstore.Offer) {
+	if o.Dropped != "" {
+		fmt.Fprintf(out, "Catalog %s was dropped on this host before: %s\n", o.Version, logging.SanitizeText(o.Dropped))
+	}
+	fmt.Fprintf(out, "Catalog %s -> %s: %d change(s).\n", o.From, o.Version, o.Changes)
+	if len(o.Gains) == 0 {
+		fmt.Fprintln(out, "No program gains access to what this host guards.")
+		return
+	}
+	fmt.Fprintln(out, "On this host it allows more:")
+	for _, g := range o.Gains {
+		fmt.Fprintf(out, "  + %s\n", logging.SanitizeText(g))
 	}
 }
 
 func catalogStatus(out io.Writer, l *binledger.Ledger, running *inst.Catalog) error {
 	own := inst.Embedded().Version()
 	fmt.Fprintf(out, "In use:     %s\nBuilt in:   %s\n", running.Version(), own)
+	if cfg, err := daemonconfig.Load(systemd.SystemConfigPath); err == nil {
+		fmt.Fprintf(out, "Updates:    %s\n", cfg.CatalogUpdateMode())
+	}
 	all, err := l.Catalogs()
 	if err != nil {
 		return err
@@ -240,6 +190,9 @@ func catalogStatus(out io.Writer, l *binledger.Ledger, running *inst.Catalog) er
 			line += " (" + logging.SanitizeText(c.Note) + ")"
 		}
 		fmt.Fprintln(out, line)
+		if c.State == binledger.CatalogStaged {
+			fmt.Fprintln(out, "  waits for your yes: `app-listener update catalog` shows what it changes and asks")
+		}
 	}
 	last, err := l.LastCatalogCheck()
 	if err != nil {

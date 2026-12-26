@@ -88,7 +88,7 @@ app-listener
 │   └── facultatives                    remove optional setup
 └── update [--channel C]
     └── catalog [--yes]                 update the app catalog alone catalog.md
-        ├── status                      the catalogs here, the last check
+        ├── status                      the catalogs here, what waits, the last check
         ├── rollback [--yes]            return to the one used before
         └── verify FILE                 check a catalog.json, without root
 ```

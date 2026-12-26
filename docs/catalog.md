@@ -161,11 +161,12 @@ app-listener:
 
 ```bash
 sudo app-listener update catalog            # shows what gains access here, then asks
-sudo app-listener update catalog status     # the catalogs on this host and the last check
+sudo app-listener update catalog status     # the catalogs on this host, what waits, the last check
 sudo app-listener update catalog rollback   # return to the one used before
 ```
 
-`update schema` is the same command. `--yes` (`-y`) answers the question for a script.
+`update schema` is the same command. `--yes` (`-y`) answers the question for a script. The window has the
+same on its [Update page](gui.md#update).
 
 The command downloads the release from GitHub, checks its Ed25519 signature and hash, and refuses an
 index older than one it has seen. It then lists what the new catalog allows on this host that the one in
@@ -173,7 +174,31 @@ use doesn't: a program that may read more, a rule that is gone. It compares the 
 that isn't installed yet is listed too. A catalog that needs a newer app-listener is named and
 skipped for the newest one that doesn't.
 
-**Applying it.** A running daemon applies the update at once, in this order:
+### Automatic updates
+
+The daemon also looks for a new release by itself: a few minutes after it starts, then once a day. When
+GitHub can't be reached it tries again after 15 minutes, then less and less often, up to every 6 hours.
+
+- **A release that gives no program access on this host** is applied at once: new launch rules, retired
+  lines, apps you don't guard.
+- **Any other** is only stored. The journal says so, `status` shows it as `staged` with the reason, the
+  window puts a dot on **Update**, and `update catalog` shows what it allows and asks. This is judged
+  again each time, so guarding another app can turn the first kind into the second. A section whose folder
+  is missing now, such as one in a home mounted at login, counts as guarded.
+- A release that was rejected here, or that you rolled back from, is not tried again. A newer one is.
+
+[`catalog_updates`](config-reference.md#catalog_updates) in `daemon.conf` changes this: `notify` always
+asks, `off` never looks. The check asks GitHub for the public release files and sends nothing about your
+host, but GitHub sees its address.
+
+The daemon holds the key of your encrypted folders, so it opens no connection itself. A short-lived
+process does, running as `nobody` with no capability and with limits on memory, time and size. What it
+returns is checked in the daemon like any other release. That process needs the unit's `OOMPolicy=continue`,
+which `install` and `update` set: `status` names the fix if it is missing.
+
+### How an update is applied
+
+A running daemon applies the update at once, in this order:
 
 1. both catalogs' restrictions are put in force, on the configuration that is running
 2. the new catalog becomes the stored one
@@ -184,7 +209,9 @@ If a step fails, the ones before it are undone and the old catalog stays. The co
 does `status`. While an `edit-protected` session is open the update waits for it to end. With the
 daemon stopped, the update takes effect at the next start.
 
-**Programs already running.** The daemon judges how a program was started only when it starts. A program
+### Programs already running
+
+The daemon judges how a program was started only when it starts. A program
 that was running before an update gave it access, or more of it, is therefore refused every protected file
 until you restart it. The journal names it. A program that only gets a new launch rule keeps running as it
 is, and the rule applies from its next start. After an update made with the daemon stopped, restart the
@@ -192,12 +219,16 @@ programs it whitelisted yourself: the daemon can't tell how a program started be
 with its own process namespace the daemon can't single a running program out, so the update waits until you
 stop it.
 
-**When an update waits.** `status` shows it as `approved`, with the reason. `sudo systemctl reload
+### When an approved update waits
+
+`status` shows it as `approved`, with the reason. `sudo systemctl reload
 app-listener-daemon` tries again. It happens when `daemon.conf` has an edit you haven't reloaded, or when
 the old and new launch rules of one program don't fit the kernel's 16 slots together: then a restart
 applies it.
 
-**Where it is kept.** The signed files are in `/etc/app-listener/binaries.db`, which the daemon guards, and
+### Where it is kept
+
+The signed files are in `/etc/app-listener/binaries.db`, which the daemon guards, and
 are checked again at every load. An app-listener release carries the catalog it was built with, and a
 stored one is used only while it is newer. If the stored catalog is damaged, the daemon logs `CRITICAL` and
 starts with the one before it, or the built-in one. Those may lack launch rules for programs the damaged
@@ -206,7 +237,9 @@ it can't start with is rejected, and it starts with the catalog used before. Lau
 use that don't fit your `daemon.conf` still refuse the start: with older rules, the programs it whitelisted
 would run unrestricted.
 
-**Rolling back** also takes the lines only the newer catalog admitted out of `daemon.conf`, one you wrote
+### Rolling back
+
+A rollback also takes the lines only the newer catalog admitted out of `daemon.conf`, one you wrote
 by hand for the same path too. The version you left is marked `rejected`, and `update catalog` says so
 before offering it again.
 

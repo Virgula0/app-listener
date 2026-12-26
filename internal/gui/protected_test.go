@@ -21,20 +21,23 @@ import (
 
 // fakeLink answers the backend protocol from memory and records every request.
 type fakeLink struct {
-	mu     sync.Mutex
-	live   bool
-	files  map[string]string
-	reqs   []editbackend.Request
-	trust  []editbackend.TrustRow
-	events chan editbackend.Message
-	ended  chan string
-	done   chan struct{}
-	closed bool
-	conf   string
+	mu    sync.Mutex
+	live  bool
+	files map[string]string
+	reqs  []editbackend.Request
+	trust []editbackend.TrustRow
+	// catalog is catalog_status' answer, offer catalog_check's and catalog_rollback's.
+	catalog *editbackend.CatalogStatus
+	offer   *editbackend.CatalogOffer
+	events  chan editbackend.Message
+	ended   chan string
+	done    chan struct{}
+	closed  bool
+	conf    string
 }
 
 func newFakeLink(live bool) *fakeLink {
-	return &fakeLink{live: live, conf: "[/home/alice/.ssh]\nmode = whitelist\n", files: map[string]string{
+	return &fakeLink{live: live, catalog: &editbackend.CatalogStatus{InUse: "1.0.0", BuiltIn: "1.0.0", Updates: "auto"}, conf: "[/home/alice/.ssh]\nmode = whitelist\n", files: map[string]string{
 		"config":          "Host *\n  IdentitiesOnly yes\n",
 		"id_ed25519":      "-----BEGIN OPENSSH PRIVATE KEY-----\n",
 		"authorized_keys": "ssh-ed25519 AAAA… user@host\n",
@@ -80,6 +83,12 @@ func (f *fakeLink) Call(req *editbackend.Request) (editbackend.Message, error) {
 		}
 	case editbackend.OpTrustList:
 		m.Trust = f.trust
+	case editbackend.OpCatalogStatus:
+		m.Catalog = f.catalog
+	case editbackend.OpCatalogCheck, editbackend.OpCatalogRollback:
+		m.CatalogOffer = f.offer
+	case editbackend.OpCatalogUse:
+		m.CatalogApplied = true
 	case editbackend.OpTrustInspect:
 		for _, b := range req.Binaries {
 			m.Trust = append(m.Trust, editbackend.TrustRow{Line: b, Resolved: b, SHA256: strings.Repeat("c", 64)})

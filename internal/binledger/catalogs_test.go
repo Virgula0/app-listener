@@ -71,6 +71,36 @@ func TestCatalogLifecycle(t *testing.T) {
 	}
 }
 
+func TestStageCatalog(t *testing.T) {
+	l := openTemp(t)
+	stage := func(version string, want bool) {
+		t.Helper()
+		if ok, err := l.StageCatalog(bundle(version)); err != nil || ok != want {
+			t.Fatalf("staging %s: %v, %v; want %v", version, ok, err, want)
+		}
+	}
+	stage("1.1.0", true)
+	must(t, l.NoteCatalog("1.1.0", "waits"))
+	stage("1.1.0", true)
+	if c, err := l.CatalogIn(CatalogStaged); err != nil || c == nil || c.Note != "waits" {
+		t.Fatalf("staged again: %+v, %v", c, err)
+	}
+	stage("1.2.0", true)
+	wantStates(t, l, map[string]CatalogState{"1.2.0": CatalogStaged})
+	must(t, l.ActivateCatalog("1.2.0"))
+	stage("1.2.0", false)
+
+	// An operator's approval stays, and takes the place of what the daemon staged.
+	must(t, l.ApproveCatalog(bundle("1.3.0"), false))
+	stage("1.3.0", false)
+	stage("1.4.0", true)
+	wantStates(t, l, map[string]CatalogState{"1.2.0": CatalogActive, "1.3.0": CatalogApproved, "1.4.0": CatalogStaged})
+	must(t, l.ApproveCatalog(bundle("1.4.0"), false))
+	must(t, l.RejectCatalog("1.4.0", "1.2.0", "no"))
+	stage("1.4.0", false)
+	wantStates(t, l, map[string]CatalogState{"1.2.0": CatalogActive, "1.4.0": CatalogRejected})
+}
+
 func TestRejectCatalogRestoresTheOneBefore(t *testing.T) {
 	l := openTemp(t)
 	must(t, l.ApproveCatalog(bundle("1.1.0"), false))

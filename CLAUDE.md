@@ -122,6 +122,8 @@ every change to enforcement paths as security-sensitive:
   `trust` (`backendtrust.go`, core `internal/bintrust`): `trust_list`/`trust_confirm` run pre-AUTH
   because they open only ledger-named lines; `trust_inspect`/`trust_add` take caller-named paths, so
   only after AUTH or with the daemon stopped, and record only inspected lines whose hash still matches.
+  The Update page's catalog card uses `catalog_*` ops (`backend_catalog.go`), pre-AUTH like `update catalog`
+  itself: they take no path, and `catalog_use` only the version this session offered.
   The Forensics page relays an allowlist of frames after AUTH (`backend_forensics.go`: never a dataset
   write). A review or training is `forensics_job`: a second connection with the password the session
   proved, beside the request loop, dropped (the daemon then stops the work) on cancel and on EOF.
@@ -386,7 +388,8 @@ Models never run in the root daemon: `sandbox.Start` re-execs `/proc/self/exe` w
 the Go runtime starts (single thread; `AllThreadsSyscall` is ENOTSUP in cgo builds). Keep the order
 namespaces check → priority → rlimits → mounts → uid drop → caps → no_new_privs → Landlock → seccomp; any failing
 step `_exit`s, and only a complete jail sets `sandbox.Role()`, which `main.go` dispatches on. Never
-allow a syscall that takes a path or an address. The worker shares the daemon's cgroup with OOM
+allow a syscall that takes a path or an address (role `fetch`, the catalog download, is the exception: it skips
+mounts, Landlock and seccomp, keeps the host's network, and is given nothing but a path below the fixed URL). The worker shares the daemon's cgroup with OOM
 score 1000, so `Start` refuses unless the unit's effective `OOMPolicy` is `continue` (drop-in,
 `internal/systemd/oomdropin.go`): with the default, losing a worker stops the daemon. The worker
 gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client treat its answers as
@@ -420,7 +423,11 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
   rules. The
   daemon applies one in `catalogapply.go` under the `reloader` lock: tighten (both versions' rules, then
   mark the processes no rule judged, `guard.RefusePrior`) → store → `daemon.conf` + reload → settle, undone
-  last first. Never grant before tighten, nor write `daemon.conf` before the DB. A refresh with a catalog
+  last first. The daemon's daily check (`catalogcheck.go`, `[settings] catalog_updates`) only ever *stages* a
+  release; `stagedUnasked` applies one with no `AccessChanges` under the lock that applies it, and it is never
+  recorded as approved: a section added in between can turn it into a grant. It downloads through
+  `internal/catalogfetch` (jail role `fetch`: nobody, network, no filter), never from the daemon's own process.
+  Never grant before tighten, nor write `daemon.conf` before the DB. A refresh with a catalog
   not yet settled takes the same path. A new `CandidateDir` field needs its `accessRules` line.
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the

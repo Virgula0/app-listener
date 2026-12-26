@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +53,12 @@ func TestNewerAndSerial(t *testing.T) {
 	}
 }
 
+func from(base string) Getter {
+	return func(ctx context.Context, path string, limit int64) ([]byte, error) {
+		return download(ctx, base, path, limit)
+	}
+}
+
 func TestClientLimitsWhatItReads(t *testing.T) {
 	good := &Release{Version: "1.2.3", Size: 3, SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}
 	for name, c := range map[string]struct {
@@ -71,8 +78,7 @@ func TestClientLimitsWhatItReads(t *testing.T) {
 			w.WriteHeader(c.code)
 			_, _ = w.Write([]byte(c.body))
 		}))
-		cl := NewClient()
-		cl.base = srv.URL
+		cl := NewClient(from(srv.URL))
 		if data, err := cl.Catalog(t.Context(), good); (err == nil) != c.ok {
 			t.Errorf("%s: %q, %v", name, data, err)
 		}
@@ -82,8 +88,7 @@ func TestClientLimitsWhatItReads(t *testing.T) {
 		_, _ = w.Write([]byte(strings.Repeat("x", 64)))
 	}))
 	defer srv.Close()
-	cl := NewClient()
-	cl.base = srv.URL
+	cl := NewClient(from(srv.URL))
 	if _, _, _, err := cl.Index(t.Context()); err == nil {
 		t.Error("accepted an unsigned index")
 	}

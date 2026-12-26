@@ -370,12 +370,13 @@ func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cat *instal
 		}
 	}
 	refresher.start()
+	go newCatalogChecker(refresher, trust.vet.ledger).run()
 	// A refresh judges a new version by its freed creator's updater row: the prune keeps it meanwhile.
 	guard.SetSupersedeHold(refresher.refreshes.pending)
 	reload = func() {
 		_, _ = rl.run()
 		// `update catalog` asks with a SIGHUP too.
-		go refresher.applyApproved()
+		go refresher.applyWaiting()
 	}
 	return reload, func() {
 		login.close()

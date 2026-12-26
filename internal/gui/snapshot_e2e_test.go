@@ -405,6 +405,7 @@ func snapUpdate(t *testing.T, s *shell, prefix string) {
 	s.setUpdateAvailable("v0.4.0", true)
 	save(t, prefix+"Overview.png", s.win)
 	s.setUpdateAvailable("", false)
+	snapCatalog(t, s, prefix)
 
 	up.run.start("Update: Latest stable release", "arrow-clockwise")
 	up.show(up.run.root)
@@ -419,6 +420,20 @@ func snapUpdate(t *testing.T, s *shell, prefix string) {
 	ui := &installUI{s: s, run: up.run}
 	ui.showText("Changelog up to v0.4.0", "## v0.4.0\n\n- gui: updater page\n- guard: fixes", func() {})
 	save(t, prefix+"Changelog.png", s.win)
+	s.win.Canvas().Overlays().Top().Hide()
+}
+
+// snapCatalog renders the catalog card with a release waiting, and its review.
+func snapCatalog(t *testing.T, s *shell, prefix string) {
+	t.Helper()
+	c := s.catalog
+	c.st = &editbackend.CatalogStatus{InUse: "1.1.0", BuiltIn: "1.0.0", Updates: "auto", CheckedAt: time.Now(),
+		Stored: []editbackend.CatalogRelease{{Version: "1.2.0", State: "staged", Note: "it allows 2 more thing(s) on this host"}}}
+	c.render()
+	save(t, prefix+"Catalog.png", s.win)
+	c.confirm(&editbackend.CatalogOffer{From: "1.1.0", Version: "1.2.0", Changes: 4, Gains: []string{
+		"Discord: %HOME%/.config/discord/*/DiscordPTB may do everything", "gh: launch rule dropped: auth token"}})
+	save(t, prefix+"CatalogReview.png", s.win)
 	s.win.Canvas().Overlays().Top().Hide()
 }
 
