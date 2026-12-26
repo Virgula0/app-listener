@@ -3,6 +3,7 @@ package install
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -156,7 +157,22 @@ func checkBinaries(e *CandidateDir) error {
 			return fmt.Errorf("bun_launchers: %q is not a command name", l)
 		}
 	}
+	for _, p := range e.Libs {
+		// Trusted in every whitelisted program, not this app's alone: never a file a user can write.
+		if !strings.HasPrefix(p, "/usr/") {
+			return fmt.Errorf("libs: %s is not below /usr", p)
+		}
+	}
 	return checkEach(checkAbs, e.Libs, e.Retired)
+}
+
+// binaryPatterns are the names c gives any access.
+func (c *CandidateDir) binaryPatterns() []string {
+	out := slices.Concat(slices.Collect(maps.Keys(c.Whitelist)), c.LibDirWriters)
+	for _, bins := range c.ScopedWhitelist {
+		out = slices.AppendSeq(out, maps.Keys(bins))
+	}
+	return out
 }
 
 func checkBinary(p string) error {
@@ -168,6 +184,8 @@ func checkBinary(p string) error {
 		return fmt.Errorf("%s is a general tool: any script could read through it", p)
 	case slices.Contains(wineBinaries, base):
 		return fmt.Errorf("%s is Wine, which runs any Windows program", p)
+	case guard.IsLoaderPattern(base):
+		return fmt.Errorf("%s is the dynamic loader, which runs any program", p)
 	}
 	return checkAbs(p)
 }
@@ -186,6 +204,9 @@ func checkWriter(p string) error {
 		return whole || bare
 	}) {
 		return fmt.Errorf("%s names a general tool, Wine or a crash reporter", p)
+	}
+	if guard.IsLoaderPattern(base) {
+		return fmt.Errorf("%s names the dynamic loader, which runs any program", p)
 	}
 	return checkAbs(p)
 }
@@ -284,6 +305,10 @@ func checkOnlyEvents(wl map[string][]string, allowed ...string) error {
 
 func below(dir, p string) bool { return strings.HasPrefix(p, dir+"/") }
 
+// emptySeed: blank, or a JSON object holding at most empty ones. A seed is written into the user's home,
+// where a program would act on more.
+var emptySeed = regexp.MustCompile(`^\s*(\{\s*("\w+"\s*:\s*\{\s*\}\s*)?\}\s*)?$`)
+
 func checkWatches(e *CandidateDir) error {
 	if len(e.WatchRelPaths) > 0 && len(e.RelPaths) != 1 {
 		return errors.New("watch_rel_paths needs exactly one rel_paths entry")
@@ -296,7 +321,10 @@ func checkWatches(e *CandidateDir) error {
 			return fmt.Errorf("watch_rel_paths: %s is not inside %s", w, e.RelPaths[0])
 		}
 	}
-	for s := range e.SeedWatchPaths {
+	for s, content := range e.SeedWatchPaths {
+		if !emptySeed.MatchString(content) {
+			return fmt.Errorf("seed_watch_paths: %s may only be made empty", s)
+		}
 		if !slices.Contains(e.WatchRelPaths, s) {
 			return fmt.Errorf("seed_watch_paths: %s is not one of watch_rel_paths", s)
 		}
@@ -536,7 +564,7 @@ func checkOwnMounts(cat *Catalog) error {
 		if e.OwnMounts {
 			return fmt.Errorf("%s may not set own_mounts", e.ID)
 		}
-		for p := range e.Whitelist {
+		for _, p := range e.binaryPatterns() {
 			if exempt(filepath.Base(p)) {
 				return fmt.Errorf("%s: own_mounts would exempt %s", e.ID, p)
 			}

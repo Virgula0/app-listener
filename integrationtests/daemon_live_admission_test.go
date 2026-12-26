@@ -139,7 +139,7 @@ func (s *IntegrationSuite) asNobody(c testcontainers.Container, what, cmd string
 
 // A whitelisted name in a directory the user owns is the user's to re-point. The trust guard keeps
 // the whitelisted inode itself, so the user swaps the parent directory and leaves a symlink to
-// root's grep; a glob match in a user-owned /opt dir is a symlink to root's sed. Both land on
+// root's grep; a glob match in a user-owned /opt dir is a symlink to root's reader. Both land on
 // root-owned files in root-owned dirs, but no root action placed the names: neither may be
 // admitted. A root package-style upgrade of the root-placed line is still admitted, live.
 func (s *IntegrationSuite) TestDaemon_LiveAdmission_UserPlacedNameRefused() {
@@ -154,7 +154,7 @@ func (s *IntegrationSuite) TestDaemon_LiveAdmission_UserPlacedNameRefused() {
 
 	s.asNobody(c, "swapping the whitelisted tool's directory", "mv /opt/uapp/bin /opt/uapp/old && "+
 		"mkdir /opt/uapp/bin && ln -s /usr/bin/grep /opt/uapp/bin/tool")
-	s.asNobody(c, "planting a glob match", "mkdir -p /opt/evil/bin && ln -s /usr/bin/sed /opt/evil/bin/idea")
+	s.asNobody(c, "planting a glob match", "mkdir -p /opt/evil/bin && ln -s "+swapReaderPath+" /opt/evil/bin/idea")
 
 	old := s.inodeOf(c, "/opt/idea/bin/idea")
 	code, out := s.exec(c, []string{"sh", "-c", "cp " + swapReaderPath + " /opt/idea/bin/.idea.new && " +
@@ -167,28 +167,49 @@ func (s *IntegrationSuite) TestDaemon_LiveAdmission_UserPlacedNameRefused() {
 
 	// The control's admission proves re-syncs judged both planted names.
 	s.assertNeverStolen(c, "/opt/uapp/bin/tool ''", jetbrainsSecret, marker)
-	s.assertNeverStolen(c, "/opt/evil/bin/idea -n p", jetbrainsSecret, marker)
+	s.assertNeverStolen(c, "/opt/evil/bin/idea", jetbrainsSecret, marker)
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// Even root's name for a general tool is not admitted by a catalog pattern: not live, not by the refresh.
+func (s *IntegrationSuite) TestDaemon_LiveAdmission_ToolUnderAnotherNameRefused() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	const marker = "TOP-SECRET-TOOL-ALIAS-2B7E"
+	alias := func(dir string) string { return "mkdir -p " + dir + "/bin && ln -s /usr/bin/sed " + dir + "/bin/idea" }
+	s.startJetBrainsDaemon(c, marker, alias("/opt/before"))
+	s.Require().Truef(s.awaitLog(c, "catalog refresh (daemon start)", 30*time.Second),
+		"the startup catalog refresh did not run: %s", s.readDaemonLog(c))
+	s.exec(c, []string{"sh", "-c", alias("/opt/live") + " && mkdir -p /opt/zcontrol/bin && cp " + swapReaderPath +
+		" /opt/zcontrol/bin/idea"})
+	ok, out := s.awaitStolen(c, "/opt/zcontrol/bin/idea", jetbrainsSecret, marker, 40*time.Second)
+	s.Require().Truef(ok, "control: a root-placed match was not admitted: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+
+	s.assertNeverStolen(c, "/opt/before/bin/idea -n p", jetbrainsSecret, marker)
+	s.assertNeverStolen(c, "/opt/live/bin/idea -n p", jetbrainsSecret, marker)
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
 // The daemon's own catalog refresh (here the startup one) expands /opt/*/bin/idea. A match the
-// user placed, a symlink to root's sed, must not be written to daemon.conf: the reload that follows
-// resolves it by path and would admit sed.
+// user placed, a symlink to root's reader, must not be written to daemon.conf: the reload that follows
+// resolves it by path and would admit that.
 func (s *IntegrationSuite) TestDaemon_CatalogRefresh_UserPlacedSystemMatchRefused() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
 	const marker = "TOP-SECRET-REFRESH-PLANT-71C4"
 	s.startJetBrainsDaemon(c, marker, "mkdir -p /opt/evil && chown 65534:65534 /opt/evil && "+nobodyRun+
-		"sh -c 'mkdir -p /opt/evil/bin && ln -s /usr/bin/sed /opt/evil/bin/idea'")
+		"sh -c 'mkdir -p /opt/evil/bin && ln -s "+swapReaderPath+" /opt/evil/bin/idea'")
 	s.Require().Truef(s.awaitLog(c, "catalog refresh (daemon start)", 30*time.Second),
 		"the startup catalog refresh did not run: %s", s.readDaemonLog(c))
 
-	s.assertNeverStolen(c, "/opt/evil/bin/idea -n p", jetbrainsSecret, marker)
+	s.assertNeverStolen(c, "/opt/evil/bin/idea", jetbrainsSecret, marker)
 	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
 	s.Require().NotContainsf(conf, "/opt/evil", "the refresh wrote the user-placed match:\n%s", conf)
-	s.Require().NotContainsf(conf, "/usr/bin/sed", "the refresh wrote the match's target:\n%s", conf)
+	s.Require().NotContainsf(conf, swapReaderPath, "the refresh wrote the match's target:\n%s", conf)
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }

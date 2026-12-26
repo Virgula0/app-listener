@@ -75,7 +75,7 @@ func TestAccessChanges(t *testing.T) {
 		"name released":          {aws, obj{"reserved_names": nil}, "any program may write %HOME%/.aws-in/a"},
 		"library writer added":   {aws, obj{"lib_dir_writers": []string{"/usr/bin/w", "/usr/bin/w2"}}, "/usr/bin/w2 may write its libraries"},
 		"library writer dropped": {aws, obj{"lib_dir_writers": nil}, ""},
-		"library allowed":        {aws, obj{"libs": []string{"%HOME%/l.so"}}, "Libs changes"},
+		"library allowed":        {aws, obj{"libs": []string{"/usr/lib/l.so"}}, "Libs changes"},
 		"location added":         {aws, obj{"rel_paths": []string{".aws", ".aws2"}}, "RelPaths changes"},
 		"location of a manual section": {other, obj{"rel_paths": []string{".aws", ".other"}},
 			"now sets the whitelist of /home/u/.other"},
@@ -167,6 +167,27 @@ func TestRollbackDropsWhatOnlyTheNewerCatalogAdmits(t *testing.T) {
 			if has := strings.Contains(got, `"`+at(name)+`"`); has != slices.Contains(want, name) {
 				t.Errorf("rollback %v: %s listed: %v\n%s", leaving != nil, name, has, got)
 			}
+		}
+	}
+}
+
+// A catalog names a harmless path; what is there decides.
+func TestCatalogMatchThatResolvesToARunnerIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	for name, target := range map[string]string{"editor": "/usr/bin/vim", "ld": "ld-linux-x86-64.so.2", "aws": ""} {
+		file := filepath.Join(dir, name)
+		if target != "" {
+			real := filepath.Join(dir, filepath.Base(target))
+			if err := os.Symlink(real, file); err != nil {
+				t.Fatal(err)
+			}
+			file = real
+		}
+		if err := os.WriteFile(file, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := RefusedBinary(filepath.Join(dir, name)); (err != nil) != (target != "") {
+			t.Errorf("%s -> %s: %v", name, target, err)
 		}
 	}
 }

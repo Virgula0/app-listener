@@ -187,8 +187,10 @@ daemon stopped, the update takes effect at the next start.
 **Programs already running.** The daemon judges how a program was started only when it starts. A program
 that was running before an update gave it access, or more of it, is therefore refused every protected file
 until you restart it. The journal names it. A program that only gets a new launch rule keeps running as it
-is, and the rule applies from its next start. In a container with its own process
-namespace the daemon can't single it out, so the update waits until you stop that program.
+is, and the rule applies from its next start. After an update made with the daemon stopped, restart the
+programs it whitelisted yourself: the daemon can't tell how a program started before it did. In a container
+with its own process namespace the daemon can't single a running program out, so the update waits until you
+stop it.
 
 **When an update waits.** `status` shows it as `approved`, with the reason. `sudo systemctl reload
 app-listener-daemon` tries again. It happens when `daemon.conf` has an edit you haven't reloaded, or when
@@ -197,9 +199,12 @@ applies it.
 
 **Where it is kept.** The signed files are in `/etc/app-listener/binaries.db`, which the daemon guards, and
 are checked again at every load. An app-listener release carries the catalog it was built with, and a
-stored one is used only while it is newer. The daemon always starts: if the stored catalog is damaged it
-logs `CRITICAL` and uses the one before it, or the built-in one. Those may lack launch rules for programs
-the damaged one had whitelisted, so run `update catalog` again.
+stored one is used only while it is newer. If the stored catalog is damaged, the daemon logs `CRITICAL` and
+starts with the one before it, or the built-in one. Those may lack launch rules for programs the damaged
+one had whitelisted, so run `update catalog` again. An update approved while the daemon was stopped that
+it can't start with is rejected, and it starts with the catalog used before. Launch rules of the catalog in
+use that don't fit your `daemon.conf` still refuse the start: with older rules, the programs it whitelisted
+would run unrestricted.
 
 **Rolling back** also takes the lines only the newer catalog admitted out of `daemon.conf`, one you wrote
 by hand for the same path too. The version you left is marked `rejected`, and `update catalog` says so

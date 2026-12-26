@@ -77,23 +77,19 @@ func UseActive() {
 }
 
 // AtStart picks the catalog a daemon starts with. An approved release becomes the active one here:
-// its rules are then in force before the refresh after the start writes its grants; a rollback stays
-// approved for the running daemon. fits refuses one
-// the running config can't use. A stored release never keeps the daemon from starting: the one before
-// it is used, at worst the embedded.
+// its rules are then in force before the refresh after the start writes its grants. One that fits
+// refuses is rejected. A rollback stays approved for the running daemon.
+//
+// The release in use is given up only when it is damaged, for the one before it, at worst the embedded.
+// It is never given up for not fitting: daemon.conf holds its grants, and a user can make it unfit (a
+// symlink in their home decides which rules a line gets), so its rules would go and the grants stay.
 func AtStart(l *binledger.Ledger, fits func(*install.Catalog) error) *install.Catalog {
 	dropCovered(l)
-	usable := func(cat *install.Catalog, err error) (*install.Catalog, error) {
-		if err == nil && cat != nil {
-			err = fits(cat)
-		}
-		return cat, err
-	}
-	if cat := activateApproved(l, usable); cat != nil {
+	if cat := activateApproved(l, fits); cat != nil {
 		return cat
 	}
 	for _, state := range []binledger.CatalogState{binledger.CatalogActive, binledger.CatalogPrevious} {
-		cat, err := usable(active(l, state))
+		cat, err := active(l, state)
 		if err == nil && cat != nil {
 			return cat
 		}
@@ -106,7 +102,32 @@ func AtStart(l *binledger.Ledger, fits func(*install.Catalog) error) *install.Ca
 	return install.Embedded()
 }
 
-func activateApproved(l *binledger.Ledger, usable func(*install.Catalog, error) (*install.Catalog, error)) *install.Catalog {
+// Withdraw gives up cat, which the daemon failed to start with because of why, and returns the catalog
+// used before it. nil when daemon.conf may hold grants of cat, or of any newer than the one before: the
+// rules for them would go while they stay.
+func Withdraw(l *binledger.Ledger, cat *install.Catalog, why error) *install.Catalog {
+	settled, err := l.SettledCatalog()
+	if err != nil || cat == install.Embedded() || settled == cat.Version() {
+		return nil
+	}
+	before, err := active(l, binledger.CatalogPrevious)
+	if err != nil {
+		return nil
+	}
+	if before == nil {
+		before = install.Embedded()
+	}
+	if settled != "" && catalog.Newer(settled, before.Version()) {
+		return nil
+	}
+	if err := l.RejectCatalog(cat.Version(), before.Version(), why.Error()); err != nil {
+		log.Errorf("daemon: marking catalog %s rejected: %v", cat.Version(), err)
+		return nil
+	}
+	return before
+}
+
+func activateApproved(l *binledger.Ledger, fits func(*install.Catalog) error) *install.Catalog {
 	c, err := l.CatalogIn(binledger.CatalogApproved)
 	if err != nil {
 		log.Errorf("daemon: reading the approved catalog: %v", err)
@@ -115,7 +136,10 @@ func activateApproved(l *binledger.Ledger, usable func(*install.Catalog, error) 
 	if c == nil || c.Rollback {
 		return nil // a rollback drops the newer catalog's lines first, which only the running daemon does
 	}
-	cat, err := usable(load(&c.Bundle))
+	cat, err := load(&c.Bundle)
+	if err == nil {
+		err = fits(cat)
+	}
 	if inUse, readErr := l.CatalogIn(binledger.CatalogActive); err == nil {
 		if err = readErr; err == nil && inUse != nil && !catalog.Newer(c.Version, inUse.Version) {
 			err = fmt.Errorf("it is not newer than %s", inUse.Version)

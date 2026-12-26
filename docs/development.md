@@ -62,9 +62,10 @@ When a change needs both repositories, app-listener goes first. The catalog rele
 `min_app` and `min_prerelease`.
 
 The root binary links no YAML parser. When it loads a catalog it checks what no catalog may do
-(`internal/install/catalogcheck.go`) and refuses all of it on any failure: a general tool, Wine or a
-crash reporter on a whitelist, a wildcard in a whitelisted name, an unknown field, event or hook, a
-launch rule the guard would ignore. A script or a systemd unit is never catalog data: an entry names
+(`internal/install/catalogcheck.go`) and refuses all of it on any failure: a general tool, Wine, the
+dynamic loader or a crash reporter on a whitelist, a wildcard in a whitelisted name, a library outside
+`/usr`, a seeded file with content, an unknown field, event or hook, a launch rule the guard would ignore.
+On the host, a match that resolves to a general tool or the dynamic loader is not admitted either. A script or a systemd unit is never catalog data: an entry names
 a hook compiled into the binary (`internal/install/hooks.go`).
 
 ## Profiling

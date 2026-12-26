@@ -415,7 +415,9 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
   (which builds them from here). A `removed` entry is hidden only by `Offers`, never by `Discover*`:
   the orphan cleanup would drop its vaults' policies.
 - `internal/catalogstore` — which catalog a process works with: a newer signed release from `binaries.db`
-  (`update catalog`), else the embedded one; verified at every load, never fatal at a daemon start. The
+  (`update catalog`), else the embedded one; verified at every load. A start falls back to an older one only
+  when the stored one is damaged or its grants never reached `daemon.conf`, else the grants outlive their
+  rules. The
   daemon applies one in `catalogapply.go` under the `reloader` lock: tighten (both versions' rules, then
   mark the processes no rule judged, `guard.RefusePrior`) → store → `daemon.conf` + reload → settle, undone
   last first. Never grant before tighten, nor write `daemon.conf` before the DB. A refresh with a catalog

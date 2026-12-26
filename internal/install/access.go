@@ -12,6 +12,19 @@ import (
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 )
 
+// reordered returns the entry that decides path in next but, though it covered it, not in prev: of two
+// covering a path, the first in the catalog wins.
+func reordered(prev, next *Catalog, was map[string]bool, path string, users []User) *CandidateDir {
+	e, _ := next.ResolveEntry(path, users)
+	if e == nil || !was[e.ID] {
+		return nil
+	}
+	if old, _ := prev.ResolveEntry(path, users); old != nil && old.ID == e.ID {
+		return nil
+	}
+	return e
+}
+
 // AccessChanges lists what next allows on this host that prev did not, one line each: empty means
 // next only restricts, or only touches apps cfg doesn't guard. It compares the catalogs, not the
 // configs they produce: a pattern for a program not installed yet would be admitted later, unasked.
@@ -20,6 +33,9 @@ func AccessChanges(prev, next *Catalog, cfg *daemonconfig.Config, users []User) 
 	guarded := map[string]bool{}
 	for _, path := range sectionPaths(cfg) {
 		was, now := prev.guarding(path, users), next.guarding(path, users)
+		if e := reordered(prev, next, was, path, users); e != nil {
+			out = append(out, fmt.Sprintf("%s: now sets the whitelist of %s", e.Name, path))
+		}
 		for id := range was {
 			guarded[id] = true
 		}

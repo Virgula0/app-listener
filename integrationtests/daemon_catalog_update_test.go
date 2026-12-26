@@ -20,6 +20,7 @@ const (
 	updateMarker  = "TOP-SECRET-CATALOG-UPDATE-51C7"
 	updateSecret  = "/root/.aws/credentials"
 	updateNewBin  = "/usr/bin/awsnew"
+	updateThread  = "/usr/bin/awsthread" // exploits/exited_leader, whitelisted by the release too
 	updateVersion = "1.99.0"
 	updateConf    = "[watch /root/.aws]\nneed_encryption: false\n/usr/bin/aws"
 	updatePort    = "18765"
@@ -37,6 +38,7 @@ func (s *IntegrationSuite) signedRelease() (cat, index, sig, pub []byte) {
 	for _, e := range doc["entries"].([]any) {
 		if e := e.(map[string]any); e["id"] == "aws" {
 			e["whitelist"].(map[string]any)[updateNewBin] = []string{"*"}
+			e["whitelist"].(map[string]any)[updateThread] = []string{"*"}
 			e["launch_rules"].(map[string]any)["awsnew"] = []any{map[string]any{"env": "AWSNEW_PLUGIN"}}
 		}
 	}
@@ -77,6 +79,7 @@ func (s *IntegrationSuite) startUpdateDaemon(opts ...func(*testcontainers.Contai
 		"latest/download/index.json.sig": sig, "download/v" + updateVersion + "/catalog.json": cat, "server.pl": []byte(updateServer)} {
 		s.Require().NoError(c.CopyToContainer(s.ctx, data, "/release/"+path, 0o644))
 	}
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/exited_leader"), updateThread, 0o755))
 	server = s.capturePID(c, "nohup perl /release/server.pl > /tmp/server.log 2>&1 &")
 	s.Require().True(s.waitPortListening(c, 18765, 10*time.Second), "the release server must listen")
 	s.startDaemon(c, updateConf)
@@ -132,7 +135,10 @@ func (s *IntegrationSuite) TestDaemon_CatalogUpdate_RulesBeforeAccess() {
 	clean := s.capturePID(c, "nohup "+updateNewBin+" -c '"+loop+"' > /tmp/clean.log 2>/dev/null &")
 	race := s.capturePID(c, "nohup sh -c 'while :; do "+updateBadEnv+" "+updateNewBin+" -c \"read l < "+updateSecret+
 		" && echo \\\"\\$l\\\"\"; done' > /tmp/race.log 2>/dev/null &")
-	defer s.killPIDs(c, early, clean, race)
+	leader := s.capturePID(c, "nohup "+updateThread+" "+updateSecret+" > /tmp/leader.log 2>/dev/null &")
+	defer s.killPIDs(c, early, clean, race, leader)
+	code, _ := s.exec(c, []string{"sh", "-c", fmt.Sprintf("sleep 1; ! readlink /proc/%d/exe", leader)})
+	s.Require().Zero(code, "the main thread must be gone")
 
 	out := s.updateCatalog(c, "--yes")
 	s.Require().Contains(out, updateNewBin+" may do everything", "the new access must be shown")
@@ -144,15 +150,17 @@ func (s *IntegrationSuite) TestDaemon_CatalogUpdate_RulesBeforeAccess() {
 	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
 	s.Require().Contains(conf, updateNewBin)
 	s.Require().NotContains(s.updateRead(c, updateBadEnv, updateNewBin), updateMarker, "the new rule must hold")
-	for _, log := range []string{"early", "clean", "race"} {
+	for _, log := range []string{"early", "clean", "race", "leader"} {
 		_, got := s.exec(c, []string{"sh", "-c", "head -c 300 /tmp/" + log + ".log"})
 		s.Require().NotContainsf(got, updateMarker, "%s read the secret; daemon log:\n%s", log, s.readDaemonLog(c))
 	}
-	for _, pid := range []int{early, clean, race} {
+	for _, pid := range []int{early, clean, race, leader} {
 		code, _ := s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill -0 %d", pid)})
 		s.Require().Equalf(0, code, "pid %d must have kept trying", pid)
 	}
-	s.killPIDs(c, early, clean, race, server)
+	s.killPIDs(c, early, clean, race, leader, server)
+	_, fresh := s.exec(c, []string{"sh", "-c", "timeout 2 " + updateThread + " " + updateSecret + " | head -c 200"})
+	s.Require().Contains(fresh, updateMarker, "a fresh start of the same program must read")
 
 	s.stopUpdateDaemon(c)
 	s.launchDaemon(c)

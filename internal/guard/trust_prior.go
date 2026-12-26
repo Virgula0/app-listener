@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -86,12 +87,14 @@ const (
 type procView interface {
 	// forks counts the processes started since boot.
 	forks() (string, error)
-	// exes maps each process not in known to its exe, unreadableExe when that can't be told.
+	// exes maps each process to its exe, unreadableExe when that can't be told, but for those known has
+	// one of already.
 	exes(known map[uint32]GuardInodeKey) (map[uint32]GuardInodeKey, error)
 }
 
-// No file has inode 0. noExe is a kernel thread or a process that exited.
-var unreadableExe, noExe = GuardInodeKey{}, GuardInodeKey{Dev: 1}
+// No file has inode 0. kernelThread never runs an exe without an exec. exitedExe had no thread left
+// running when looked at: a later look doesn't take that for known.
+var unreadableExe, kernelThread, exitedExe = GuardInodeKey{}, GuardInodeKey{Dev: 1}, GuardInodeKey{Dev: 2}
 
 // refuseRunning calls refuse for each process running one of exes, until none is left. Later execs are
 // judged, so only a fork can make another unjudged process, and it inherits its parent's mark. Each
@@ -184,18 +187,68 @@ func (hostProc) exes(known map[uint32]GuardInodeKey) (map[uint32]GuardInodeKey, 
 			continue
 		}
 		pid := uint32(n)
-		if _, ok := known[pid]; ok {
+		if k, ok := known[pid]; ok && k != exitedExe {
 			continue
 		}
-		dev, ino, err := ebpf.StatInode("/proc/" + name + "/exe")
-		switch {
-		case err == nil:
-			out[pid] = GuardInodeKey{Dev: dev, Ino: ino}
-		case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ESRCH):
-			out[pid] = noExe
-		default:
-			out[pid] = unreadableExe
-		}
+		out[pid] = processExe("/proc/" + name)
 	}
 	return out, nil
+}
+
+// processExe reads the exe of the process at proc. One whose main thread called exit(2) has none under
+// its own pid while its other threads run on with it, so each thread is asked. fork counts new
+// threads too: with none started meanwhile, no live one is missed.
+func processExe(proc string) GuardInodeKey {
+	k := exeAt(proc)
+	if k != exitedExe {
+		return k
+	}
+	if isKernelThread(proc) {
+		return kernelThread
+	}
+	tasks, err := os.ReadDir(proc + "/task")
+	if err != nil {
+		if gone(err) {
+			return exitedExe
+		}
+		return unreadableExe
+	}
+	for _, t := range tasks {
+		if k := exeAt(proc + "/task/" + t.Name()); k != exitedExe {
+			return k
+		}
+	}
+	return exitedExe
+}
+
+// exeAt is the exe of one task, exitedExe when it has none.
+func exeAt(task string) GuardInodeKey {
+	dev, ino, err := ebpf.StatInode(task + "/exe")
+	switch {
+	case err == nil:
+		return GuardInodeKey{Dev: dev, Ino: ino}
+	case gone(err):
+		return exitedExe
+	}
+	return unreadableExe
+}
+
+func gone(err error) bool { return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) }
+
+// pfKthread is PF_KTHREAD (include/linux/sched.h), which no process can set on itself.
+const pfKthread = 0x00200000
+
+func isKernelThread(proc string) bool {
+	stat, err := os.ReadFile(proc + "/stat")
+	if err != nil {
+		return false
+	}
+	// "pid (comm) state ppid pgrp session tty tpgid flags": comm is the process's own text.
+	_, rest, _ := bytes.Cut(stat[max(0, bytes.LastIndexByte(stat, ')')):], []byte(" "))
+	fields := strings.Fields(string(rest))
+	if len(fields) < 7 {
+		return false
+	}
+	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	return err == nil && flags&pfKthread != 0
 }

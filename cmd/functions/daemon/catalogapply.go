@@ -49,6 +49,16 @@ func startCatalog(cfg *daemonconfig.Config) *install.Catalog {
 	return catalogstore.AtStart(l, func(cat *install.Catalog) error { return refuseUnfitLaunchRules(cat, cfg) })
 }
 
+// withdrawCatalog is catalogstore.Withdraw on the installed ledger.
+func withdrawCatalog(cat *install.Catalog, why error) *install.Catalog {
+	l, err := binledger.Open(binledger.DefaultPath)
+	if err != nil {
+		return nil
+	}
+	defer l.Close()
+	return catalogstore.Withdraw(l, cat, why)
+}
+
 // catalogSettled reports whether cat's grants reached daemon.conf in an earlier run. An unreadable
 // answer is no: applying them again in order is always safe.
 func catalogSettled(l catalogLedger, cat *install.Catalog) bool {
@@ -117,7 +127,12 @@ func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *dae
 		committed = cfg != nil
 	}
 	if err != nil {
-		r.unwrite(p)
+		if undoErr := r.unwrite(p); undoErr != nil {
+			// daemon.conf keeps next's grants: so must every later reload and start keep its rules.
+			install.Use(next)
+			r.settled = false
+			return fmt.Errorf("%w; daemon.conf could not be restored either (%w): catalog %s stays the stored one", err, undoErr, next.Version())
+		}
 		if prev != next {
 			if rejectErr := r.ledger.RejectCatalog(next.Version(), prev.Version(), err.Error()); rejectErr != nil {
 				log.Errorf("daemon: CRITICAL: catalog %s failed but stays the stored one (%v): the next start uses it", next.Version(), rejectErr)

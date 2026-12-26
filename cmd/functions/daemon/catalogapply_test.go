@@ -215,6 +215,29 @@ func TestApplyApprovedUndoesAFailure(t *testing.T) {
 	}
 }
 
+// daemon.conf keeps the new grants: the new rules must stay with them, now and at the next start.
+func TestApplyApprovedKeepsTheRulesWhenTheFileCannotBeRestored(t *testing.T) {
+	r, e, l, confPath, _ := applyFixture(t)
+	old := install.Current()
+	defer install.Use(old)
+	e.failReload = 1
+	e.onStep = func(step string) {
+		if strings.HasPrefix(step, "reload") {
+			text, _ := os.ReadFile(confPath)
+			if err := os.WriteFile(confPath, append(text, "# edited meanwhile\n"...), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	r.applyApproved()
+	if want := []string{"tighten " + old.Version() + "+1.99.0", "store 1.99.0", "reload 1.99.0"}; !slices.Equal(e.steps, want) {
+		t.Errorf("steps %q, want %q", e.steps, want)
+	}
+	if l.active != "1.99.0" || install.Current().Version() != "1.99.0" || r.settled {
+		t.Errorf("stored %s, in use %s, settled %v", l.active, install.Current().Version(), r.settled)
+	}
+}
+
 func TestApplyApprovedLeavesAnUnloadedEditAlone(t *testing.T) {
 	r, e, l, confPath, _ := applyFixture(t)
 	edited := string(r.cfg.Raw) + "# operator edit\n"

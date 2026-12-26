@@ -303,25 +303,21 @@ func trustStartupError(err error) error {
 		"whitelisted process could read the guarded secrets", constants.ErrCriticalStartup, err)
 }
 
-// startTrustGuardFallingBack is startTrustGuard that a downloaded catalog can't make fail: with one
-// the guard refuses, it starts with the embedded catalog instead, and says which it used.
+// startTrustGuardFallingBack is startTrustGuard, going back to the catalog used before when the trust
+// guard refuses one approved while the daemon was stopped (catalogstore.Withdraw). It says which it used.
 func startTrustGuardFallingBack(cat *install.Catalog, cfg *daemonconfig.Config) (*install.Catalog, *trustManager, error) {
 	m, err := startTrustGuard(cat, cfg)
-	own := install.Embedded()
-	if err == nil || cat == own || refuseUnfitLaunchRules(own, cfg) != nil {
-		return cat, m, err
+	if err == nil {
+		return cat, m, nil
 	}
-	m, ownErr := startTrustGuard(own, cfg)
-	if ownErr != nil {
+	before := withdrawCatalog(cat, err)
+	if before == nil || refuseUnfitLaunchRules(before, cfg) != nil {
 		return cat, nil, err
 	}
-	log.Errorf("daemon: CRITICAL: the trust guard refused catalog %s (%v): using the built-in %s, whose rules may not "+
-		"cover programs the newer one whitelisted", cat.Version(), err, own.Version())
-	if rejectErr := m.vet.ledger.RejectCatalog(cat.Version(), "", err.Error()); rejectErr != nil {
-		log.Errorf("daemon: marking catalog %s rejected: %v", cat.Version(), rejectErr)
-	}
-	install.Use(own)
-	return own, m, nil
+	log.Errorf("daemon: the trust guard refused catalog %s (%v): going back to %s", cat.Version(), err, before.Version())
+	install.Use(before)
+	m, err = startTrustGuard(before, cfg)
+	return before, m, err
 }
 
 // tighten applies cat (install.Catalog.Tightened) ahead of a reload: the launch rules and library

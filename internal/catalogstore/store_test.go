@@ -1,6 +1,7 @@
 package catalogstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -98,6 +99,9 @@ func TestAtStart(t *testing.T) {
 			approve(t, l, "1.99.0", false, true)
 			approve(t, l, own, true, false)
 		}, nil, "", "1.99.0", map[string]binledger.CatalogState{own: binledger.CatalogApproved, "1.99.0": binledger.CatalogActive}},
+		// Its grants are in daemon.conf: only the start itself may refuse it.
+		"active, does not fit the config": {func(t *testing.T, l *binledger.Ledger) { approve(t, l, "1.99.0", false, true) },
+			nil, "1.99.0", "1.99.0", map[string]binledger.CatalogState{"1.99.0": binledger.CatalogActive}},
 		"active damaged": {func(t *testing.T, l *binledger.Ledger) {
 			approve(t, l, "1.98.0", false, true)
 			approve(t, l, "1.99.0", false, true)
@@ -139,6 +143,39 @@ func TestAtStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWithdrawOnlyBeforeTheGrants(t *testing.T) {
+	unsigned(t)
+	own := install.Embedded().Version()
+	for _, c := range []struct{ settled, want string }{{"", "1.98.0"}, {own, "1.98.0"}, {"1.98.0", "1.98.0"}, {"1.99.0", ""}, {"1.98.5", ""}} {
+		l := openLedger(t)
+		approve(t, l, "1.98.0", false, true)
+		approve(t, l, "1.99.0", false, true)
+		if c.settled != "" {
+			if err := l.SettleCatalog(c.settled); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cat, err := Active(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if before := Withdraw(l, cat, errors.New("no")); before != nil {
+			got = before.Version()
+		}
+		after, err := Active(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := cmp.Or(c.want, "1.99.0"); got != c.want || after.Version() != want {
+			t.Errorf("settled %q: back to %q, want %q; stored %s", c.settled, got, c.want, after.Version())
+		}
+	}
+	if Withdraw(openLedger(t), install.Embedded(), errors.New("no")) != nil {
+		t.Error("gave up the built-in catalog")
 	}
 }
 

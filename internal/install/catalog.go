@@ -746,6 +746,21 @@ func (c *Candidate) FilterExistingScoped(watchPaths []string) []ScopedRule {
 	return out
 }
 
+// RefusedBinary refuses a match no catalog line may admit: a multicall the daemon can't key per applet
+// (dropped at load), and what checkBinary refuses by name, under any other name.
+func RefusedBinary(path string) error {
+	if err := guard.MulticallRefusal(path); err != nil {
+		return err
+	}
+	if err := guard.LoaderRefusal(path); err != nil {
+		return err
+	}
+	if ResolvesToGeneralTool(path) {
+		return fmt.Errorf("%s is a general tool: any script could read through it", path)
+	}
+	return nil
+}
+
 // existingWhitelist drops missing entries and expands globs (*, ?, [) to existing matches,
 // re-evaluated every install so relocated apps are found; matches inherit the pattern's events.
 // Discovery keys on it, so an app installed only as a script is still proposed.
@@ -768,9 +783,8 @@ func (c *Candidate) existingWhitelist() []BinaryRule {
 			out = append(out, rule)
 		}
 	}
-	// A multicall the daemon can't key per applet would be dropped at load: never write it.
 	return slices.DeleteFunc(out, func(r BinaryRule) bool {
-		err := guard.MulticallRefusal(r.Path)
+		err := RefusedBinary(r.Path)
 		if err != nil {
 			log.Warnf("%s: whitelist entry skipped — %v", c.Entry.Name, err)
 		}

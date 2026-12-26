@@ -404,6 +404,7 @@ type refreshPlan struct {
 	cur, text []byte
 	cfg       *daemonconfig.Config // text parsed; the running config when nothing changes
 	changes   []install.SectionChange
+	written   bool
 }
 
 func (p *refreshPlan) changed() bool { return !bytes.Equal(p.cur, p.text) }
@@ -470,7 +471,7 @@ func (r *catalogRefresher) refreshOnce(cat *install.Catalog, cfg *daemonconfig.C
 		return err
 	}
 	if next, err := r.engine.reload(cat); next == nil {
-		r.unwrite(p)
+		_ = r.unwrite(p) // logged
 		return fmt.Errorf("the reload of the refreshed configuration failed: %w", err)
 	}
 	return nil
@@ -484,6 +485,7 @@ func (r *catalogRefresher) write(p *refreshPlan) error {
 	if err := swapFile(r.configPath, p.cur, p.text); err != nil {
 		return err
 	}
+	p.written = true
 	for _, c := range p.changes {
 		logRefreshChange(os.Stderr, c)
 	}
@@ -491,13 +493,15 @@ func (r *catalogRefresher) write(p *refreshPlan) error {
 }
 
 // unwrite puts the running config's text back after a failed reload, so the file keeps describing it.
-func (r *catalogRefresher) unwrite(p *refreshPlan) {
-	if !p.changed() {
-		return
+func (r *catalogRefresher) unwrite(p *refreshPlan) error {
+	if !p.changed() || !p.written {
+		return nil
 	}
-	if err := swapFile(r.configPath, p.text, p.cur); err != nil {
-		log.Errorf("daemon: catalog refresh: restoring %s after a failed reload: %v", r.configPath, err)
+	err := swapFile(r.configPath, p.text, p.cur)
+	if err != nil {
+		log.Errorf("daemon: CRITICAL: catalog refresh: restoring %s after a failed reload: %v", r.configPath, err)
 	}
+	return err
 }
 
 // refreshAdmits vets a match the refresh would add. One in the section user's home passes the

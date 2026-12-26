@@ -1050,7 +1050,7 @@ func buildOneGuard(cat *install.Catalog, r *daemonconfig.Resource, self guard.Bi
 		// Pin LSM links so a SIGKILL leaves the tree enforced until ExecStopPost locks the vault.
 		guard.WithPinning(pin.prefix(r.Path)),
 		guard.WithBackingDevices(deviceSet),
-		guard.WithSystemPatterns(system),
+		guard.WithSystemPatterns(system, install.RefusedBinary),
 		guard.WithReviewed(r.Reviewed),
 		guard.WithVettedKeys(vetted),
 		guard.WithBinaryLinks(links),
