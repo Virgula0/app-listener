@@ -29,6 +29,10 @@ type CandidateDir struct {
 	// ".local/share/Steam/config" and ".steam") share one entry and Name. It never
 	// changes either: a refresh finds the app's [libraries] block by it.
 	Name string `json:"name"`
+	// Removed says why the installer no longer offers the entry. An entry is never deleted: its paths
+	// stay known to uninstall, backups and the orphan cleanup (which would drop a vault's policy), and
+	// a host that guards it keeps its refresh and launch rules.
+	Removed string `json:"removed,omitzero"`
 	// RelPaths are home-relative locations. More than one may exist on a host; each existing one is
 	// its own watch + fscrypt root, all sharing this entry's Whitelist. Set exactly one of
 	// RelPaths/AbsPaths.
@@ -662,6 +666,14 @@ func (cat *Catalog) DiscoverSystem() []Candidate {
 		}
 	}
 	return out
+}
+
+// Offers is every candidate the installer may propose to users. A Removed entry's is left out unless
+// configured says the host already guards its path: a wizard re-run rebuilds daemon.conf from the picks.
+func (cat *Catalog) Offers(users []User, configured func(path string) bool) []Candidate {
+	all := slices.Concat(cat.DiscoverForUsers(users), cat.DiscoverRuntime(users), cat.DiscoverPorts(users),
+		cat.DiscoverSecrets(users))
+	return slices.DeleteFunc(all, func(c Candidate) bool { return c.Entry.Removed != "" && !configured(c.Path) })
 }
 
 // DiscoverForUsers probes every selected user's paths plus system-level entries, deduplicated by

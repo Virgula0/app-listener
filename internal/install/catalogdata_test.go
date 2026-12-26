@@ -158,3 +158,16 @@ func TestDecodeCatalogRefusesDuplicateKeys(t *testing.T) {
 		t.Error("accepted a duplicate key")
 	}
 }
+
+func TestDecodeCatalogRequires(t *testing.T) {
+	with := func(keys string) error {
+		_, err := DecodeCatalog([]byte(strings.Replace(string(embeds.Catalog), `"version":`, keys+`"version":`, 1)))
+		return err
+	}
+	if err := with(`"min_app": "0.5.0", "min_prerelease": "20261228-000000", `); err != nil {
+		t.Error(err)
+	}
+	if err := with(`"min_app": "0.5.0", `); err == nil {
+		t.Error("accepted a requirement for stable releases alone")
+	}
+}

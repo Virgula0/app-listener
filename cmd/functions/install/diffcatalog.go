@@ -163,16 +163,8 @@ func addedResources(prev, merged *daemonconfig.Config) *daemonconfig.Config {
 // path/encryption root nor nested with one (either direction): what a diff would propose adding.
 func uncoveredCandidates(cfg *daemonconfig.Config, users []inst.User) []inst.Candidate {
 	covered := inst.CoveredPaths(cfg)
-	cat := inst.Current()
-	all := slices.Concat(cat.DiscoverForUsers(users), cat.DiscoverRuntime(users), cat.DiscoverPorts(users),
-		cat.DiscoverSecrets(users))
-	var fresh []inst.Candidate
-	for i := range all {
-		if !inst.PathCovered(all[i].Path, covered) {
-			fresh = append(fresh, all[i])
-		}
-	}
-	return fresh
+	isCovered := func(path string) bool { return inst.PathCovered(path, covered) }
+	return slices.DeleteFunc(inst.Current().Offers(users, isCovered), func(c inst.Candidate) bool { return isCovered(c.Path) })
 }
 
 // appendSectionsAndEdit appends the generated sections verbatim to the existing config and opens

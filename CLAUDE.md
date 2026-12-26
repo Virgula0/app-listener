@@ -410,6 +410,10 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
   `make catalog-dev` to the embedded `embeds/catalog.json`: never edit the JSON, never link a YAML
   parser here. `DecodeCatalog` refuses the whole catalog on any `catalogcheck.go` failure: what a
   catalog key must not be able to do belongs there, not in a test. Find entries by id, never by name.
+  What ships is a signed release (`make catalog-sync`; CI's `make catalog-verify` refuses dev output):
+  `internal/catalog` checks the index, `tools/catalogrelease` + `CheckSuccessor` run in the catalog's CI
+  (which builds them from here). A `removed` entry is hidden only by `Offers`, never by `Discover*`:
+  the orphan cleanup would drop its vaults' policies.
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the
   master key" checks that gate `install`, `uninstall`, `edit-protected`.

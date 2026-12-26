@@ -173,7 +173,9 @@ func bunLaunchersOffered(cfg *daemonconfig.Config, u inst.User) []string {
 	found := map[string]bool{}
 	cands := inst.Current().Discover(u)
 	for i := range cands {
-		found[cands[i].Entry.Name] = true
+		if cands[i].Entry.Removed == "" {
+			found[cands[i].Entry.Name] = true
+		}
 	}
 	return bunLaunchers(func(e *inst.CandidateDir) bool { return found[e.Name] || bunEntryConfigured(cfg, e, u) })
 }

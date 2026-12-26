@@ -10,11 +10,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"debug/elf"
 	"encoding/hex"
 	"encoding/json/v2"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -845,7 +843,7 @@ func fetchRelease(apiBase, repo, tag string, client *http.Client) (githubRelease
 // verifyRelease checks the checksum's Ed25519 signature against the embedded key, that it was
 // signed for assetName, then the checksum against the binary, then the GitHub asset digest.
 func verifyRelease(binPath, checksumPath, sigPath, assetDigest, assetName string) error {
-	pub, err := parsePublicKey(certificates.ReleasePublicKeyPEM)
+	pub, err := certificates.ParsePublicKey(certificates.ReleasePublicKeyPEM)
 	if err != nil {
 		return fmt.Errorf("parsing the embedded release public key: %w", err)
 	}
@@ -891,23 +889,6 @@ func verifyReleaseWithKey(binPath, checksumPath, sigPath, assetDigest, assetName
 		}
 	}
 	return nil
-}
-
-// parsePublicKey parses the embedded PEM SPKI Ed25519 public key.
-func parsePublicKey(pemBytes []byte) (ed25519.PublicKey, error) {
-	block, _ := pem.Decode(pemBytes)
-	if block == nil {
-		return nil, errors.New("no PEM block found")
-	}
-	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	ed, ok := pub.(ed25519.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("unexpected public key type %T", pub)
-	}
-	return ed, nil
 }
 
 // parseChecksum extracts the validated sha256 hex token and the file name of a one-line

@@ -350,7 +350,10 @@ tidy:
 	go mod tidy
 .PHONY: tidy
 
-CATALOG_JSON = internal/install/embeds/catalog.json
+CATALOG_DIR = internal/install/embeds
+CATALOG_JSON = $(CATALOG_DIR)/catalog.json
+CATALOG_URL = https://github.com/Virgula0/app-listener-catalog/releases/latest/download
+CATALOG_RELEASE = build/catalog-release
 
 # Compiles the catalog/ submodule's YAML into the embedded catalog. The tests load it, so they refuse
 # one the binary would refuse at start.
@@ -359,6 +362,21 @@ catalog-dev:
 	cd catalog/tools/compile && go run . -o "$(CURDIR)/$(CATALOG_JSON)" ../..
 	CGO_ENABLED=1 go test ./internal/install -count=1
 .PHONY: catalog-dev
+
+# Replaces the embedded catalog with the last signed release, once its signature is checked.
+catalog-sync:
+	mkdir -p $(CATALOG_RELEASE)
+	cd $(CATALOG_RELEASE) && curl -fsSL --fail-early --proto '=https' --max-time 60 --remote-name-all \
+		$(CATALOG_URL)/catalog.json $(CATALOG_URL)/index.json $(CATALOG_URL)/index.json.sig
+	go run ./tools/catalogverify $(CATALOG_RELEASE)
+	cp $(CATALOG_RELEASE)/catalog.json $(CATALOG_RELEASE)/index.json $(CATALOG_RELEASE)/index.json.sig $(CATALOG_DIR)/
+	CGO_ENABLED=1 go test ./internal/install -count=1
+.PHONY: catalog-sync
+
+# CI and the release build: what ships is a signed catalog, not `make catalog-dev` output.
+catalog-verify:
+	go run ./tools/catalogverify $(CATALOG_DIR)
+.PHONY: catalog-verify
 
 # Drops make build's Go module and build caches (the next build re-downloads).
 clean-build-cache:

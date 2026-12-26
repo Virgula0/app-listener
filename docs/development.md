@@ -17,6 +17,8 @@ Contributor-oriented notes (architecture, the BPF verifier budget, test conventi
 | `make test-integration` | Docker integration and bypass suite (rootful Docker) |
 | `make lint` | golangci-lint (default and GUI build), then `tools/codecheck`: dead code under every build tag set, unused symbols, duplicate bodies, forwarding wrappers. Accepted hits go in `tools/codecheck/allow.txt` with a reason (run `make generate` first) |
 | `make catalog-dev` | Compile the `catalog/` submodule into the embedded catalog (see [Catalog](#catalog)) |
+| `make catalog-sync` | Replace the embedded catalog with the last signed release, after checking its signature |
+| `make catalog-verify` | Check that the embedded catalog is a signed release (CI and every release build run it) |
 | `make vuln` | govulncheck over the module (`GUI=1` scans the GUI build; run `make generate` first) |
 | `make pprof` | Save CPU, heap, allocation and goroutine profiles of a daemon started with `--pprof` |
 | `make clean` | Remove build artifacts |
@@ -33,7 +35,25 @@ changing an entry needs the submodule:
 
 1. `git submodule update --init catalog`
 2. edit `catalog/entries/*.yaml` (or `catalog/sets.yaml`, the lists several entries share)
-3. `make catalog-dev`, then commit the JSON here and the YAML there
+3. `make catalog-dev` to try it here
+4. open a pull request in the catalog's repository and, once its release is signed, `make catalog-sync`
+   here and commit the three files and the submodule
+
+What ships must be a signed release: CI and the release build refuse `make catalog-dev` output.
+
+A release has three files. `catalog.json` is the catalog. `index.json` lists every version with its
+hash, its size and the oldest app-listener it works with, plus a serial that grows at each release.
+`index.json.sig` is the index's Ed25519 signature, checked against
+`certificates/app-listener-catalog.pub` (`internal/catalog`). The catalog has its own key, which signs
+no binary. `tools/catalogrelease` builds the index in the catalog's CI and refuses a release that would
+leave hosts with access the catalog took away (`internal/install/catalogsuccessor.go`):
+
+- an entry is never deleted or renamed, and keeps its locations. `removed: <reason>` stops the
+  installer offering it, while hosts that guard it keep their section, launch rules and vault
+- a whitelist or `lib_dir_writers` line that goes away is listed in `retired`, and stays there
+
+When a change needs both repositories, app-listener goes first. The catalog release then names it in
+`min_app` and `min_prerelease`.
 
 The root binary links no YAML parser. When it loads a catalog it checks what no catalog may do
 (`internal/install/catalogcheck.go`) and refuses all of it on any failure: a general tool, Wine or a

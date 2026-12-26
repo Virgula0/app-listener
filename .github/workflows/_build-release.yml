@@ -87,6 +87,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Before anything is built. A ref from before the catalog had its own repository has no such target.
+      - name: The embedded catalog is a signed release
+        run: |
+          set -euo pipefail
+          if grep -q '^catalog-verify:' Makefile; then make catalog-verify; fi
+
       # The eBPF objects MUST be regenerated here, never taken from git: an
       # object compiled against a different kernel's BTF than the release
       # target can hit the verifier's complexity limit — or, worse, verify

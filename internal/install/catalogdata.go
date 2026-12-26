@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/Virgula0/app-listener/internal/catalog"
 	"github.com/Virgula0/app-listener/internal/install/embeds"
 )
 
@@ -20,7 +21,8 @@ const everyEvent = "*"
 var catalogVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
 
 type catalogFile struct {
-	Version string         `json:"version"`
+	Version string `json:"version"`
+	catalog.Requires
 	Entries []CandidateDir `json:"entries"`
 }
 
@@ -35,6 +37,9 @@ func DecodeCatalog(data []byte) (*Catalog, error) {
 	if len(v) != 4 || v[1] != catalogMajor {
 		return nil, fmt.Errorf("catalog: version %q: this app-listener reads format %s only", f.Version, catalogMajor)
 	}
+	if err := f.Check(); err != nil {
+		return nil, fmt.Errorf("catalog: %w", err)
+	}
 	var errs []error
 	for i := range f.Entries {
 		if err := f.Entries[i].readEvents(); err != nil {
@@ -48,7 +53,7 @@ func DecodeCatalog(data []byte) (*Catalog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
-	c.version = f.Version
+	c.version, c.requires = f.Version, f.Requires
 	if err := checkCatalog(c); err != nil {
 		return nil, err
 	}

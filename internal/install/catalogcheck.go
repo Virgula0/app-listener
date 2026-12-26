@@ -64,6 +64,9 @@ func checkName(e *CandidateDir) error {
 	if e.Name == "" || !ConfSafePath(e.Name) {
 		return fmt.Errorf("name %q can't be written to daemon.conf", e.Name)
 	}
+	if e.Removed != "" && (!ConfSafePath(e.Removed) || slices.Contains(requiredEntries, e.ID)) {
+		return errors.New("removed: a quote or control character, or an entry code relies on")
+	}
 	return nil
 }
 
@@ -477,6 +480,24 @@ func checkRule(r *daemonconfig.LaunchRule) error {
 	return nil
 }
 
+// locationKeys names what the entry guards.
+func (c *CandidateDir) locationKeys() []string {
+	var keys []string
+	for _, p := range slices.Concat(c.RelPaths, c.AbsPaths) {
+		keys = append(keys, "path "+p)
+	}
+	for _, p := range c.Ports {
+		keys = append(keys, daemonconfig.PortAnchor(p))
+	}
+	if c.IsRuntime() {
+		keys = append(keys, "runtime directory "+c.RuntimeDir)
+	}
+	if c.IsSecret() {
+		keys = append(keys, "secret "+c.Secret)
+	}
+	return keys
+}
+
 func checkUnique(cat *Catalog) error {
 	seen := map[string]string{}
 	claim := func(e *CandidateDir, what string) error {
@@ -488,20 +509,7 @@ func checkUnique(cat *Catalog) error {
 	}
 	for i := range cat.entries {
 		e := &cat.entries[i]
-		keys := []string{"id " + e.ID, "name " + e.Name}
-		for _, p := range slices.Concat(e.RelPaths, e.AbsPaths) {
-			keys = append(keys, "path "+p)
-		}
-		for _, p := range e.Ports {
-			keys = append(keys, daemonconfig.PortAnchor(p))
-		}
-		if e.IsRuntime() {
-			keys = append(keys, "runtime directory "+e.RuntimeDir)
-		}
-		if e.IsSecret() {
-			keys = append(keys, "secret "+e.Secret)
-		}
-		for _, k := range keys {
+		for _, k := range append(e.locationKeys(), "id "+e.ID, "name "+e.Name) {
 			if err := claim(e, k); err != nil {
 				return err
 			}

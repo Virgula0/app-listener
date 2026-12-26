@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -103,9 +104,7 @@ func groupCandidates(cands []inst.Candidate) []catalogGroup {
 // pickDirectories probes the catalog for every selected user (plus system entries) and asks which
 // found directories to protect. All preselected.
 func pickDirectories(users []inst.User) ([]inst.Candidate, error) {
-	cat := inst.Current()
-	candidates := slices.Concat(cat.DiscoverForUsers(users), cat.DiscoverRuntime(users), cat.DiscoverPorts(users),
-		cat.DiscoverSecrets(users))
+	candidates := inst.Current().Offers(users, configuredPaths(systemd.SystemConfigPath))
 	if len(candidates) == 0 {
 		log.Warn("no catalog directories found for the selected users — you can still add directories manually")
 		return nil, nil
@@ -120,6 +119,20 @@ func pickDirectories(users []inst.User) ([]inst.Candidate, error) {
 		log.Warn("no catalog directories selected — you can still add directories manually")
 	}
 	return picked, nil
+}
+
+// configuredPaths reports what the daemon.conf at path guards: nothing when there is none, anything
+// when it can't be read, so no guarded directory silently drops out of the picker.
+func configuredPaths(path string) func(string) bool {
+	cfg, err := daemonconfig.Load(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return func(string) bool { return false }
+	case err != nil:
+		return func(string) bool { return true }
+	}
+	covered := inst.CoveredPaths(cfg)
+	return func(p string) bool { return inst.PathCovered(p, covered) }
 }
 
 // pickFromCandidates groups candidates per resource (one checkbox per catalog Name + user), runs

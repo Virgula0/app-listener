@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/Virgula0/app-listener/internal/catalog"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 )
 
@@ -13,8 +14,9 @@ import (
 // one (Current) and hands it to every consumer, so what it grants and the launch rules, reserved
 // names and hooks restricting that always come from the same version.
 type Catalog struct {
-	version string // empty for one made by NewCatalog
-	entries []CandidateDir
+	version  string // empty for one made by NewCatalog
+	requires catalog.Requires
+	entries  []CandidateDir
 	// launchRules indexes every entry's LaunchRules by basename.
 	launchRules map[string][]daemonconfig.LaunchRule
 	// ownMounts are the basename patterns of every OwnMounts entry's binaries.
@@ -62,6 +64,9 @@ func Use(c *Catalog) (previous *Catalog) { return current.Swap(c) }
 
 // Version is the catalog's version, MAJOR its format.
 func (c *Catalog) Version() string { return c.version }
+
+// Requires is the oldest app-listener the catalog works with.
+func (c *Catalog) Requires() catalog.Requires { return c.requires }
 
 // Entries are the catalog's entries, in order: read-only, shared by every caller.
 func (c *Catalog) Entries() []CandidateDir { return c.entries }
