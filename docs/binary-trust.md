@@ -349,7 +349,9 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
 - Every whitelisted binary (built into the daemon, not the catalog): `SSL_CERT_FILE` or `SSL_CERT_DIR` (Go, OpenSSL, GnuTLS) or
   `NODE_EXTRA_CA_CERTS` (Node, Bun) set, which would make its TLS stack trust a certificate its
   caller chose and send its token to that server, and `NODE_TLS_REJECT_UNAUTHORIZED`, which can turn
-  verification off. A value that is exactly a distribution's system bundle passes (`/etc/ssl/certs/ca-certificates.crt`,
+  verification off, at anything but exactly `1` (verification on, Node's default, which the
+  [Claude Code managed settings](installation.md#claude-code-managed-settings) set for every command
+  `claude` runs). A CA value that is exactly a distribution's system bundle passes (`/etc/ssl/certs/ca-certificates.crt`,
   `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem`,
   `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`,
   `/etc/ca-certificates/extracted/tls-ca-bundle.pem`; directories `/etc/ssl/certs`,

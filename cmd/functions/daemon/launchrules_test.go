@@ -58,6 +58,13 @@ func TestAllowedEnvKeepsOnlyRootPlaced(t *testing.T) {
 			t.Errorf("%s (set by Firefox's or a login's own children) is not allowed: %v", empty, got)
 		}
 	}
+	const tls = "NODE_TLS_REJECT_UNAUTHORIZED="
+	if i := slices.IndexFunc(got, func(a string) bool { return strings.HasPrefix(a, tls) && a != tls+"1" }); i >= 0 {
+		t.Errorf("a value that can turn TLS verification off is allowed: %s", got[i])
+	}
+	if !slices.Contains(got, tls+"1") {
+		t.Errorf("TLS verification pinned on (install.ClaudePolicy) is refused: %v", got)
+	}
 	if !slices.Contains(got, "SSL_CERT_FILE=/etc/passwd") {
 		t.Errorf("a root-placed allow_env is dropped: %v", got)
 	}

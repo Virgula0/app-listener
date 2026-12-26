@@ -77,7 +77,9 @@ func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used
 // user's own HOME and XDG dirs (homeEnv).
 func allowedEnv(cfg *daemonconfig.Config) []string {
 	// Firefox clears XUL_APP_FILE (sets it empty) for every non-tab child; empty, it loads no app.
-	out := append(agentSocketEnv(cfg), "XUL_APP_FILE=")
+	// NODE_TLS_REJECT_UNAUTHORIZED=1 is Node's default, verification on, and claude hands it to every
+	// command it runs (install.ClaudePolicy); any other value stays refused.
+	out := append(agentSocketEnv(cfg), "XUL_APP_FILE=", "NODE_TLS_REJECT_UNAUTHORIZED=1")
 	users, err := install.ListUsers()
 	if err != nil {
 		log.Warnf("daemon: [launch_rules] no login users (%v): apps that load code from HOME or an XDG "+
