@@ -15,12 +15,12 @@ each, and offers the ones that exist on your host. It covers, among others:
 - **Password managers:** pass, gopass, Bitwarden (and its CLI), 1Password, KeePassXC, GNOME keyring, KDE Wallet
 - **Browsers:** Firefox, Chrome, Chromium, Brave (see the [`file://` block](installation.md#browser-file-block)
   facultative: without it a browser can be handed a `file://` URL of its own profile)
-- **Messaging and apps:** Discord, Telegram, Signal, Element, Steam
+- **Messaging and apps:** Discord, Telegram, Signal, Element, Steam, Epic Games Launcher
 - **VPNs:** NordVPN, Mullvad, ProtonVPN, WireGuard
 - **Crypto wallets:** Monero, Electrum, Sparrow, Wasabi, Ledger Live,
   Trezor Suite, Exodus, geth
-- **Keyring items** ([secret scopes](config-reference.md#secret-name)): the `gh`, Codex
-  and Antigravity CLI tokens, `git`'s libsecret credentials and the Chrome and Chromium Safe Storage keys, plus gnome-keyring's
+- **Keyring items** ([secret scopes](config-reference.md#secret-name)): the `gh`, Codex,
+  Antigravity CLI and Epic Games Launcher tokens, `git`'s libsecret credentials and the Chrome and Chromium Safe Storage keys, plus gnome-keyring's
   sockets as a runtime section. Offered when gnome-keyring and one of the binaries are installed.
 - **Loopback services** ([port sections](config-reference.md#port-tcpn)): the `adb` server, the
   Ollama API, `opencode serve`. Offered when one of their binaries is installed.
@@ -54,8 +54,8 @@ file name, from the rule against a mount namespace a user made: its client runs 
   default, so their entry protects only the files: `gh`, Copilot CLI, Gemini CLI, JetBrains IDEs, Zed,
   ProtonVPN, and anything stored in the GNOME keyring or KDE Wallet. Any of your programs can ask
   the keyring ([Secrets served over IPC](limitations.md#secrets-served-over-ipc)) unless a secret
-  scope covers the item: the catalog has scopes for `gh`, Codex, the Antigravity CLI, git and
-  Chromium browsers only, on gnome-keyring. Codex's keyring mode also caches its token in the
+  scope covers the item: the catalog has scopes for `gh`, Codex, the Antigravity CLI, the
+  Epic Games Launcher, git and Chromium browsers only, on gnome-keyring. Codex's keyring mode also caches its token in the
   session's kernel keyring, which no scope covers: keep `cli_auth_credentials_store = "file"` (the
   default) and the guarded `auth.json`. `install catalog refresh` leaves secret sections as written. The installer
   says when `gh` could keep the token in its guarded file instead
@@ -256,6 +256,15 @@ GE-Proton.
 dirs refuse, so the daemon runs it sandboxed and commits only what it validates (see
 [App maintainers](daemon.md#app-maintainers-steam-runtime-updates)). It is a reserved name too:
 only Steam's binaries may write it.
+
+The Epic Games Launcher entry covers the native Linux launcher installed as a package: Epic's `.deb`
+or the AUR's `epic-games-launcher-bin`. It guards `~/.local/share/com.epicgames.eglv2/auth`, where
+the launcher keeps your session, and the key that seals it, when no keyring runs; with gnome-keyring
+a secret scope covers the same session. The rest of that folder holds no login, and Proton and the
+games' prefixes live there, so games start as before. The AppImage can't be protected: it runs from a
+FUSE mount your own user makes, so any program can present the launcher's inode with other code, and
+root can't open the file to check it. With `auth` guarded, the AppImage is refused its own session:
+install the package instead.
 
 There is no npm entry: npm runs as `node`, and whitelisting `node` would let `node -e` read the
 tree.

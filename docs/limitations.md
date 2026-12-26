@@ -171,7 +171,7 @@ over a channel the guard doesn't see answers whoever asks:
 
 - **The keyring.** The Secret Service (GNOME keyring, KDE Wallet, KeePassXC) is reached over the
   session bus, so any of your programs can read an unlocked collection. `gh`, Copilot CLI, Gemini CLI,
-  the Antigravity CLI, Codex (in keyring mode), JetBrains IDEs, Zed, ProtonVPN, `docker` with a `secretservice` helper and `git`'s libsecret helper
+  the Antigravity CLI, Codex (in keyring mode), the Epic Games Launcher, JetBrains IDEs, Zed, ProtonVPN, `docker` with a `secretservice` helper and `git`'s libsecret helper
   keep tokens there. With gnome-keyring, [secret scopes](config-reference.md#secret-name)
   restrict the items they cover to their whitelists, with the limits below. Elsewhere, prefer file
   storage inside a guarded tree where the app offers it
@@ -341,6 +341,7 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | Browsers, Electron apps | `--proxy-server`, `--proxy-pac-url`, `--ignore-certificate-errors*` | The app would send its cookies and tokens to the caller's server | Use the desktop's proxy settings |
 | Browsers, Electron apps | `--load-extension`, `--disable-extensions-except`, `--pack-extension`, `--remote-debugging-*`, `--inspect*` | They run code of the caller's choosing in the app | Install extensions from the store; debug on a separate profile |
 | Steam | `-cef-enable-debugging`, `-devtools-port`, `-opendevtools`, `-dev`; creating `.cef-enable-remote-debugging` or `steam_dev.cfg` in `~/.local/share/Steam` | They open the client's UI to a debugger, or serve its JavaScript from local files | Client mods that need the debugger (Millennium) don't work; nothing else changes |
+| Epic Games Launcher | `-debugtools`, `-debugtoolsaccess`, `EGL_DEBUG_TOOLS`; `WEBKIT_INSPECTOR_SERVER`, `WEBKIT_INSPECTOR_HTTP_SERVER`; `HOME`, `XDG_CONFIG_HOME` or `XDG_DATA_HOME` set to another directory than the user's own | They let the caller name the servers the launcher sends its token to, open its pages to a debugger, or move its session to the caller's directory | Keep the defaults |
 | Wasabi Wallet | `DOTNET_STARTUP_HOOKS`, `DOTNET_ADDITIONAL_DEPS`, `DOTNET_DiagnosticPorts`, `COMPlus_DiagnosticPorts`, `DOTNET_BUNDLE_EXTRACT_BASE_DIR` | They load the caller's code into the wallet | Leave them unset for Wasabi |
 | Node, Electron, Bun, JVM apps | Code-loading variables and flags (`NODE_OPTIONS=--require`, `ELECTRON_RUN_AS_NODE`, `BUN_OPTIONS`, `JAVA_TOOL_OPTIONS=-javaagent`, ...) | Same | Leave them unset for whitelisted apps |
 | `gh` | `auth token`, `auth status`, `auth git-credential`, `alias set`, `alias import`, `config set`, `config get oauth_token`; `GH_CONFIG_DIR`, or `HOME` or `XDG_CONFIG_HOME` at anything but a login user's own | They print the token (`auth status -t`, also as `-tt` or `-at`; `git-credential` to anyone who asks), make `gh` run a command of the caller's choosing, or send it in plain HTTP to a socket the caller names (`http_unix_socket`) | `gh api user -q .login` shows who is logged in. `gh` can't be git's credential helper (`gh auth setup-git`): push over SSH. Edit `~/.config/gh/config.yml` with [`edit-protected`](edit-protected.md) instead of `gh config set` |

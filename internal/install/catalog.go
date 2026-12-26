@@ -347,6 +347,20 @@ var codexBinaries = map[string][]string{
 	"/usr/local/lib/node_modules/@openai/codex/vendor/*/bin/codex":                                    nil,
 }
 
+// epicBinaries: the .deb's launcher and the AUR package's (whose /usr/bin name is a script). Never an
+// AppImage's: it runs from the user's own FUSE mount, where any dev:ino can be faked.
+var epicBinaries = map[string][]string{
+	"/usr/bin/EpicGamesLauncher":                         nil,
+	"/usr/lib/epic-games-launcher/bin/EpicGamesLauncher": nil,
+}
+
+// epicLaunchRules: debug tools arm -baseurl.* (the token goes to a server its caller names) and the
+// webview's devtools, which WebKit's inspector variables serve on a port. In another data dir the
+// launcher could seal the session it reads through a link with a key its caller knows.
+var epicLaunchRules = slices.Concat(flagRules(true, "-debugtools", "-debugtoolsaccess"),
+	[]daemonconfig.LaunchRule{{Env: "EGL_DEBUG_TOOLS"}, {Env: "WEBKIT_INSPECTOR_SERVER"}, {Env: "WEBKIT_INSPECTOR_HTTP_SERVER"}},
+	homeRelocation)
+
 // Catalog is the master list of critical directories probed per selected user; missing paths are
 // simply not proposed.
 var Catalog = []CandidateDir{
@@ -496,6 +510,10 @@ var Catalog = []CandidateDir{
 			"/usr/bin/agy": nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 		}},
+	// With a keyring the launcher keeps its session here instead of auth/ (items credentials@
+	// com.epicgames.eglv2.prod and v1@com.epicgames.eglv2.dpop, its request-signing key).
+	{Name: "Epic Games Launcher token (keyring)", Secret: "epic-games-launcher", //nolint:gosec // G101: a program name
+		SecretMatches: []string{"service=com.epicgames.eglv2.*"}, Whitelist: epicBinaries},
 	{Name: "git credentials (libsecret)", Secret: "git-credential-libsecret", //nolint:gosec // G101: a program name
 		SecretMatches: []string{"xdg:schema=org.git.Password"},
 		Whitelist: map[string][]string{
@@ -1131,6 +1149,13 @@ var Catalog = []CandidateDir{
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof",
 			"%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof",
 		}},
+
+	// auth/ alone: without a keyring it holds the session and the key that seals it. The rest of the
+	// data dir has no login, and Proton, its prefixes and WebKit's shared network process (any
+	// WebKitGTK program's) work there: none may be whitelisted.
+	{Name: "Epic Games Launcher", RelPaths: []string{".local/share/com.epicgames.eglv2/auth"},
+		Whitelist:   epicBinaries,
+		LaunchRules: map[string][]daemonconfig.LaunchRule{"EpicGamesLauncher": epicLaunchRules}},
 
 	// --- System-level paths (probed once, not per user; ssh-guard template) ---
 	{Name: "WireGuard system config", AbsPaths: []string{"/etc/wireguard"},
