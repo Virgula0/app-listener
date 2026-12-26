@@ -97,9 +97,11 @@ func runNetworkMonitor(cmd *cobra.Command, args []string) error {
 
 func runHeadless(uc usecase.NetworkMonitorUseCase) {
 	common.DrainUntilSignal(uc.Events(), func(ev *ebpf.NetEvent) {
-		log.Infof("NETEVENT|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d",
+		// Append-only: scripts and the integration tests parse fields by position.
+		log.Infof("NETEVENT|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s",
 			ev.Type.String(), logging.SanitizeText(ev.Comm), ebpf.ProtocolString(ev.Protocol),
-			logging.SanitizeText(ev.SrcAddr), logging.SanitizeText(ev.DstAddr), ev.Size, ev.PID, ev.TID, ev.NetNS, ev.CgroupID)
+			logging.SanitizeText(ev.SrcAddr), logging.SanitizeText(ev.DstAddr), ev.Size, ev.PID, ev.TID, ev.NetNS, ev.CgroupID,
+			ev.ExeDev, ev.ExeIno, ev.StartTime, ev.KTime, logging.SanitizeText(ev.DNSQuery))
 	})
 }
 

@@ -45,7 +45,8 @@ An entry also carries the [launch rules](binary-trust.md#launch-rules) of the CL
 that print or spend its secret on request (`gh auth token`, `gpg --export-secret-keys`). The daemon
 applies them by the binary's file name in every section, a hand-written one too, so a rule changes
 with the catalog, never in the guard. Add your own in
-[`[launch_rules]`](config-reference.md#launch_rules).
+[`[launch_rules]`](config-reference.md#launch_rules). Steam's entry instead exempts its programs, by
+file name, from the rule against a mount namespace a user made: its client runs in a container.
 
 ### What an entry can't cover
 
@@ -168,6 +169,10 @@ Steam's Wine lines (`wine-preloader`, `wine64-preloader`, `wineserver`). A `lib_
 retired, since a reload refuses to stop guarding a live tree: the Proton `lib_dir`s an older catalog
 added (`steamapps/common/Proton*/files/lib`, `compatibilitytools.d`) stay read-only until you stop
 the daemon, delete those lines, and start it again.
+
+A [`# reviewed:`](config-reference.md#reviewed-lines) comment in a section limits what both refreshes, and
+the daemon's admission of newly installed catalog programs, may give the program it names there. That is
+how access you took away with a [suggested rule](forensics.md#suggested-rules) stays away.
 
 Each run logs one line naming the first event that asked for it, for example `catalog refresh
 (/home/alice/.local/share/Steam/steamrt64/pv-runtime/.../pv-adverb (binary written), +9 more

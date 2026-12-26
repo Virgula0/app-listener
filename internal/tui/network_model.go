@@ -146,18 +146,23 @@ func (m *netModel) addNetEvent(ev *ebpf.NetEvent) {
 	if dst == "" {
 		dst = "-"
 	}
+	query := ""
+	if ev.DNSQuery != "" {
+		query = " " + sanitizeTerminalText(ev.DNSQuery)
+	}
 	sizeStr := ""
 	if ev.Size > 0 {
 		sizeStr = fmt.Sprintf(" %d", ev.Size)
 	}
 
-	line := fmt.Sprintf("%s %s %s %s %s %s[%d]%s",
+	line := fmt.Sprintf("%s %s %s %s %s %s%s[%d]%s",
 		timeStyle.Render(ts),
 		t,
 		proto,
 		commStyle.Render(sanitizeTerminalText(ev.Comm)),
 		formatAddr(sanitizeTerminalText(src)),
 		formatAddr(sanitizeTerminalText(dst)),
+		query,
 		ev.PID,
 		sizeStr,
 	)

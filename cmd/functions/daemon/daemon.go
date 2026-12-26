@@ -313,8 +313,9 @@ func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
 	defer os.Remove(pidFile)
 
 	// edit-protected control socket (only with a password configured). Best-effort: a bind failure
-	// disables live editing, never the daemon.
-	control := startControlManager(d)
+	// disables live editing and forensics, never the daemon. Its close seals an open forensics
+	// segment before d.Stop, while every guard still enforces.
+	control := startControlManager(d, sg)
 	defer control.close()
 
 	reload, stopRefresh := startCatalogRefresh(d, configPath, cfg, vault, pin, control, trust, login)
@@ -713,7 +714,8 @@ func startGuardedDaemon(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinC
 	}
 
 	d, ucErr := usecase.NewDaemonUseCase(cfg.Resources, vault, guards,
-		usecase.WithLockdownReporter(newLockdownReporter()), usecase.WithVaultHoldRelease(guard.ReleaseUnixRolesWithin))
+		usecase.WithLockdownReporter(newLockdownReporter()), usecase.WithVaultHoldRelease(guard.ReleaseUnixRolesWithin),
+		usecase.WithEventTaps(daemonTaps))
 	if ucErr != nil {
 		for _, g := range guards {
 			g.Stop()
@@ -1169,6 +1171,7 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 		guard.WithPinning(pin.prefix(r.Path)),
 		guard.WithBackingDevices(deviceSet),
 		guard.WithSystemPatterns(system),
+		guard.WithReviewed(r.Reviewed),
 		guard.WithVettedKeys(vetted),
 		guard.WithBinaryLinks(links),
 		guard.WithAdmissionCheck(func(rule daemonconfig.BinaryRule, resolved string, f *os.File,

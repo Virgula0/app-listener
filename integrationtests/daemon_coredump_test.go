@@ -212,10 +212,10 @@ need_encryption: false`)
 	// handler's to attach.
 	s.exec(c, []string{"sh", "-c", app + " hold " + state + " >/tmp/victim.out 2>&1 & echo $! > /tmp/vpid; sleep 1"})
 	s.Require().Containsf(sh("cat /tmp/victim.out"), "STOLEN|"+tokMark, "the victim must hold the token")
-	s.Require().Containsf(sh(handler+" attach $(cat /tmp/vpid) "+codeArgs), "ATTACH|EPERM",
+	s.Require().Containsf(sh(handler+" seize $(cat /tmp/vpid) "+codeArgs), "ATTACH|EPERM",
 		"the handler attached to a Code process holding its token:\n%s", s.readDaemonLog(c))
-	s.Require().Containsf(sh(app+" attach $(cat /tmp/vpid)"), "ATTACH|ok", "a whitelisted Code must attach")
-	s.Require().Containsf(sh("sleep 30 & "+handler+" attach $! "+codeArgs), "ATTACH|ok",
+	s.Require().Containsf(sh(app+" seize $(cat /tmp/vpid)"), "ATTACH|ok", "a whitelisted Code must attach")
+	s.Require().Containsf(sh("sleep 30 & "+handler+" seize $! "+codeArgs), "ATTACH|ok",
 		"the handler must attach to an untainted process")
 
 	log := s.readDaemonLog(c)

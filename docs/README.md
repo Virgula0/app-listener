@@ -50,6 +50,32 @@ app-listener
 ├── trust                               confirm refused binaries     binary-trust.md
 │   ├── list
 │   └── add PATH...
+├── forensics                           record and review activity   forensics.md
+│   ├── console                         ask the password once, run any of these
+│   ├── dataset start NAME [--retention D] [--baseline-max D]
+│   ├── dataset baseline stop           end the baseline, keep collecting
+│   ├── dataset baseline restart        record the baseline again
+│   ├── dataset stop                    seal the current segment
+│   ├── dataset resume DATASET          append a segment, same phase
+│   ├── dataset ls                      with each dataset's status
+│   ├── dataset stats DATASET [--top N] what fills a dataset
+│   ├── dataset rm DATASET
+│   ├── analyze [--dataset DATASET] [--finding N] [--serve[=host:port]] [--tls-cert F --tls-key F]
+│   ├── findings ls [--since T] [--severity S] [--dataset DATASET] [--source S] [--verdict V]
+│   │     [--limit N | --all] [--before ID | --group]
+│   ├── verdict FINDING[,FINDING|START..END] benign|malicious|ignore-exe|unmarked
+│   ├── suggest FINDING                 the tighter rule a finding suggests
+│   ├── suggest apply FINDING           apply it, after asking
+│   ├── model review DATASET|SNAPSHOT [--top N]
+│   │                                   a baseline's rarest episodes
+│   ├── model train DATASET|SNAPSHOT [--name N] [--exclude EPISODE]... [--attacks both|scripted|verdicts|none]
+│   ├── model ls                        stored models, with the loaded one's status
+│   ├── model load MODEL                score new activity with it
+│   ├── model unload MODEL
+│   ├── model rm MODEL
+│   ├── report finding ID --format F -o FILE
+│   ├── report episode ID --dataset DATASET --format F -o FILE
+│   └── report dataset DATASET --format F -o FILE
 ├── install                             the install wizard           installation.md
 │   ├── binary                          deploy only the binary
 │   ├── catalog refresh [--live]        re-expand the catalog whitelists
@@ -58,7 +84,7 @@ app-listener
 │   ├── backups restore                 undo the encryption
 │   ├── backups delete
 │   └── facultatives                    install optional setup
-├── uninstall
+├── uninstall [--delete-key] [--keep-gui] [--forensics-too]
 │   └── facultatives                    remove optional setup
 └── update [--channel C]
 ```
@@ -76,6 +102,8 @@ The desktop window is the separate `app-listener-gui` binary: `sudo app-listener
 - [Self-updating apps and the catalog](catalog.md): the built-in list of sensitive directories and
   how apps like Discord or VS Code keep updating while guarded.
 - [edit-protected](edit-protected.md): changing protected files and the daemon config safely.
+- [Forensics](forensics.md): recording activity around the protected directories into datasets,
+  findings, verdicts, reports and trained models (detection only).
 - [Limitations](limitations.md): what the daemon cannot stop, and side effects to expect.
 
 ## Operating

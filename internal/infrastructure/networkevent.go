@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math/bits"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -68,6 +69,16 @@ type NetEvent struct {
 	NetNS     uint64
 	CgroupID  uint64
 	Timestamp int64
+	// ExeDev/ExeIno is the acting process's executable inode (dev encoded like a guard key), the
+	// event's identity; Comm is display only. StartTime/KTime: see FileEvent.
+	ExeDev    uint64
+	ExeIno    uint64
+	StartTime uint64
+	KTime     uint64
+	// DNSQuery is a DNS event's first question name as the process sent it to port 53: lowercased,
+	// bytes outside [a-z0-9_-] escaped as \DDD, "..." appended when cut short; "" when none. The
+	// sender chose it: display only, never a policy input.
+	DNSQuery string
 }
 
 func ParseNetEventType(s string) (NetEventType, bool) {
@@ -99,8 +110,8 @@ func NetEventTypes() []NetEventType {
 	}
 }
 
-// NetRecord is the ringbuf layout of networkmonitor.bpf.c's struct net_event, which is also the
-// prefix of networkguard.bpf.c's struct net_guard_event. Field order must match the C structs.
+// NetRecord is the shared prefix of networkmonitor.bpf.c's struct net_event and
+// networkguard.bpf.c's struct net_guard_event. Field order must match the C structs.
 type NetRecord struct {
 	PID      uint32
 	UID      uint32
@@ -147,6 +158,8 @@ func Ntohs(v uint16) uint16 {
 	return bits.ReverseBytes16(v)
 }
 
+// FormatAddr renders a ringbuf address: ip words hold the kernel's network-order bytes, decoded
+// little-endian, so writing them back little-endian restores the wire order.
 func FormatAddr(af uint32, ip []uint32, port uint16) string {
 	if af == 0 || len(ip) == 0 {
 		return ""
@@ -157,15 +170,15 @@ func FormatAddr(af uint32, ip []uint32, port uint16) string {
 	switch {
 	case af == 2:
 		addr := make(net.IP, 4)
-		binary.BigEndian.PutUint32(addr, ip[0])
+		binary.LittleEndian.PutUint32(addr, ip[0])
 		buf.WriteString(addr.String())
 	case af == 10 && len(ip) >= 4:
-		addr := make(net.IP, 16)
-		binary.BigEndian.PutUint32(addr[0:4], ip[0])
-		binary.BigEndian.PutUint32(addr[4:8], ip[1])
-		binary.BigEndian.PutUint32(addr[8:12], ip[2])
-		binary.BigEndian.PutUint32(addr[12:16], ip[3])
-		buf.WriteString("[" + addr.String() + "]")
+		var addr [16]byte
+		for i := range 4 {
+			binary.LittleEndian.PutUint32(addr[i*4:], ip[i])
+		}
+		// netip keeps a v4-mapped address as ::ffff:a.b.c.d; net.IP would print it as IPv4.
+		buf.WriteString("[" + netip.AddrFrom16(addr).String() + "]")
 	default:
 		return ""
 	}

@@ -36,6 +36,10 @@ with RAM.
 ## Tests
 
 - `make test` runs the unit tests. They never need root.
+- The forensics worker's jail is C (`internal/forensics/sandbox/jail.c`): a constructor that runs
+  before the Go runtime, only when `argv[0]` starts with `app-listener-worker:`. Its tests need root
+  and run in a container through `TestScorer_RunsUnprivileged`. A Go or glibc upgrade can need a new
+  syscall in its seccomp list: run that test after one.
 - `make test-integration` builds the C exploit corpus in
   [`integrationtests/exploits`](../integrationtests/exploits/README.md) (deliberate bypass attempts:
   io_uring, `open_by_handle_at`, `copy_file_range`, `process_vm_readv`, raw block device, mount,
@@ -43,6 +47,9 @@ with RAM.
   Docker and skips when `docker` is not on `PATH`.
   It also runs `TestDaemon_RealBrowserProfiles`, which downloads Firefox and Google Chrome (about
   300 MB) and runs them under Xvfb; `make test-integration APPLISTENER_BROWSER_TESTS=` skips it.
+  The tests that replay an attack or train a model are skipped while this host's own daemon collects
+  a [forensics](forensics.md) dataset (read from its journal, so run them as a user who may read it):
+  each daemon would record the other's processes. Stop the dataset to run them.
   Runs keep what they download under `build/test`: apt's lists and packages per image
   (`_apt-cache/`) and the browsers (`cache/`, fetched again after 7 days). Delete them to start fresh.
 

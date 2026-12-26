@@ -50,11 +50,13 @@ type Row struct {
 	Detail string
 	// Exe identifies the acting executable, when known (see Exe).
 	Exe Exe
+	// Query is a DNS event's question name (ebpf.NetEvent.DNSQuery): the sender's, display only.
+	Query string
 }
 
 // matches reports whether r contains needle (lower-case) in any text column.
 func (r *Row) matches(needle string) bool {
-	for _, s := range []string{r.Op, r.Comm, r.Path, r.Dest, r.Proto, r.Local, r.Remote, r.Exe.Path, r.Detail, r.Source} {
+	for _, s := range []string{r.Op, r.Comm, r.Path, r.Dest, r.Proto, r.Local, r.Remote, r.Exe.Path, r.Detail, r.Source, r.Query} {
 		if strings.Contains(strings.ToLower(s), needle) {
 			return true
 		}

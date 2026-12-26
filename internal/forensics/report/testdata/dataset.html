@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>app-listener dataset laptop</title>
+<style>
+body{font:14px/1.45 system-ui,sans-serif;margin:clamp(12px,2.5vw,24px);color:#1b1b1b;background:#fff;max-width:100%}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 8px;border-bottom:1px solid #ddd;display:flex;align-items:center;gap:8px;flex-wrap:wrap}h3{font-size:14px;margin:16px 0 4px}
+.table-wrap{overflow-x:auto;max-width:100%;border:1px solid #eee;border-radius:4px}
+table{border-collapse:collapse;font-size:12px;width:100%}td,th{border:1px solid #ddd;padding:3px 6px;text-align:left;vertical-align:top}
+th{background:#f4f4f4}code{font-family:ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
+.meta{color:#555}.badge{font-weight:600;padding:0 4px;border-radius:3px}
+.badge.count{font-size:12px;background:#eef1f4;color:#444;padding:1px 6px}
+.allowed{color:#2e7d32}.denied{color:#c62828}.failed{color:#ef6c00}.unknown{color:#757575}
+span.denied{background:#fdecea}p.verified{color:#2e7d32}p.tampered{color:#c62828;background:#fdecea;font-weight:600}
+details.collapse{border:1px solid #ddd;border-radius:6px;background:#fafafa;padding:6px 10px;margin:6px 0 12px}
+details.collapse>summary{cursor:pointer;font-weight:600;color:#333;user-select:none;padding:2px 0}
+details.collapse>summary:hover{color:#000}
+details.collapse>ul{margin:8px 0 4px;padding-left:20px}
+</style>
+</head>
+<body>
+<h1>Dataset <code>laptop</code></h1>
+<p class="meta">id <code>ds-2026-12</code> | created 2026-12-11 12:03:06.000 UTC | phase detection</p>
+
+<h2>Integrity</h2>
+<p class="verified">Verified: every sealed segment's rows, MAC and chain link check out, and the chain ends at <code>9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d</code>.</p>
+<p class="meta">Open segment: segment 3 (collecting, not sealed yet: not covered by the check).</p>
+
+<h2>Dataset</h2>
+<div class="table-wrap"><table>
+<tr><th>rows</th><td>154508</td></tr>
+<tr><th>size on disk</th><td>27.0 MiB of 16.0 GiB</td></tr>
+<tr><th>baseline</th><td>1 day, 20.0 MiB (cap 14 days)</td></tr>
+<tr><th>retention</th><td>7 days</td></tr>
+<tr><th>alert budget</th><td>3 findings/day</td></tr>
+<tr><th>pruned segments</th><td>1</td></tr>
+</table></div>
+
+<h2>Segments</h2>
+<div class="table-wrap"><table>
+<tr><th>#</th><th>phase</th><th>start (UTC)</th><th>end (UTC)</th><th>state</th><th>rows</th><th>record ids</th><th>dropped</th><th>degraded</th><th>hash</th></tr>
+<tr><td>1</td><td>baseline</td><td>2026-12-11 12:03:06.000</td><td>2026-12-12 12:03:05.000</td><td>sealed</td><td>120000</td><td>1-120000</td><td>0</td><td></td><td><code>9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d</code></td></tr>
+<tr><td>2</td><td>detection</td><td>2026-12-12 12:03:06.000</td><td>2026-12-12 13:03:06.000</td><td>pruned (rows removed, metadata kept in the chain)</td><td>34508</td><td>120001-154508</td><td>1259027</td><td>network: exe unnamed; monitor: vfs_read: no byte counts</td><td><code>9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d</code></td></tr>
+<tr><td>3</td><td>detection</td><td>2026-12-12 13:03:07.000</td><td>-</td><td>open</td><td>0</td><td></td><td>0</td><td></td><td></td></tr>
+</table></div>
+
+<h2>Findings</h2>
+<p class="meta">Note: truncated: showing the newest 2 findings</p>
+<h3>Finding #4821 <span class="badge">severity high</span> node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443</h3>
+<p class="meta">score 0.997 (percentile, not a verdict) | sources: rule, model | verdict: not marked</p>
+<p class="meta">episode <code>ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100</code>: <code>npm &gt; sh &gt; node</code>, 2026-12-12 12:03:06.000 to 2026-12-12 12:03:09.000 UTC</p>
+<details class="collapse"><summary>Show 6 observed facts and reasons</summary>
+<ul>
+<li><span class="badge allowed">allowed</span> 2026-12-12 12:03:07.120 UTC: read 411 B of /home/alice/.ssh/id_ed25519 <span class="meta">evidence #105 </span></li>
+<li><span class="badge denied">DENIED</span> 2026-12-12 12:03:07.180 UTC: open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes) <span class="meta">evidence #106 #107 #108 </span></li>
+<li><span class="badge allowed">allowed</span> 2026-12-12 12:03:07.402 UTC: sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read <span class="meta">evidence #105 #109 #110 </span></li>
+<li><span class="meta">[rule: secret-read-then-new-endpoint]</span> secret read then a connection to an endpoint never seen for this exe <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span></li>
+<li><span class="meta">[rule: three-bypass-classes]</span> 3 distinct bypass-class hooks denied</li>
+<li><span class="meta">[model: rarity]</span> /usr/bin/node CONNECT 1.2.3.0/24:443: never in the model&#39;s 1200 training episodes <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span></li>
+</ul></details>
+<h3>Finding #4822 <span class="badge">severity high</span> node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443</h3>
+<p class="meta">score rule-only (no model score) | sources: rule | verdict: benign | 3 similar hit(s) of the same detector and exe grouped here, the last at 2026-12-12 13:03:06.000</p>
+<p class="meta">episode <code>ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100</code>: <code>npm &gt; sh &gt; node</code>, 2026-12-12 12:03:06.000 to 2026-12-12 12:03:09.000 UTC</p>
+<details class="collapse"><summary>Show 6 observed facts and reasons</summary>
+<ul>
+<li><span class="badge allowed">allowed</span> 2026-12-12 12:03:07.120 UTC: read 411 B of /home/alice/.ssh/id_ed25519 <span class="meta">evidence #105 </span></li>
+<li><span class="badge denied">DENIED</span> 2026-12-12 12:03:07.180 UTC: open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes) <span class="meta">evidence #106 #107 #108 </span></li>
+<li><span class="badge allowed">allowed</span> 2026-12-12 12:03:07.402 UTC: sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read <span class="meta">evidence #105 #109 #110 </span></li>
+<li><span class="meta">[rule: secret-read-then-new-endpoint]</span> secret read then a connection to an endpoint never seen for this exe <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span></li>
+<li><span class="meta">[rule: three-bypass-classes]</span> 3 distinct bypass-class hooks denied</li>
+<li><span class="meta">[model: rarity]</span> /usr/bin/node CONNECT 1.2.3.0/24:443: never in the model&#39;s 1200 training episodes <span class="meta">(history window 2026-11-01 12:03:06.000 to 2026-12-12 12:03:06.000 UTC (41 days))</span></li>
+</ul></details>
+<p class="meta">Each finding's own report (report finding ID) carries its graph, timeline and events.</p>
+</body>
+</html>

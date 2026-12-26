@@ -101,13 +101,14 @@ struct guard_event {
 	__u32 blocked;
 	__u32 reason;  // GUARD_REASON_* — how userspace should attribute the event
 	__u32 res_id;  // owning resource; userspace routes the event to that resource's reader
-	// The acting exe's key as the decision saw it (0 for process gates): /proc/<pid>/exe is gone
-	// once a short-lived process exits, before userspace reads the event.
+	// The acting exe's key as the decision saw it (0: no identity): /proc/<pid>/exe is gone once a
+	// short-lived process exits, before userspace reads the event.
 	__u64 exe_dev;
 	__u64 exe_ino;
 	char comm[16];
 	char path[MAX_PATH];
 	char dest[MAX_PATH];
+	__u64 ktime;  // CLOCK_BOOTTIME, the monitor and lineage probes' clock; never a decision input
 };
 
 struct inode_key {
@@ -792,28 +793,10 @@ static __noinline int note_root_moved(struct inode *src, struct inode *victim)
 	return 0;
 }
 
-// Returns the tainted target pid if dentry is /proc/<pid>/mem of one, else 0. Needed explicitly:
-// /proc inodes aren't in guard_inodes.
-static __always_inline __u32 is_proc_mem_of_tainted(struct dentry *dentry, __u32 *out_res)
+// tainted_pid_by_name returns the tainted pid that a "mem" dentry's directory names, else 0. The name
+// is a tgid only for /proc/<pid>/mem in the init pid namespace: proc_mem_gate judges the process too.
+static __always_inline __u32 tainted_pid_by_name(struct dentry *dentry, __u32 *out_res)
 {
-	if (!dentry)
-		return 0;
-
-	// Check if this dentry's name is "mem"
-	const unsigned char *name_ptr;
-	bpf_probe_read_kernel(&name_ptr, sizeof(name_ptr), &dentry->d_name.name);
-	if (!name_ptr)
-		return 0;
-
-	char name[8];
-	long ret = bpf_probe_read_kernel_str(name, sizeof(name), name_ptr);
-	if (ret <= 0)
-		return 0;
-
-	// Must be exactly "mem"
-	if (name[0] != 'm' || name[1] != 'e' || name[2] != 'm' || name[3] != '\0')
-		return 0;
-
 	// Check parent dentry (the PID directory)
 	struct dentry *parent;
 	bpf_probe_read_kernel(&parent, sizeof(parent), &dentry->d_parent);
@@ -826,8 +809,7 @@ static __always_inline __u32 is_proc_mem_of_tainted(struct dentry *dentry, __u32
 		return 0;
 
 	char pname[16];
-	ret = bpf_probe_read_kernel_str(pname, sizeof(pname), pname_ptr);
-	if (ret <= 0)
+	if (bpf_probe_read_kernel_str(pname, sizeof(pname), pname_ptr) <= 0)
 		return 0;
 
 	// Parse parent name as a numeric PID
@@ -866,6 +848,9 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 {
 	if (mode & PTRACE_MODE_NOAUDIT)
 		return -EPERM;
+	// The caller's, never the target's; report only.
+	struct inode_key exe = {};
+	get_current_exe_inode(&exe);
 	struct guard_event *e = bpf_ringbuf_reserve(&rb, sizeof(*e), 0);
 	if (e) {
 		e->pid = bpf_get_current_pid_tgid() >> 32;
@@ -875,8 +860,9 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 		e->blocked = 1;
 		e->reason = reason;
 		e->res_id = res_id;
-		e->exe_dev = 0;
-		e->exe_ino = 0;
+		e->exe_dev = exe.dev;
+		e->exe_ino = exe.ino;
+		e->ktime = bpf_ktime_get_boot_ns();
 		bpf_get_current_comm(e->comm, sizeof(e->comm));
 		e->path[0] = '\0';
 		if (other) {
@@ -902,7 +888,7 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 
 
 // /proc/<pid>/fd/<n>: opening it goes through file_open with the real file's dentry, so
-// is_guarded_access already catches it; only /proc/<pid>/mem needs an explicit check.
+// is_guarded_access already catches it; only /proc/<pid>/mem needs an explicit check (proc_mem_gate).
 
 // True when the accessed file's dentry chain (own inode included) reaches the watch root
 // (guard_config[3..4]). A map entry only guards an access when the chain is rooted: a stale entry
@@ -1349,6 +1335,7 @@ static __noinline int check_and_emit_args(struct emit_args *a)
 		e->res_id = res_id;
 		e->exe_dev = exe_ik.ino.dev;
 		e->exe_ino = exe_ik.ino.ino;
+		e->ktime = bpf_ktime_get_boot_ns();
 		bpf_get_current_comm(e->comm, sizeof(e->comm));
 
 		fill_path(dentry, e->path);
@@ -1832,6 +1819,8 @@ static __always_inline int admit_port(struct emit_args *ea, struct sock *sk, __u
 	return mark_conn(sk, res, event);
 }
 
+static __noinline int proc_mem_gate(struct file *file, struct dentry *dentry, __u32 type); // beside ptrace_access_check
+
 SEC("lsm/file_open")
 int guard_file_open(unsigned long long *ctx)
 {
@@ -1850,11 +1839,8 @@ int guard_file_open(unsigned long long *ctx)
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
 
-	// Block /proc/<pid>/mem access when the target PID is tainted
-	__u32 mem_res = GUARD_RES_NONE;
-	__u32 mem_pid = is_proc_mem_of_tainted(dentry, &mem_res);
-	if (mem_pid)
-		return emit_process_denial(GUARD_REASON_PROC_MEM, EVENT_OPEN, NULL, mem_pid, PTRACE_MODE_ATTACH, mem_res);
+	if (proc_mem_gate(file, dentry, EVENT_OPEN))
+		return -EPERM;
 
 	// Lazy discovery as in path_mkdir: opening a file whose parent isn't in guard_inodes adds the
 	// parent one level at a time. With mkdir-time discovery this maps any runtime-created chain
@@ -1998,11 +1984,9 @@ int guard_file_permission(unsigned long long *ctx)
 	if (!dentry)
 		return 0;
 
-	// Block reads of /proc/<pid>/mem of a tainted PID (catches fds opened before the taint).
-	__u32 mem_res = GUARD_RES_NONE;
-	__u32 mem_pid = is_proc_mem_of_tainted(dentry, &mem_res);
-	if (mem_pid)
-		return emit_process_denial(GUARD_REASON_PROC_MEM, EVENT_READ, NULL, mem_pid, PTRACE_MODE_ATTACH, mem_res);
+	// The only check a mem fd opened before the target's taint passes.
+	if (proc_mem_gate(file, dentry, EVENT_READ))
+		return -EPERM;
 
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
@@ -3185,21 +3169,12 @@ int guard_task_prctl(unsigned long long *ctx)
 	return prctl_gate(ctx);
 }
 
-// Block ptrace/process_vm_readv/writev against any tainted process (one holding guarded content in
-// memory) unless the caller is whitelisted, or only reads metadata and is an inspector.
-SEC("lsm/ptrace_access_check")
-int guard_ptrace_access_check(unsigned long long *ctx)
+// judge_process_access refuses access to a tainted process (one holding guarded content in memory)
+// unless the caller is whitelisted, or only reads metadata and is an inspector. One body for
+// ptrace_access_check and proc_mem_gate: a mem fd's use is judged as a fresh open would be.
+static __noinline int judge_process_access(struct task_struct *child, __u32 mode, __u32 reason, __u32 type)
 {
 	__u32 res = GUARD_RES_NONE;
-	// LSM hooks pass a pointer to the arg struct in r1; the declared-args form maps child to r1 and
-	// mode to r2, but the kernel only fills r1, so child->tgid would read past the struct. Read
-	// args through ctx like the other hooks.
-	struct task_struct *child = (struct task_struct *)ctx[0];
-	__u32 mode = (__u32)ctx[1];
-
-	if (!child)
-		return 0;
-
 	__u32 pid;
 	bpf_probe_read_kernel(&pid, sizeof(pid), &child->tgid);
 
@@ -3251,15 +3226,103 @@ int guard_ptrace_access_check(unsigned long long *ctx)
 	// Child is tainted.  Check if the caller is whitelisted.
 	struct res_inode_key exe_ik = {};
 	if (!get_current_exe_inode(&exe_ik.ino))
-		return emit_process_denial(GUARD_REASON_PTRACE, EVENT_READ, child, 0, mode, res);
+		return emit_process_denial(reason, type, child, 0, mode, res);
 	exe_ik.res_id = res | (0U - (__u32)exe_refused((struct task_struct *)bpf_get_current_task(),
 						       &exe_ik.ino));
 
 	__u8 *action = bpf_map_lookup_elem(&guard_exe_actions, &exe_ik);
 	if (!is_allow_action(action))
-		return emit_process_denial(GUARD_REASON_PTRACE, EVENT_READ, child, 0, mode, res);
+		return emit_process_denial(reason, type, child, 0, mode, res);
 
 	return 0;
+}
+
+#define PROC_SUPER_MAGIC 0x9fa0
+
+struct mm_struct___owner {
+	struct task_struct *owner; // CONFIG_MEMCG
+} __attribute__((preserve_access_index));
+
+// judge_mem_target is judge_process_access for memory; a process's own memory is never refused.
+static __always_inline int judge_mem_target(struct task_struct *target, __u32 type)
+{
+	__u32 tgid = 0;
+	bpf_probe_read_kernel(&tgid, sizeof(tgid), &target->tgid);
+	if (tgid == bpf_get_current_pid_tgid() >> 32)
+		return 0;
+	return judge_process_access(target, PTRACE_MODE_ATTACH, GUARD_REASON_PROC_MEM, type);
+}
+
+// proc_mem_gate refuses opening (EVENT_OPEN) or using (EVENT_READ) /proc/<pid>/mem or
+// /proc/<pid>/task/<tid>/mem of a process ptrace_access_check would protect. The process comes from
+// the kernel's objects, never from the path. Both the mm's owner and the task the file names are
+// judged: a CLONE_VM child has its own pid and taint but its parent's mm.
+static __noinline int proc_mem_gate(struct file *file, struct dentry *dentry, __u32 type)
+{
+	const unsigned char *name_ptr = NULL;
+	char name[4] = {};
+	__u32 name_len = 0;
+	bpf_probe_read_kernel(&name_len, sizeof(name_len), &dentry->d_name.len);
+	if (name_len != 3)
+		return 0;
+	bpf_probe_read_kernel(&name_ptr, sizeof(name_ptr), &dentry->d_name.name);
+	if (!name_ptr || bpf_probe_read_kernel(name, 3, name_ptr))
+		return 0;
+	if (name[0] != 'm' || name[1] != 'e' || name[2] != 'm')
+		return 0;
+
+	// Refuses whitelisted callers too, unlike the judgement below.
+	__u32 res = GUARD_RES_NONE;
+	__u32 named = tainted_pid_by_name(dentry, &res);
+	if (named)
+		return emit_process_denial(GUARD_REASON_PROC_MEM, type, NULL, named, PTRACE_MODE_ATTACH, res);
+
+	struct inode *inode = BPF_CORE_READ(file, f_inode);
+	if (!inode || BPF_CORE_READ(inode, i_sb, s_magic) != PROC_SUPER_MAGIC)
+		return 0;
+	// Only a per-process inode has a pid: any other procfs file keeps something else in private_data.
+	struct proc_inode *pi = (void *)inode - bpf_core_field_offset(struct proc_inode, vfs_inode);
+	struct pid *pid = BPF_CORE_READ(pi, pid);
+	if (!pid)
+		return 0;
+
+	struct task_struct *owner = NULL;
+	if (type == EVENT_READ) {
+		struct mm_struct *mm = BPF_CORE_READ(file, private_data);
+		// No users: the memory is gone, and mem_rw returns 0.
+		if (!mm || BPF_CORE_READ(mm, mm_users.counter) == 0)
+			return 0;
+		struct task_struct *cur = (struct task_struct *)bpf_get_current_task();
+		if (mm == BPF_CORE_READ(cur, mm))
+			return 0;
+		struct mm_struct___owner *omm = (void *)mm;
+		if (bpf_core_field_exists(omm->owner))
+			owner = BPF_CORE_READ(omm, owner);
+		if (owner && judge_mem_target(owner, type))
+			return -EPERM;
+	}
+
+	struct hlist_node *link = BPF_CORE_READ(pid, tasks[PIDTYPE_PID].first);
+	if (link)
+		return judge_mem_target((void *)link - bpf_core_field_offset(struct task_struct, pid_links), type);
+	// Thread gone and no owner, but the memory lives: whose it is can't be told. An open is left to
+	// ptrace_access_check, which mem_open runs next.
+	if (type == EVENT_READ && !owner)
+		return emit_process_denial(GUARD_REASON_PROC_MEM, type, NULL, 0, PTRACE_MODE_ATTACH, GUARD_RES_GLOBAL);
+	return 0;
+}
+
+// Block ptrace/process_vm_readv/writev against any tainted process: see judge_process_access.
+SEC("lsm/ptrace_access_check")
+int guard_ptrace_access_check(unsigned long long *ctx)
+{
+	// LSM hooks pass a pointer to the arg struct in r1; the declared-args form maps child to r1 and
+	// mode to r2, but the kernel only fills r1, so child->tgid would read past the struct. Read
+	// args through ctx like the other hooks.
+	struct task_struct *child = (struct task_struct *)ctx[0];
+	if (!child)
+		return 0;
+	return judge_process_access(child, (__u32)ctx[1], GUARD_REASON_PTRACE, EVENT_READ);
 }
 
 // include/linux/sched.h, include/linux/sched/signal.h: stable since before the 5.17 floor.

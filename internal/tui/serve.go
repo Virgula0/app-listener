@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	_ "embed"
 	"encoding/json/v2"
 	"errors"
@@ -18,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
@@ -40,11 +43,22 @@ const (
 //go:embed embeds/serve.html
 var serveHTML []byte
 
+// serveInputOff / serveInputOn: the page's marker that turns on key forwarding (ServeOptions.Input).
+const (
+	serveInputOff = `<meta name="app-listener-input" content="off" />`
+	serveInputOn  = `<meta name="app-listener-input" content="on" />`
+)
+
 type ServeOptions struct {
 	Address  string
 	Username string
 	Password string
 	Reload   func()
+	// TLS, when set, serves only https/wss with it.
+	TLS *tls.Config
+	// Input forwards the browser's keys to the browser model (the forensics mirror, whose session
+	// is read-only). Without it only resize messages are accepted, anything else ends the socket.
+	Input bool
 }
 
 type resizeMessage struct {
@@ -216,11 +230,16 @@ func (m *servedModel) View() string {
 // secure shutdown ordering holds because the caller's deferred use case stop runs after Serve
 // returns.
 func Serve(local, browser tea.Model, options ServeOptions) error {
+	return serveUntil(nil, local, browser, options)
+}
+
+// serveUntil is Serve, which also ends once quit closes (nil: never).
+func serveUntil(quit <-chan struct{}, local, browser tea.Model, options ServeOptions) error {
 	if !isInteractiveTerminal() {
 		return errors.New("--serve needs an interactive terminal for the local TUI; use --headless without --serve for services")
 	}
 
-	listener, err := newServeListener(options.Address)
+	listener, err := newServeListener(options.Address, options.TLS)
 	if err != nil {
 		return err
 	}
@@ -236,6 +255,7 @@ func Serve(local, browser tea.Model, options ServeOptions) error {
 	localProgram := tea.NewProgram(local, tea.WithAltScreen(), tea.WithoutSignalHandler())
 	server := newServeServer(serveHandler(options, browserProgram, hub))
 
+	defer quitWhen(localProgram, quit)()
 	return runServe(localProgram, browserProgram, server, listener, hub, options)
 }
 
@@ -243,11 +263,14 @@ func isInteractiveTerminal() bool {
 	return term.IsTerminal(os.Stdin.Fd())
 }
 
-func newServeListener(address string) (net.Listener, error) {
+func newServeListener(address string, tlsConfig *tls.Config) (net.Listener, error) {
 	var config net.ListenConfig
 	listener, err := config.Listen(context.Background(), "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("starting browser TUI listener: %w", err)
+	}
+	if tlsConfig != nil {
+		return tls.NewListener(listener, tlsConfig), nil
 	}
 	return listener, nil
 }
@@ -280,7 +303,11 @@ func runServe(localProgram, browserProgram *tea.Program, server *http.Server, li
 	serverDone := make(chan error, 1)
 	go func() { serverDone <- serveHTTP(server, listener, localProgram) }()
 
-	log.Infof("browser TUI available at http://%s", options.Address)
+	scheme := "http"
+	if options.TLS != nil {
+		scheme = "https"
+	}
+	log.Infof("browser TUI available at %s://%s", scheme, options.Address)
 	runErr := <-localDone
 
 	signal.Stop(serveSignals)
@@ -341,14 +368,18 @@ func serveHTTP(server *http.Server, listener net.Listener, localProgram *tea.Pro
 }
 
 func serveHandler(options ServeOptions, program *tea.Program, hub *snapshotHub) http.Handler {
+	page := serveHTML
+	if options.Input {
+		page = bytes.Replace(serveHTML, []byte(serveInputOff), []byte(serveInputOn), 1)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(serveHTML)
+		_, _ = w.Write(page)
 	})
 	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
-		serveWebSocket(w, r, program, hub)
+		serveWebSocket(w, r, program, hub, options.Input)
 	})
 
 	var handler http.Handler = mux
@@ -359,7 +390,7 @@ func serveHandler(options ServeOptions, program *tea.Program, hub *snapshotHub) 
 	return securityHeaders(options.Address, handler)
 }
 
-func serveWebSocket(w http.ResponseWriter, r *http.Request, program *tea.Program, hub *snapshotHub) {
+func serveWebSocket(w http.ResponseWriter, r *http.Request, program *tea.Program, hub *snapshotHub, input bool) {
 	if !sameOrigin(r) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
@@ -387,7 +418,7 @@ func serveWebSocket(w http.ResponseWriter, r *http.Request, program *tea.Program
 
 	configureWebSocket(conn)
 	readDone := make(chan struct{})
-	go readResizeLoop(conn, program, readDone)
+	go readClientLoop(conn, program, input, readDone)
 
 	if latest != "" {
 		if err := writeSnapshot(conn, latest); err != nil {
@@ -405,19 +436,74 @@ func configureWebSocket(conn *websocket.Conn) {
 	})
 }
 
-func readResizeLoop(conn *websocket.Conn, program *tea.Program, readDone chan struct{}) {
+func readClientLoop(conn *websocket.Conn, program *tea.Program, input bool, readDone chan struct{}) {
 	defer close(readDone)
 	for {
 		messageType, data, err := conn.ReadMessage()
 		if err != nil || messageType != websocket.TextMessage {
 			return
 		}
-		windowSize, err := parseResize(data)
+		msg, err := parseClientMessage(data, input)
 		if err != nil {
 			return
 		}
-		program.Send(windowSize)
+		if msg != nil {
+			program.Send(msg)
+		}
 	}
+}
+
+// parseClientMessage is a resize, or with input a key; a key no model binding needs is dropped.
+func parseClientMessage(data []byte, input bool) (tea.Msg, error) {
+	size, err := parseResize(data)
+	if err == nil || !input {
+		return size, err
+	}
+	var k keyMessage
+	if err := json.Unmarshal(data, &k, json.RejectUnknownMembers(true)); err != nil || k.Type != "key" {
+		return nil, errors.New("invalid client message")
+	}
+	if msg, ok := browserKey(k.Data); ok {
+		return msg, nil
+	}
+	return nil, nil
+}
+
+type keyMessage struct {
+	Type string `json:"type"`
+	Data string `json:"data"`
+}
+
+// browserKeys maps xterm.js input sequences to keys; any other control character (ctrl+c among
+// them) is dropped, so the browser can never quit or interrupt the served program.
+var browserKeys = map[string]tea.KeyType{
+	"\r": tea.KeyEnter, "\t": tea.KeyTab, "\x1b[Z": tea.KeyShiftTab, "\x1b": tea.KeyEsc,
+	"\x7f": tea.KeyBackspace, " ": tea.KeySpace,
+	"\x1b[A": tea.KeyUp, "\x1b[B": tea.KeyDown, "\x1b[C": tea.KeyRight, "\x1b[D": tea.KeyLeft,
+	"\x1bOA": tea.KeyUp, "\x1bOB": tea.KeyDown, "\x1bOC": tea.KeyRight, "\x1bOD": tea.KeyLeft,
+	"\x1b[5~": tea.KeyPgUp, "\x1b[6~": tea.KeyPgDown,
+}
+
+// maxBrowserKeyRunes bounds one typed or pasted chunk.
+const maxBrowserKeyRunes = 64
+
+func browserKey(data string) (tea.KeyMsg, bool) {
+	if t, ok := browserKeys[data]; ok {
+		if t == tea.KeySpace {
+			return tea.KeyMsg{Type: t, Runes: []rune{' '}}, true
+		}
+		return tea.KeyMsg{Type: t}, true
+	}
+	runes := []rune(data)
+	if len(runes) == 0 || len(runes) > maxBrowserKeyRunes {
+		return tea.KeyMsg{}, false
+	}
+	for _, r := range runes {
+		if !unicode.IsPrint(r) {
+			return tea.KeyMsg{}, false
+		}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: runes}, true
 }
 
 func writeSnapshotLoop(conn *websocket.Conn, updates chan string, readDone chan struct{}) {

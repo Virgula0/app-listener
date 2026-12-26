@@ -24,9 +24,17 @@ sudo app-listener network monitor /usr/bin/curl -e CONNECT,DNS
 |-------|---------|------|
 | `CONNECT` | Outbound connect | `sys_enter_connect` |
 | `ACCEPT` | Inbound accepted (TCP) | `kretprobe/inet_csk_accept`, `sys_enter_accept[4]` |
-| `SEND` / `RECV` | Data sent / received | `sys_enter_sendto`, `sendmsg` / `recvfrom`, `recvmsg` |
+| `SEND` | Data sent over TCP or UDP, IPv4 or IPv6, whichever call the program used (`write`, `writev`, `send`, `sendmsg`, `sendmmsg`, `sendfile`, `splice`, io_uring). The size is what the socket took, and a send that fails is not shown. The address is the one the send names, else the socket's peer. `sendmmsg` shows each message | `fexit/inet_sendmsg`, `fexit/inet6_sendmsg` |
+| `RECV` | Data received with `recvfrom` or `recvmsg` (a `read` on a socket is not shown). The size is the one asked for | `sys_enter_recvfrom`, `recvmsg` |
 | `CLOSE` | Socket close | `sys_enter_close` |
-| `DNS` | Query to port 53 or 853 | `sys_enter_connect` / `sendto` |
+| `DNS` | Query to port 53 or 853, including any send on a socket connected to one. A port 53 query also carries its name (`NETEVENT\|` field 15, escaped, display only; the TUI shows it after the destination) | `sys_enter_connect` / `kprobe/inet_sendmsg`, `inet6_sendmsg` |
+
+Limits of `SEND`:
+
+- Unix sockets are not shown.
+- Where the kernel can't attach the `fexit` probes, `kprobe`s on the same functions report the size the
+  program asked for, and also a send that then fails.
+- Before Linux 6.5, `sendfile` and `splice` to a socket take another path and are not shown.
 
 ## Multicall binaries
 

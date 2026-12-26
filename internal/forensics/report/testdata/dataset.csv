@@ -1,0 +1,32 @@
+table,id,name,created,created_utc,retention_sec,max_size,alert_budget,baseline_max_sec,rows,size,hash,phase,baseline_sec,baseline_size,pruned,open,verified,problem
+dataset,ds-2026-12,laptop,1796990586000000000,2026-12-11 12:03:06.000,604800,17179869184,3,1209600,154508,28311552,9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d,detection,86400,20971520,1,3,true,
+table,id,phase,start,start_utc,end,end_utc,rows,drops,degraded,hash,sealed,pruned,first_id,last_id
+segment,1,baseline,1796990586000000000,2026-12-11 12:03:06.000,1797076985000000000,2026-12-12 12:03:05.000,120000,0,,9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d,true,false,1,120000
+segment,2,detection,1797076986000000000,2026-12-12 12:03:06.000,1797080586000000000,2026-12-12 13:03:06.000,34508,1259027,network: exe unnamed; monitor: vfs_read: no byte counts,9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d,true,true,120001,154508
+segment,3,detection,1797080587000000000,2026-12-12 13:03:07.000,0,'-,0,0,,,false,false,0,0
+table,id,severity,score,sources,title,episode,start,start_utc,end,end_utc,verdict,repeats,last_repeat
+finding,4821,high,0.997,rule model,"node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443",ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100,1797076986000000000,2026-12-12 12:03:06.000,1797076989000000000,2026-12-12 12:03:09.000,,0,0
+finding,4822,high,0,rule,"node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443",ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100,1797076986000000000,2026-12-12 12:03:06.000,1797076989000000000,2026-12-12 12:03:09.000,benign,3,1797080586000000000
+table,finding,step,label
+lineage,4821,0,npm
+lineage,4821,1,sh
+lineage,4821,2,node
+lineage,4822,0,npm
+lineage,4822,1,sh
+lineage,4822,2,node
+table,finding,text,outcome,wall,wall_utc,evidence
+fact,4821,read 411 B of /home/alice/.ssh/id_ed25519,allowed,1797076987120000000,2026-12-12 12:03:07.120,105
+fact,4821,"open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes)",denied,1797076987180000000,2026-12-12 12:03:07.180,106 107 108
+fact,4821,"sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read",allowed,1797076987402000000,2026-12-12 12:03:07.402,105 109 110
+fact,4822,read 411 B of /home/alice/.ssh/id_ed25519,allowed,1797076987120000000,2026-12-12 12:03:07.120,105
+fact,4822,"open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes)",denied,1797076987180000000,2026-12-12 12:03:07.180,106 107 108
+fact,4822,"sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read",allowed,1797076987402000000,2026-12-12 12:03:07.402,105 109 110
+table,finding,source,detector,text,window_from,window_to,evidence
+reason,4821,rule,secret-read-then-new-endpoint,secret read then a connection to an endpoint never seen for this exe,1793534586000000000,1797076986000000000,105 109
+reason,4821,rule,three-bypass-classes,3 distinct bypass-class hooks denied,0,0,106 107 108
+reason,4821,model,rarity,/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes,1793534586000000000,1797076986000000000,109
+reason,4822,rule,secret-read-then-new-endpoint,secret read then a connection to an endpoint never seen for this exe,1793534586000000000,1797076986000000000,105 109
+reason,4822,rule,three-bypass-classes,3 distinct bypass-class hooks denied,0,0,106 107 108
+reason,4822,model,rarity,/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes,1793534586000000000,1797076986000000000,109
+table,text
+note,truncated: showing the newest 2 findings

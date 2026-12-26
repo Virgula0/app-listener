@@ -66,6 +66,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Network | `network monitor` and `network guard`. |
 | Protected | `edit-protected`: edit, temporary access, daemon config, password. |
 | Trust | `trust`, `trust list` and `trust add`: confirm the binaries the daemon refused. |
+| Forensics | `forensics analyze`, `findings ls`, `verdict`, `suggest`, `report finding` / `report dataset` and `model`: investigate the daemon's findings, train and load models. Datasets are started and removed from the command line. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
 | Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
@@ -130,7 +131,7 @@ one monitor and one guard: the network guard applies to the whole host.
 | Tab | Covers |
 |---|---|
 | Watched | The programs `network monitor` traces (its positional binaries, added by typed full path or Browse...) and the events shown (`-e`). Changes apply at once. |
-| Activity | Monitor events and guard verdicts in one table (event, process, protocol, local and remote address, size). Selecting an event offers to watch, whitelist or blacklist its executable. |
+| Activity | Monitor events and guard verdicts in one table (event, process, protocol, local and remote address, size; a DNS query also shows its name after the remote address). Selecting an event offers to watch, whitelist or blacklist its executable. |
 | Processes | One row per executable seen on the network, keyed by its inode, with whether it is watched and its place in the guard policy. |
 | Guard | The `network guard` policy, applied with Apply. |
 
@@ -261,6 +262,86 @@ first, since hashing a path you name reads it with the daemon's binary; with the
 doesn't. It then shows each file's sha256, owner, mode and modification time and asks to trust
 them; a file whose content changed since is not recorded. A daemon running without its control
 socket refuses it: stop the daemon, or use `sudo app-listener trust add`.
+
+## Forensics
+
+The Forensics page is `app-listener forensics analyze` (see [Forensics](forensics.md)). Findings
+name protected paths, so the daemon shows them only after the edit-protected password: the page
+needs the daemon running with a password and asks for it when you press **Open findings**. Like
+the [Protected](#protected) page it runs the installed headless binary
+(`edit-protected --backend`), which authenticates and relays each request over the daemon's
+control socket; the window never opens the socket or `forensics.db` itself. The
+password is asked once per session, which stays open until **End session**, the window closes, or
+**10 minutes** pass without use. Requests, tabs, filters and moving around the graph are use, and so is a
+running review or training; scrolling a list or a text is not seen, so in the last minute a bar offers
+**Keep it open**. A session that closed this way asks for the password again. Starting, stopping
+and removing datasets stays on the command line (`forensics dataset`).
+
+The session has two tabs, **Findings** and [**Models**](#models). The page shows one thing at a time
+over its full width: a tab, the finding you open, a pivot, or the training of a model. A spinner names what is loading.
+
+| Action | CLI equivalent |
+|---|---|
+| The findings list and its filters: dataset, severity, source, verdict, order, and under **More filters** the executable and resource | `forensics findings ls --severity S --dataset DATASET --source S --verdict V` |
+| **Group repeats**: one row per rule and program. Open a group for its findings, **All groups** goes back, **Ungroup** lists every finding again | `forensics findings ls --group` |
+| Opening a finding: its **Overview**, **Graph** and **Timeline** tabs, with **Previous** and **Next** for its neighbors in the list | `forensics analyze --finding N` |
+| **Benign**, **Malicious**, **Ignore exe**, **Unmark** ([what each does](forensics.md#verdicts)) | `forensics verdict N benign\|malicious\|ignore-exe\|unmarked` |
+| **Review rule** ([suggested rules](forensics.md#suggested-rules)): opens the change in [Daemon configuration](#protected), ready to review, which asks for the password again | `forensics suggest N`, `forensics suggest apply N` |
+| **Export** (HTML, CSV, JSON, YAML), with the episode's [features](forensics.md#features) | `forensics report finding N --format F -o FILE` |
+| **Export dataset** beside the tabs: the dataset filtered on, else the first listed finding's (editable, a name or an id) | `forensics report dataset DATASET --format F -o FILE` |
+
+Filters apply as you change them; the two text fields apply on Enter. The executable filter takes the
+executable's `dev:ino` (as the findings show it), never a path: a path names whatever file is there
+now, the inode names the binary that ran. The severity filter is a minimum. The dataset filter offers
+the datasets of the findings the filters have selected so far. The list loads more as you scroll, and
+the line under it says how many there are in all. At most 1000 groups are listed. The order applies to
+all the findings the filters select; groups have their own, the most severe first, then the largest.
+
+- **Overview**: the observed facts, why the finding is unusual (with the history window a "never
+  seen" claim rests on), the labelled inferences and any suggested rule. **Evidence** lists the
+  records a line rests on. A suggested rule is only a proposal: **Review rule** shows the change to
+  `daemon.conf`, and nothing changes until you save it there.
+- **Graph**: the process tree, left to right. Under each process, in time order, is what it touched
+  and the processes it started. A box says what happened to one target (`OPEN, READ x17 (at least
+  142.3 KiB)`), with a separate red box for what was denied; a target several processes touched has a
+  box under each, and selecting one highlights the others. A red process has a denial under it. The
+  thick borders are what the finding rests on: the graph opens there, and **Next cited** goes through
+  them. Drag or use the wheel to move, Ctrl+wheel, **-**, **+** and **Fit** to zoom, the caret to fold a
+  process. **Search the graph** marks the matches and Enter goes to the next. A process stays in view
+  while you scroll through what it did. Its name is its executable's file name.
+- **Timeline**: every event of the episode in time order, with a search and an outcome filter.
+- **The side panel** shows the selected box or event in full: path, outcome, size, times, hook or
+  reason, and its raw events. **Pivot** collects every record of that process, file, resource,
+  endpoint or domain across the finding's dataset, on a page with its own graph and timeline.
+  **Show in graph** goes from an event to its box, and **Copy** copies the path. The panel moves below
+  on a narrow window.
+
+A size reads `-`, or is left out, when it was not reported, and `at least` when it was reported for
+only some of the events. **Ignore exe** asks first: it suppresses later findings whose acting
+executable has the same `dev:ino`. An export is rendered by the daemon and written like a table
+export (no symlinks followed, owned by the user who ran `sudo`). Paths and process names come from
+the monitored programs and are shown as plain text, control characters as `?`.
+
+### Models
+
+The **Models** tab is `forensics model` (see [Models](forensics.md#models)). At the top is the loaded
+model: whether it is scoring, and how many findings it raised in the last 7 days next to how many
+were expected.
+
+| Action | CLI equivalent |
+|---|---|
+| The list, and a selected model's details | `forensics model ls` |
+| **Load**, **Unload** | `forensics model load\|unload MODEL` |
+| **Remove** (asks first; not for the loaded model) | `forensics model rm MODEL` |
+| **Train a model**, then a dataset and **Review** | `forensics model review DATASET` |
+| **Train** below the review, with the ticked episodes left out and **Learn attacks from** as chosen | `forensics model train HASH --name N --exclude EPISODE --attacks SOURCE` |
+| **Load it** on the result | `forensics model load MODEL` |
+
+A training learns from the very snapshot its review showed, even if the dataset sealed another one
+since. A review or training runs in the daemon on a connection of its own, so findings stay usable: a
+strip at the top of every screen shows its stage, and **Stop** ends it. One runs at a time. If it ends
+while you are on another screen, the strip offers **Open**. Ending the session or closing the window
+stops it, and both ask first.
 
 ## Update
 
@@ -397,13 +478,14 @@ the same run view (and under the same rules) as the actions above:
 |---|---|
 | Keep the desktop build (app-listener-gui), off by default | `--keep-gui` |
 | Also delete the fscrypt master key, off by default | `--delete-key` |
+| Also delete the forensics data, off by default (left off, it is asked at the end) | `--forensics-too` |
 
 Like the terminal, it is refused while the daemon runs (under systemd or not): the button is
 disabled until you stop it on the [Daemon](#daemon) page (or `sudo systemctl stop
 app-listener-daemon`), which locks its folders again. Uninstall never stops the daemon itself. **Uninstall** first shows a summary to confirm,
 then each encrypted folder is asked about (decrypt permanently, or keep encrypted; the plaintext
 copy is swapped in before the encrypted original is deleted), and the per-user ssh-agent setup, the
-backup cleanup and the `.app_listener.ciphertext` leftovers ask as in the terminal. The facultatives
+forensics data, the backup cleanup and the `.app_listener.ciphertext` leftovers ask as in the terminal. The facultatives
 (ssh-agent unit, Bun redirect, Claude Code's managed settings, the browsers' `file://` block) and the
 daemon's state files go with the install, as in the terminal. Removing the desktop build
 deletes `/usr/local/sbin/app-listener-gui`; the open window keeps running until you close it.

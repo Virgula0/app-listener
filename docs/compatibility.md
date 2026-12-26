@@ -52,6 +52,11 @@ cat /sys/kernel/security/lsm    # must contain "bpf"
 | `network guard -b` | 5.10 | BPF-LSM |
 | `network guard -w` | 5.17 | its code-integrity hooks use `bpf_loop` |
 | `guard`, `daemon` | 5.17 | BPF-LSM plus the `bpf_loop` helper |
+| `forensics` | 5.17 | it runs in the daemon |
+
+The [forensics models](forensics.md#models) also need Landlock: `landlock` in
+`/sys/kernel/security/lsm`. Without it their [worker](daemon.md#the-model-workers) doesn't start, so
+nothing is trained or scored; collection, the rules and the guards don't depend on it.
 
 ### Mandatory and best-effort hooks
 

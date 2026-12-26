@@ -64,7 +64,8 @@ struct {
 // exec-mapped code trust_mmap would refuse a whitelisted binary while the exe was not TRUSTED_BINARY
 // (trust_mmap judges only new mappings, so a reload whitelisting the exe would not catch it).
 // SUSPECT_LAUNCH: a runtime started with env/argv that run its caller's code (trust_exec_launch).
-// SUSPECT_ARGV: a whitelisted binary started with argv/env one of its rules names (trust_argv).
+// SUSPECT_ARGV: a whitelisted binary started with argv/env one of its rules names (trust_argv), or
+// where its caller decides what root's paths hold (foreign_mounts, foreign_root).
 // SUSPECT_PROFILE: a browser that locked or opened a profile outside every secret root
 // (trust_profile_anchor). Kept across exec: the profile, not the image, is the caller's.
 // Either is refused every regular file below a secret root, any change below a code tree, its exe's

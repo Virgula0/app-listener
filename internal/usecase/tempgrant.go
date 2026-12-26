@@ -29,7 +29,7 @@ type TemporaryAccess struct {
 	Report []string
 	// Events carries the granted resources' events whose process runs a granted binary, allowed
 	// ones included. Never closed: stop reading at Done.
-	Events <-chan guard.GuardEvent
+	Events <-chan TapEvent
 	// Done is closed once the grant is revoked: by Revoke, or by the daemon when a granted binary
 	// changed in place.
 	Done   <-chan struct{}
@@ -72,11 +72,11 @@ func (d *daemonUseCase) GrantTemporaryAccess(resourcePaths, binaryPaths []string
 	}
 	d.editGrantActive = true
 	logTempGrant(resourcePaths, bins, rule)
-	events := make(chan guard.GuardEvent, tempEventBuffer)
-	tap := newExeTap(bins, events)
-	for _, g := range guards {
-		g.SetEventTap(tap)
+	tapped := make([]Tappable, len(guards))
+	for i, g := range guards {
+		tapped[i] = g
 	}
+	sub := d.taps.Subscribe(tempEventBuffer, tapped, exeFilter(bins))
 
 	done := make(chan struct{})
 	stop := make(chan struct{})
@@ -85,9 +85,7 @@ func (d *daemonUseCase) GrantTemporaryAccess(resourcePaths, binaryPaths []string
 	revoke := func() error {
 		once.Do(func() {
 			close(stop)
-			for _, g := range guards {
-				g.SetEventTap(nil)
-			}
+			sub.Close()
 			rerr = revokeTempGrants(grants)
 			// A failed revoke keeps the journal: `daemon lockdown` strips what is left.
 			if rerr == nil && len(rows) > 0 {
@@ -107,7 +105,7 @@ func (d *daemonUseCase) GrantTemporaryAccess(resourcePaths, binaryPaths []string
 		return rerr
 	}
 	go watchTempBinaries(bins, tempBinaryCheckEvery, stop, revoke)
-	return &TemporaryAccess{Report: report, Events: events, Done: done, revoke: revoke}, nil
+	return &TemporaryAccess{Report: report, Events: sub.C, Done: done, revoke: revoke}, nil
 }
 
 func (d *daemonUseCase) guardsForLocked(resourcePaths []string) ([]repository.GuardRepository, error) {
@@ -243,23 +241,14 @@ func watchTempBinaries(bins []*guard.TempBinary, every time.Duration, stop <-cha
 	}
 }
 
-// newExeTap returns a guard event tap forwarding, without blocking, the events whose acting exe is
-// one of bins, by the inode the kernel reported (GuardEvent.Exe). This feeds a display and the idle
-// timer, never a policy decision.
-func newExeTap(bins []*guard.TempBinary, out chan<- guard.GuardEvent) func(guard.GuardEvent) {
+// exeFilter passes the events whose acting exe is one of bins, by the inode the kernel reported
+// (GuardEvent.Exe). This feeds a display and the idle timer, never a policy decision.
+func exeFilter(bins []*guard.TempBinary) func(*guard.GuardEvent) bool {
 	keys := make(map[guard.GuardInodeKey]bool, len(bins))
 	for _, b := range bins {
 		keys[b.Key] = true
 	}
-	return func(ev guard.GuardEvent) {
-		if !keys[ev.Exe] {
-			return
-		}
-		select {
-		case out <- ev:
-		default:
-		}
-	}
+	return func(ev *guard.GuardEvent) bool { return keys[ev.Exe] }
 }
 
 func logTempGrant(resourcePaths []string, bins []*guard.TempBinary, rule guard.TempRule) {

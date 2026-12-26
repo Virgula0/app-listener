@@ -309,6 +309,7 @@ denials logged.
 sudo app-listener uninstall
 sudo app-listener uninstall --delete-key
 sudo app-listener uninstall --keep-gui
+sudo app-listener uninstall --forensics-too
 ```
 
 - Refuses while the daemon runs.
@@ -326,6 +327,10 @@ sudo app-listener uninstall --keep-gui
 - Keeps the master key unless `--delete-key` is given. Without the key, any directory still
   encrypted can never be unlocked again, so with directories left encrypted `--delete-key` asks
   once more (default: keep the key).
+- Asks whether to delete the [forensics](forensics.md) data too, `/var/lib/app-listener/forensics`:
+  every dataset, finding, verdict and trained model (default: keep them; only root can read them).
+  `--forensics-too` deletes them without asking. If you keep them, `--delete-key` means the datasets
+  can no longer be verified. Nothing is asked if there is no forensics data.
 
 The desktop window runs the same uninstall from its Install workspace (see
 [Desktop GUI](gui.md#uninstall)).

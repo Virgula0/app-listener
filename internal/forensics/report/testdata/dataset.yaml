@@ -1,0 +1,179 @@
+# app-listener forensics dataset report
+schema: 1
+dataset:
+  id: "ds-2026-12"
+  name: "laptop"
+  created: 1796990586000000000
+  retention_sec: 604800
+  max_size: 17179869184
+  alert_budget: 3
+  baseline_max_sec: 1209600
+  rows: 154508
+  size: 28311552
+  hash: "9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d"
+  phase: "detection"
+  baseline_sec: 86400
+  baseline_size: 20971520
+  pruned: 1
+  open: 3
+segments:
+  - id: 1
+    phase: "baseline"
+    start: 1796990586000000000
+    end: 1797076985000000000
+    rows: 120000
+    drops: 0
+    hash: "9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d"
+    sealed: true
+    pruned: false
+    first_id: 1
+    last_id: 120000
+  - id: 2
+    phase: "detection"
+    start: 1797076986000000000
+    end: 1797080586000000000
+    rows: 34508
+    drops: 1259027
+    degraded:
+      - "network: exe unnamed"
+      - "monitor: vfs_read: no byte counts"
+    hash: "9b1f0c4e2d7a8b3c5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d"
+    sealed: true
+    pruned: true
+    first_id: 120001
+    last_id: 154508
+  - id: 3
+    phase: "detection"
+    start: 1797080587000000000
+    end: 0
+    rows: 0
+    drops: 0
+    sealed: false
+    pruned: false
+    first_id: 0
+    last_id: 0
+integrity:
+  verified: true
+findings:
+  - id: 4821
+    severity: "high"
+    score: 0.997
+    sources:
+      - "rule"
+      - "model"
+    title: "node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443"
+    episode: "ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100"
+    start: 1797076986000000000
+    end: 1797076989000000000
+    lineage:
+      - "npm"
+      - "sh"
+      - "node"
+    facts:
+      - text: "read 411 B of /home/alice/.ssh/id_ed25519"
+        outcome: "allowed"
+        wall: 1797076987120000000
+        evidence:
+          - 105
+      - text: "open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes)"
+        outcome: "denied"
+        wall: 1797076987180000000
+        evidence:
+          - 106
+          - 107
+          - 108
+      - text: "sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read"
+        outcome: "allowed"
+        wall: 1797076987402000000
+        evidence:
+          - 105
+          - 109
+          - 110
+    reasons:
+      - source: "rule"
+        detector: "secret-read-then-new-endpoint"
+        text: "secret read then a connection to an endpoint never seen for this exe"
+        window:
+          from: 1793534586000000000
+          to: 1797076986000000000
+        evidence:
+          - 105
+          - 109
+      - source: "rule"
+        detector: "three-bypass-classes"
+        text: "3 distinct bypass-class hooks denied"
+        evidence:
+          - 106
+          - 107
+          - 108
+      - source: "model"
+        detector: "rarity"
+        text: "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes"
+        window:
+          from: 1793534586000000000
+          to: 1797076986000000000
+        evidence:
+          - 109
+  - id: 4822
+    severity: "high"
+    score: 0
+    sources:
+      - "rule"
+    title: "node: read 411 B of /home/alice/.ssh/id_ed25519, then sent 4100 B to 1.2.3.4:443"
+    episode: "ep-6f1c2a4e-0d1b-4c35-9a7e-2b8f0c1d3e4f-4100"
+    start: 1797076986000000000
+    end: 1797076989000000000
+    lineage:
+      - "npm"
+      - "sh"
+      - "node"
+    facts:
+      - text: "read 411 B of /home/alice/.ssh/id_ed25519"
+        outcome: "allowed"
+        wall: 1797076987120000000
+        evidence:
+          - 105
+      - text: "open_by_handle_at, io_uring read, copy_file_range on /home/alice/.ssh/id_ed25519 denied (3 bypass classes)"
+        outcome: "denied"
+        wall: 1797076987180000000
+        evidence:
+          - 106
+          - 107
+          - 108
+      - text: "sent 4100 B to 1.2.3.4:443 (no prior DNS), 282 ms after the read"
+        outcome: "allowed"
+        wall: 1797076987402000000
+        evidence:
+          - 105
+          - 109
+          - 110
+    reasons:
+      - source: "rule"
+        detector: "secret-read-then-new-endpoint"
+        text: "secret read then a connection to an endpoint never seen for this exe"
+        window:
+          from: 1793534586000000000
+          to: 1797076986000000000
+        evidence:
+          - 105
+          - 109
+      - source: "rule"
+        detector: "three-bypass-classes"
+        text: "3 distinct bypass-class hooks denied"
+        evidence:
+          - 106
+          - 107
+          - 108
+      - source: "model"
+        detector: "rarity"
+        text: "/usr/bin/node CONNECT 1.2.3.0/24:443: never in the model's 1200 training episodes"
+        window:
+          from: 1793534586000000000
+          to: 1797076986000000000
+        evidence:
+          - 109
+    verdict: "benign"
+    repeats: 3
+    last_repeat: 1797080586000000000
+notes:
+  - "truncated: showing the newest 2 findings"

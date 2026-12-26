@@ -14,11 +14,11 @@ import (
 // as `config` makes them.
 type socketStore struct{ password string }
 
-func (s socketStore) Fetch() ([]byte, error) { return fetchConfig(s.password) }
+func (s socketStore) Fetch() ([]byte, error) { return FetchConfig(s.password) }
 
 func (s socketStore) Put(base, next []byte) error {
-	err := putConfig(s.password, base, next)
-	if errors.Is(err, errConfigChanged) {
+	err := PutConfig(s.password, base, next)
+	if errors.Is(err, ErrConfigChanged) {
 		return fmt.Errorf("%w: %w", recorder.ErrStale, err)
 	}
 	return err

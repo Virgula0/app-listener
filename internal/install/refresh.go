@@ -46,8 +46,8 @@ type RefreshOptions struct {
 
 // RefreshCatalog re-expands the whitelist of every catalog section of confText (the text cfg was
 // parsed from). What it admits is what `install catalog refresh` admits: catalog globs,
-// confSafeMatch, homeMatchConfined, and library directives added (see KeepExisting). User sections are
-// kept verbatim.
+// confSafeMatch, homeMatchConfined, and library directives added (see KeepExisting), less what the
+// user's reviews took away (applyReviews). User sections are kept verbatim.
 func RefreshCatalog(confText string, cfg *daemonconfig.Config, users []User, opts RefreshOptions) (string, []SectionChange, error) {
 	patched := 0
 	var changes []SectionChange
@@ -134,10 +134,12 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 			"binary — refusing to shrink the whitelist", sectionPath)
 	}
 
+	fresh = applyReviews(confText, sectionPath, fresh)
 	updated, err := setSectionLines(confText, sectionPath, fresh, scoped)
 	if err != nil {
 		return "", change, false, fmt.Errorf("patching section %s: %w", sectionPath, err)
 	}
+	updated = keepReviews(confText, updated, sectionPath)
 	// Library directives are ADDED in the app's own [libraries] block (pruned below). Catalog-generated
 	// ones an older installer nested under this section move there first (hand-written ones stay).
 	// When the catalog moves a binary from the whitelist to the lib writers, only this re-adds it.

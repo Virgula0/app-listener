@@ -48,6 +48,7 @@ const (
 	stRecorded                       // stopped: review, plan, apply
 	stApplied                        // applied: only its backups may be deleted
 	stTrusting                       // trust_inspect ran: add the inspected lines
+	stForensics                      // a forensics frame was sent: only forensics frames follow
 	stDone                           // only end
 )
 
@@ -88,7 +89,14 @@ var backendOps = map[string]backendOp{
 	editbackend.OpTrustConfirm: {[]backendState{stNew}, (*backend).trustConfirm},
 	editbackend.OpTrustInspect: {[]backendState{stNew, stAuthed, stTrusting}, (*backend).trustInspect},
 	editbackend.OpTrustAdd:     {[]backendState{stTrusting}, (*backend).trustAdd},
+
+	editbackend.OpForensics:       {[]backendState{stAuthed, stForensics}, (*backend).forensics},
+	editbackend.OpForensicsJob:    {[]backendState{stForensics}, (*backend).forensicsJob},
+	editbackend.OpForensicsCancel: {[]backendState{stForensics}, (*backend).forensicsCancel},
 }
+
+// replyLater is an op's answer when its reply is sent once its work is done.
+var replyLater = &editbackend.Message{}
 
 // errSessionEnded: the daemon revoked the live grant; nothing more is written.
 var errSessionEnded = errors.New("the daemon ended the live session (idle timeout or reload) — saves made " +
@@ -115,7 +123,12 @@ type backend struct {
 	record    *recordFlow
 	// inspected are the lines the last trust_inspect showed: trust_add records only those.
 	inspected []string
-	ended     atomic.Bool
+	// fsess is the AUTHed connection once the first forensics frame went out.
+	fsess *ForensicsSession
+	job   *backendJob
+	// dialForensics opens a job's connection; nil: DialForensics.
+	dialForensics func(password string) (*ForensicsSession, error)
+	ended         atomic.Bool
 	// closing: our own cleanup closes the connection, which is not the daemon ending it.
 	closing   atomic.Bool
 	cleanedUp bool
@@ -191,7 +204,9 @@ func (b *backend) serve(in *editbackend.Reader) error {
 			b.send(b.end(req.ID))
 			return nil
 		}
-		b.send(b.handle(&req))
+		if m := b.handle(&req); m != nil {
+			b.send(m)
+		}
 	}
 }
 
@@ -206,6 +221,7 @@ func (b *backend) hello(id uint64) *editbackend.Message {
 	return m
 }
 
+// handle runs req and returns its reply; nil when that comes later (replyLater).
 func (b *backend) handle(req *editbackend.Request) *editbackend.Message {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -225,8 +241,11 @@ func (b *backend) handle(req *editbackend.Request) *editbackend.Message {
 	if err != nil {
 		return reply(err)
 	}
-	if m == nil {
+	switch m {
+	case nil:
 		m = &editbackend.Message{}
+	case replyLater:
+		return nil
 	}
 	m.Kind, m.ID = editbackend.KindReply, req.ID
 	return m
@@ -279,6 +298,7 @@ func (b *backend) cleanupErr() error {
 		b.session.End()
 		b.session = nil
 	}
+	b.closeForensics()
 	if b.fsVault != nil {
 		if err := protected.RelockResources(b.fsVault, b.resource); err != nil {
 			return fmt.Errorf("could not fully re-lock %s: %w — run `fscrypt lock %s` manually as soon as possible",
@@ -513,7 +533,7 @@ func (b *backend) streamEvents(evs <-chan guard.GuardEvent, ended <-chan struct{
 }
 
 // configGet returns daemon.conf: on the authenticated connection the first time, then on a fresh
-// one (the CLI's fetchConfig).
+// one (the CLI's FetchConfig).
 func (b *backend) configGet(*editbackend.Request) (*editbackend.Message, error) {
 	var data []byte
 	var err error
@@ -522,7 +542,7 @@ func (b *backend) configGet(*editbackend.Request) (*editbackend.Message, error) 
 		b.session.End()
 		b.session = nil
 	} else {
-		data, err = fetchConfig(b.password)
+		data, err = FetchConfig(b.password)
 	}
 	if err != nil {
 		return nil, err
@@ -532,7 +552,7 @@ func (b *backend) configGet(*editbackend.Request) (*editbackend.Message, error) 
 }
 
 // configPut is checkAndApply after the GUI's diff and confirmation: written only while daemon.conf
-// still holds Base (putConfig); a stale Base comes back with the current file.
+// still holds Base (PutConfig); a stale Base comes back with the current file.
 func (b *backend) configPut(req *editbackend.Request) (*editbackend.Message, error) {
 	if len(req.Data) > editbackend.MaxWriteBytes {
 		return nil, errors.New("the configuration is too large")
@@ -540,9 +560,9 @@ func (b *backend) configPut(req *editbackend.Request) (*editbackend.Message, err
 	if _, err := daemonconfig.Parse(req.Data); err != nil {
 		return nil, fmt.Errorf("the configuration does not parse: %w", err)
 	}
-	err := putConfig(b.password, req.Base, req.Data)
-	if errors.Is(err, errConfigChanged) {
-		fresh, ferr := fetchConfig(b.password)
+	err := PutConfig(b.password, req.Base, req.Data)
+	if errors.Is(err, ErrConfigChanged) {
+		fresh, ferr := FetchConfig(b.password)
 		if ferr != nil {
 			return nil, ferr
 		}

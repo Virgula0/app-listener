@@ -58,9 +58,9 @@ attaches at the level that fits its job:
 
 | Level | Modes | What it gives |
 |---|---|---|
-| **kprobes** | `monitor` | Observes all I/O regardless of the syscall path (io_uring, splice, sendfile, mmap) plus metadata ops (chmod, truncate, stat, access, readlink, mknod). |
+| **kprobes / fexit** | `monitor` | Observes all I/O regardless of the syscall path (io_uring, splice, sendfile, mmap) plus metadata ops (chmod, truncate, stat, access, readlink, mknod). Read and write calls attach at function exit where the kernel allows it, so the event carries the byte count; otherwise a kprobe reports them without one. |
 | **LSM hooks** | `guard`, `network guard`, `daemon` | The only kernel mechanism that can **deny**. About 30 hooks cover open, read/write, mmap, unlink/rename/symlink/link/mkdir/rmdir/mknod, attributes, stat/access/readlink, mount, btrfs copy ioctls, ptrace, core dumps and exec. |
-| **tracepoints / kretprobes** | `network monitor` | TCP, UDP and DNS operations. |
+| **tracepoints / kretprobes / fexit** | `network monitor` | TCP, UDP and DNS operations. |
 
 Because enforcement happens in the kernel, it applies to every way of reaching a file: a plain
 `open`, io_uring, `open_by_handle_at`, `copy_file_range`, raw block devices, hard links, renames
@@ -131,5 +131,7 @@ sudo app-listener monitor /tmp --serve=0.0.0.0:8080 --user me --password s3cret
 - The local TUI keeps running; the same event stream is shared **read-only** over WebSockets.
 - Binds to loopback (`127.0.0.1:9999`) unless you give an address.
 - `--user` and `--password` (HTTP Basic Auth) are required, and must not be empty.
-- No TLS. Put a reverse proxy in front when binding off-loopback.
+- No TLS. Put a reverse proxy in front when binding off-loopback. The exception is
+  [`forensics analyze --serve`](forensics.md#browser-mirror), which has TLS and requires it
+  off-loopback.
 - Mutually exclusive with `--headless`.

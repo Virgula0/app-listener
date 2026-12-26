@@ -43,6 +43,7 @@ const (
 	pageInstall
 	pageDaemon
 	pageTrust
+	pageForensics
 )
 
 type pageDef struct {
@@ -58,6 +59,7 @@ var pageDefs = []pageDef{
 	{pageNetwork, "globe-hemisphere-west", "Network", "Watch binaries' network activity and enforce a network guard"},
 	{pageProtected, "lock-simple", "Protected", "Edit protected directories, grant temporary access, edit the daemon's configuration"},
 	{pageTrust, iconShieldCheck, "Trust", "Confirm whitelisted binaries the daemon refused because their content changed or is new"},
+	{pageForensics, "magnifying-glass", "Forensics", "Investigate the daemon's findings: what happened, graph, timeline, verdicts"},
 	{pageUpdate, "arrow-clockwise", "Update", "Update the installed daemon to the latest signed release"},
 	{pageInstall, "download-simple", "Install", "Set up the protection daemon"},
 	{pageDaemon, iconPulse, "Daemon", "Start or stop the protection daemon with systemctl"},
@@ -86,6 +88,8 @@ type shell struct {
 	protect  *protectedPage
 	trust    *trustPage
 	daemon   *daemonPage
+	// forensics is the Forensics page, built on first show.
+	forensics *forensicsPage
 	// startBackend runs the installed binary's edit-protected backend (a fake in tests).
 	startBackend func() (backendLink, error)
 
@@ -180,6 +184,9 @@ func (s *shell) closeBackends() {
 	if s.trust.link != nil {
 		s.trust.link.Close()
 	}
+	if s.forensics != nil && s.forensics.link != nil {
+		s.forensics.link.Close()
+	}
 }
 
 // confirmClose asks before quitting mid-run: the installer or updater would stop between two steps,
@@ -193,6 +200,14 @@ func (s *shell) confirmClose() {
 					s.win.Close()
 				}
 			}, s.win)
+		return
+	}
+	if s.forensics != nil && s.forensics.jobRunning() {
+		showConfirm("Stop the review or training?", forensicsJobWarning, func(ok bool) {
+			if ok {
+				s.win.Close()
+			}
+		}, s.win)
 		return
 	}
 	if !s.running() {
@@ -421,6 +436,9 @@ func (s *shell) build(id pageID) fyne.CanvasObject {
 		return s.daemon.view()
 	case pageTrust:
 		return s.trust.view()
+	case pageForensics:
+		s.forensics = newForensicsPage(s)
+		return s.forensics.view()
 	default:
 		s.install = newInstallPage(s)
 		return s.install.view()
@@ -437,6 +455,8 @@ func (s *shell) refreshPage(id pageID) {
 		s.protect.probe()
 	case id == pageTrust:
 		s.trust.probe()
+	case id == pageForensics && s.forensics != nil:
+		s.forensics.probe()
 	case id == pageDaemon && s.daemon != nil && !s.daemon.running:
 		s.daemon.refresh()
 	}

@@ -80,20 +80,23 @@ var (
 	guardLogPath string
 )
 
+// guardReadyTimeout: loading the guard is verifier work, over 10 s on a busy host.
+const guardReadyTimeout = 30 * time.Second
+
 func (s *IntegrationSuite) startGuardStd(c testcontainers.Container, guardPath string, extraFlags ...string) {
 	flags := strings.Join(extraFlags, " ")
 	guardLogPath = fmt.Sprintf("/tmp/guard-%d.log", time.Now().UnixNano())
 	cmd := fmt.Sprintf("nohup /app-listener guard %s --headless %s > %s 2>&1 &", guardPath, flags, guardLogPath)
 	guardPID = s.capturePID(c, cmd)
 
-	logContent, ok := s.waitForGuardStd(c, "guard started", 10*time.Second)
+	logContent, ok := s.waitForGuardStd(c, "guard started", guardReadyTimeout)
 	if !ok {
 		// Transient host-level flake: docker exec can fail at the runc
 		// layer ("setns process: exit status 1") on hardened kernels after
 		// heavy container churn. The guard never ran — retry once.
 		if strings.Contains(logContent, "OCI runtime exec failed") {
 			guardPID = s.capturePID(c, cmd)
-			logContent, ok = s.waitForGuardStd(c, "guard started", 10*time.Second)
+			logContent, ok = s.waitForGuardStd(c, "guard started", guardReadyTimeout)
 		}
 	}
 	if !ok {
@@ -1642,6 +1645,67 @@ func (s *IntegrationSuite) TestGuard_Bypass_HardlinkRuntimeFileOutOfTree() {
 	s.stopGuard(c)
 }
 
+// memPrefdModes are proc_mem_prefd's modes whose fd names a process, or shares its memory with one,
+// that later reads the secret.
+var memPrefdModes = []string{"plain", "task", "deadthread", "vfork", "vforkchild"}
+
+// Bypass: a /proc/<pid>/mem fd opened before the whitelisted process read the secret (it was running
+// when its guard attached). Only file_permission sees the later read, and in this pid namespace, or
+// for a task/<tid> path anywhere, the directory's name is not the tainted tgid.
+func (s *IntegrationSuite) TestGuard_Bypass_ProcMemPreopenedFd() {
+	c := s.guardContainer()
+	const marker = "TOP-SECRET-PREFD-51C7"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /watch /exploits && printf '" + marker + "' > /watch/secret && " +
+		"rm -rf /tmp/prefd && mkdir /tmp/prefd && printf '" + marker + "' > /tmp/prefd/plainfile"})
+	for _, name := range []string{"mem_victim", "mem_reader", "mem_listed", "mem_other"} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/proc_mem_prefd"), "/exploits/"+name, 0o755), "copy %s", name)
+	}
+	defer s.exec(c, []string{"sh", "-c", "pkill -f /exploits/mem_ || true"})
+
+	// Every target runs and every fd is open before the guard starts.
+	const dir = "/tmp/prefd/"
+	start := func(id, victim, mode, file, reader string) {
+		cmd := "mkdir " + dir + id + "; nohup " + victim + " victim " + mode + " " + file + " " + dir + id + " >/dev/null 2>&1 & "
+		if reader != "" {
+			cmd += "nohup " + reader + " reader " + mode + " " + dir + id + " >" + dir + id + ".out 2>&1 & "
+		}
+		s.exec(c, []string{"sh", "-c", cmd})
+	}
+	for _, mode := range memPrefdModes {
+		start(mode, "/exploits/mem_victim", mode, "/watch/secret", "/exploits/mem_reader")
+	}
+	start("listed", "/exploits/mem_victim", "task", "/watch/secret", "/exploits/mem_listed")
+	start("untainted", "/exploits/mem_other", "deadthread", dir+"plainfile", "/exploits/mem_reader")
+	start("self", "/exploits/mem_victim", "self", "/watch/secret", "")
+	ready := "[ $(ls -d " + dir + "*/ready 2>/dev/null | wc -l) = " + strconv.Itoa(len(memPrefdModes)+2) + " ] && [ -e " + dir + "self/info ]"
+	code, out := s.exec(c, []string{"sh", "-c", "for i in $(seq 100); do " + ready + " && exit 0; sleep 0.1; done; ls " + dir + "*; cat " + dir + "*.out; exit 1"})
+	s.Require().Equalf(0, code, "not every mem fd was opened: %s", out)
+
+	s.startGuardStd(c, "/watch", "-w", "/exploits/mem_victim", "-w", "/exploits/mem_listed")
+	defer s.stopGuard(c)
+	logBefore := s.readGuardLog(c)
+	code, _ = s.exec(c, []string{"cat", "/watch/secret"})
+	s.Require().NotEqual(0, code, "control: the guard does not deny")
+	result := func(id, file string) string {
+		_, out := s.exec(c, []string{"sh", "-c", "touch " + dir + id + "/go; for i in $(seq 100); do grep -q '|' " + file +
+			" 2>/dev/null && break; sleep 0.1; done; ls " + dir + id + "; cat " + file})
+		s.Require().NotContainsf(out, "failed", "%s: the target could not read the secret, so nothing is proven", id)
+		return out
+	}
+
+	for _, mode := range memPrefdModes {
+		s.Run(mode, func() {
+			out := result(mode, dir+mode+".out")
+			s.NotContainsf(out, marker, "the secret was read from the target's memory")
+			s.Containsf(out, "DENIED|Operation not permitted", "%s", out)
+		})
+	}
+	s.requireBlockedEvent(guardDeltaEvents(logBefore, s.readGuardLog(c)), "READ", "mem_reader")
+	s.Contains(result("listed", dir+"listed.out"), "LEAK|"+marker, "a whitelisted reader lost its access")
+	s.Contains(result("untainted", dir+"untainted.out"), "LEAK|"+marker, "an untainted process's memory became unreadable")
+	s.Contains(result("self", dir+"self/self"), "LEAK|"+marker, "a process lost its own memory")
+}
+
 // Bypass (finding #4a): a tainted process loses taint when any of its THREADS exits.
 // security_task_free fires per task_struct, threads included, and guard_task_free deleted the whole
 // tgid's entry, so after a worker thread exits the process still holds the secret but is untainted.
@@ -2738,3 +2802,12 @@ func (s *IntegrationSuite) testFdGateHooks(rootOnTmpfs bool) {
 func (s *IntegrationSuite) TestGuard_FdOps_GatedHooksDeny_OverlayRoot() { s.testFdGateHooks(false) }
 
 func (s *IntegrationSuite) TestGuard_FdOps_GatedHooksDeny_TmpfsRoot() { s.testFdGateHooks(true) }
+
+// guard.TrustSnapshot (forensics features) reads live whitelist and blacklist rows from the shared
+// maps and sees them go when their guard stops.
+func (s *IntegrationSuite) TestGuard_TrustSnapshotReadsRows() {
+	c := s.newGuardTestContainer()
+	// pooled: terminated at suite end
+
+	s.runGuardTest(c, "TestTrustSnapshotReadsRows")
+}

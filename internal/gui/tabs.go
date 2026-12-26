@@ -24,6 +24,7 @@ type tabItem struct {
 // tab buttons keep the arrow cursor.
 type tabBar struct {
 	root     *fyne.Container
+	strip    *fyne.Container
 	buttons  []*tabButton
 	pages    []fyne.CanvasObject
 	selected int
@@ -32,19 +33,27 @@ type tabBar struct {
 }
 
 func newTabBar(items ...tabItem) *tabBar {
-	t := &tabBar{}
-	strip, pages := container.NewHBox(), container.NewStack()
+	t := &tabBar{strip: container.NewHBox()}
+	pages := container.NewStack()
 	for i, it := range items {
 		b := newTabButton(it.label, it.iconName, func() { t.SelectIndex(i) })
 		t.buttons = append(t.buttons, b)
 		t.pages = append(t.pages, it.content)
-		strip.Add(b)
+		t.strip.Add(b)
 		pages.Add(it.content)
 	}
-	top := container.New(layout.NewCustomPaddedVBoxLayout(0), strip, widget.NewSeparator())
+	top := container.New(layout.NewCustomPaddedVBoxLayout(0), t.strip, widget.NewSeparator())
 	t.root = container.NewBorder(top, nil, nil, nil, pages)
 	t.SelectIndex(0)
 	return t
+}
+
+// trail puts objs at the right end of the strip.
+func (t *tabBar) trail(objs ...fyne.CanvasObject) {
+	t.strip.Add(layout.NewSpacer())
+	for _, o := range objs {
+		t.strip.Add(o)
+	}
 }
 
 // SelectIndex shows page i; out of range is ignored.

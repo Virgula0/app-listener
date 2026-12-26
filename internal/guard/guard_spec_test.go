@@ -137,6 +137,23 @@ func TestDecodeGuardEventMatchesBinaryRead(t *testing.T) {
 	}
 }
 
+// struct guard_event's ktime is its last field, after dest.
+func TestParseGuardEventKTime(t *testing.T) {
+	const ktimeOffset, want = 576, uint64(4_990_000_000)
+	raw := make([]byte, ktimeOffset+8)
+	binary.LittleEndian.PutUint64(raw[ktimeOffset:], want)
+	ev, _, ok := parseGuardEvent(raw)
+	if !ok {
+		t.Fatal("decode failed")
+	}
+	if ev.KTime != want {
+		t.Fatalf("KTime = %d, want %d", ev.KTime, want)
+	}
+	if _, _, ok := parseGuardEvent(raw[:ktimeOffset]); ok {
+		t.Fatal("a record without ktime was accepted")
+	}
+}
+
 // Without cred_prepare a same-uid process can SIGSEGV a whitelisted app and read its core dump.
 func TestCoredumpGateRequired(t *testing.T) {
 	var o GuardObjects

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -457,6 +458,7 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	const opencode, codex = "/opt/rt/bin/opencode", "/opt/rt/bin/codex"
 	const vscode, idea, discord = "/opt/rt/bin/code", "/opt/rt/bin/idea", "/opt/rt/bin/Discord"
 	const corpCA = "/etc/corp-ca.pem"
+	const tlsOn = "NODE_TLS_REJECT_UNAUTHORIZED=1 "
 	s.exec(c, []string{"mkdir", "-p", "/exploits", "/opt/rt/bin"})
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), gh, 0o755),
 		"copy launch_probe_plain (run make -C integrationtests/exploits)")
@@ -482,23 +484,27 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	longDir := "/" + strings.Repeat("d", 300)
 	check := func(when string) {
 		for what, cmd := range map[string]string{
-			"a clean launch":              gh + " read " + launchSecret,
-			"a partial rule":              gh + " auth read " + launchSecret,
-			"rule words out of order":     gh + " token auth read " + launchSecret,
-			"another binary's built-in":   tool + " auth token read " + launchSecret,
-			"a warn env rule":             "NOTE_ME=1 " + tool + " read " + launchSecret,
-			"a clean Go launch":           goread + " read " + launchSecret,
-			"the system CA bundle":        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt " + gh + " read " + launchSecret,
-			"the system CA dir on Go":     "SSL_CERT_DIR=/etc/ssl/certs " + goread + " read " + launchSecret,
-			"a root-placed allow_env":     "SSL_CERT_FILE=" + corpCA + " " + goread + " read " + launchSecret,
-			"gpg's public export":         gpg + " --export --export-ssh-key read " + launchSecret,
-			"gpg -e":                      gpg + " -e -r x read " + launchSecret,
-			"an ambiguous gpg prefix":     gpg + " --export-s --st read " + launchSecret,
-			"a rule's words but its flag": tool + " config view read " + launchSecret,
-			"aws configure list":          aws + " configure list read " + launchSecret,
-			"an abbreviation too short":   tool + " --fro read " + launchSecret,
-			"a Firefox window":            firefox + " --new-tab -P default read " + launchSecret,
-			"Firefox's log file alone":    firefox + " -MOZ_LOG_FILE=/tmp/l read " + launchSecret,
+			"a clean launch":            gh + " read " + launchSecret,
+			"a partial rule":            gh + " auth read " + launchSecret,
+			"rule words out of order":   gh + " token auth read " + launchSecret,
+			"another binary's built-in": tool + " auth token read " + launchSecret,
+			"a warn env rule":           "NOTE_ME=1 " + tool + " read " + launchSecret,
+			"a clean Go launch":         goread + " read " + launchSecret,
+			"the system CA bundle":      "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt " + gh + " read " + launchSecret,
+			"the system CA dir on Go":   "SSL_CERT_DIR=/etc/ssl/certs " + goread + " read " + launchSecret,
+			"a root-placed allow_env":   "SSL_CERT_FILE=" + corpCA + " " + goread + " read " + launchSecret,
+			// Node's default, which our Claude Code managed settings pin for every command claude runs.
+			"TLS verification pinned on":   tlsOn + gh + " read " + launchSecret,
+			"the same on a Go binary":      tlsOn + goread + " read " + launchSecret,
+			"verification pinned on twice": gh + " envexec " + tlsOn + tlsOn + gh + " read " + launchSecret,
+			"gpg's public export":          gpg + " --export --export-ssh-key read " + launchSecret,
+			"gpg -e":                       gpg + " -e -r x read " + launchSecret,
+			"an ambiguous gpg prefix":      gpg + " --export-s --st read " + launchSecret,
+			"a rule's words but its flag":  tool + " config view read " + launchSecret,
+			"aws configure list":           aws + " configure list read " + launchSecret,
+			"an abbreviation too short":    tool + " --fro read " + launchSecret,
+			"a Firefox window":             firefox + " --new-tab -P default read " + launchSecret,
+			"Firefox's log file alone":     firefox + " -MOZ_LOG_FILE=/tmp/l read " + launchSecret,
 			// Firefox's log switch is matched case-sensitively (LogCommandLineHandler), unlike its flags.
 			"a -moz_log Firefox ignores": firefox + " -moz_log=nsHttp:5 read " + launchSecret,
 			"a clean claude":             claude + " -p hi read " + launchSecret,
@@ -537,23 +543,33 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 			"a user-fillable allow_env":     "SSL_CERT_FILE=/tmp/user-ca.pem " + gh + " read " + launchSecret,
 			"an allowed path extended":      "SSL_CERT_FILE=" + corpCA + ".x " + gh + " read " + launchSecret,
 			"an allowed bundle in a list":   "SSL_CERT_DIR=/etc/ssl/certs:/tmp " + goread + " read " + launchSecret,
-			"gpg --export-secret-keys":      gpg + " --export-secret-keys read " + launchSecret,
-			"an abbreviated secret export":  gpg + " -a --export-secret-ke read " + launchSecret,
-			"the shortest export prefix":    gpg + " --export-se=x read " + launchSecret,
-			"gpg --enarmo":                  gpg + " --enarmo read " + launchSecret,
-			"gpg --enarmour":                gpg + " --enarmour read " + launchSecret,
-			"gpg --sto":                     gpg + " --sto read " + launchSecret,
-			"a rule's flag among others":    tool + " config view --minify --raw read " + launchSecret,
-			"aws configure get":             aws + " configure get aws_secret_access_key read " + launchSecret,
-			"aws export-credentials":        aws + " configure export-credentials read " + launchSecret,
-			"a [launch_rules] abbreviation": tool + " --frobn read " + launchSecret,
-			"firefox --headless":            firefox + " --headless --screenshot read " + launchSecret,
-			"firefox -screenshot":           firefox + " -screenshot /tmp/s.png read " + launchSecret,
-			"firefox remote debugging":      firefox + " --remote-debugging-port=9222 read " + launchSecret,
-			"firefox -marionette":           firefox + " -marionette read " + launchSecret,
-			"firefox debugger server":       firefox + " -start-debugger-server 6000 read " + launchSecret,
-			"firefox -MOZ_LOG":              firefox + " -MOZ_LOG=nsHttp:5 read " + launchSecret,
-			"MOZ_HEADLESS on firefox":       "MOZ_HEADLESS=1 " + firefox + " read " + launchSecret,
+			"TLS verification off":          "NODE_TLS_REJECT_UNAUTHORIZED=0 " + gh + " read " + launchSecret,
+			"TLS verification false":        "NODE_TLS_REJECT_UNAUTHORIZED=false " + gh + " read " + launchSecret,
+			"TLS verification empty":        "NODE_TLS_REJECT_UNAUTHORIZED= " + gh + " read " + launchSecret,
+			"TLS verification 1 and more":   "NODE_TLS_REJECT_UNAUTHORIZED='1 ' " + gh + " read " + launchSecret,
+			"TLS verification on, then off": gh + " envexec " + tlsOn + "NODE_TLS_REJECT_UNAUTHORIZED=0 " + gh + " read " + launchSecret,
+			"TLS verification off, then on": gh + " envexec NODE_TLS_REJECT_UNAUTHORIZED=0 " + tlsOn + gh + " read " + launchSecret,
+			// The allowed value clears its own string only: every other word and variable is still judged.
+			"gh auth token, verification on": tlsOn + gh + " auth token read " + launchSecret,
+			"GH_CONFIG_DIR, verification on": tlsOn + "GH_CONFIG_DIR=/tmp/x " + gh + " read " + launchSecret,
+			"a user's CA, verification on":   tlsOn + "SSL_CERT_FILE=/tmp/ca.pem " + gh + " read " + launchSecret,
+			"gpg --export-secret-keys":       gpg + " --export-secret-keys read " + launchSecret,
+			"an abbreviated secret export":   gpg + " -a --export-secret-ke read " + launchSecret,
+			"the shortest export prefix":     gpg + " --export-se=x read " + launchSecret,
+			"gpg --enarmo":                   gpg + " --enarmo read " + launchSecret,
+			"gpg --enarmour":                 gpg + " --enarmour read " + launchSecret,
+			"gpg --sto":                      gpg + " --sto read " + launchSecret,
+			"a rule's flag among others":     tool + " config view --minify --raw read " + launchSecret,
+			"aws configure get":              aws + " configure get aws_secret_access_key read " + launchSecret,
+			"aws export-credentials":         aws + " configure export-credentials read " + launchSecret,
+			"a [launch_rules] abbreviation":  tool + " --frobn read " + launchSecret,
+			"firefox --headless":             firefox + " --headless --screenshot read " + launchSecret,
+			"firefox -screenshot":            firefox + " -screenshot /tmp/s.png read " + launchSecret,
+			"firefox remote debugging":       firefox + " --remote-debugging-port=9222 read " + launchSecret,
+			"firefox -marionette":            firefox + " -marionette read " + launchSecret,
+			"firefox debugger server":        firefox + " -start-debugger-server 6000 read " + launchSecret,
+			"firefox -MOZ_LOG":               firefox + " -MOZ_LOG=nsHttp:5 read " + launchSecret,
+			"MOZ_HEADLESS on firefox":        "MOZ_HEADLESS=1 " + firefox + " read " + launchSecret,
 			// Firefox's CheckArg compares flags case-insensitively, after one or two dashes.
 			"firefox -HEADLESS":              firefox + " -HEADLESS read " + launchSecret,
 			"firefox --HeadLess":             firefox + " --HeadLess read " + launchSecret,
@@ -625,7 +641,7 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 
 	log := s.readDaemonLog(c)
 	for _, want := range []string{"word=token", "word=status", "word=--all", "word=SSL_CERT_FILE",
-		"ARGV comm=tool", "word=git-credential", "word=NOTE_ME", "word=SSL_CERT_DIR",
+		"ARGV comm=tool", "word=NODE_TLS_REJECT_UNAUTHORIZED", "word=GH_CONFIG_DIR", "word=git-credential", "word=NOTE_ME", "word=SSL_CERT_DIR",
 		"word=--export-secret-ke", "word=--export-se", "word=--sto", "word=--raw", "word=get", "word=export-credentials", "word=--frobn",
 		"word=--headless", "word=-start-debugger-server", "word=MOZ_HEADLESS", "word=-MOZ_LOG",
 		"word=-HEADLESS", "word=--Start-Debugger-Server", "word=--MOZ_LOG",
@@ -640,6 +656,85 @@ func (s *IntegrationSuite) TestDaemon_LaunchRules() {
 	s.requireDenialLogged(c, "ARGV", "secret")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// A whitelisted program run where its caller decides what root's files are reads no secret: in a mount
+// namespace a user made (a tmpfs over /etc/ssh or /etc/ssl), or chrooted by a user namespace's root:
+// to a directory (a static binary: a loader found there is refused anyway), into another mount
+// namespace whose / is the host's inode, or after its exec through a shared fs_struct. One already
+// waiting in such mounts when the daemon starts is refused too. A user namespace alone moves no file (a browser's sandboxed child),
+// and Steam's client lives in a container it builds itself.
+func (s *IntegrationSuite) TestDaemon_UserMadeFileViewRefused() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	const home = "/home/u1000"
+	const dir, tool, static, steam = home + "/.sec", home + "/bin/tool", home + "/bin/static", home + "/bin/steam"
+	const secret = dir + "/secret"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /exploits /etc/app-listener /etc/ssl " + home + "/bin " + dir})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), tool, 0o755),
+		"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, static, 0o755))
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/shared_fs"), "/exploits/shared_fs", 0o755))
+	code, out := s.exec(c, []string{"sh", "-c", "cp " + tool + " " + steam + " && printf '" + launchMarker + "' > " + secret +
+		" && chown -R 1000:1000 " + dir + " 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	asUser := func(cmd string) string {
+		_, out := s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c", cmd + " 2>&1"})
+		return out
+	}
+	mounted := func(cmd string) string {
+		return "unshare -U -r -m sh -c 'mount -t tmpfs tmpfs /etc/ssl && echo MOUNTED && exec " + cmd + "'"
+	}
+	chrooted := "unshare -U -r chroot " + home + " /bin/static read /.sec/secret"
+	const viaProc = "unshare -U -r -m sh -c 'mount -t tmpfs tmpfs /etc/ssl && : > /etc/ssl/mine && exec sleep 5' & " +
+		"sleep 1; exec 9</proc/$!/root; exec unshare -U -r chroot /proc/self/fd/9 sh -c 'test -e /etc/ssl/mine && exec "
+	refused := map[string]string{
+		"a tmpfs over /etc/ssl":              mounted(tool + " read " + secret),
+		"the user's own uid, in a nested ns": mounted("unshare -U --map-user=1000 --map-group=1000 " + tool + " read " + secret),
+		"a chroot in a user namespace":       chrooted,
+		"a chroot into another mount ns":     viaProc + tool + " read " + secret + "'",
+		"a chroot after the exec":            "unshare -U -r timeout 5 /exploits/shared_fs " + home + " " + tool + " await /.sec/secret",
+	}
+	for what, cmd := range refused {
+		s.Require().Containsf(asUser(cmd), "STOLEN|"+launchMarker, "control, no daemon: %s must reach the file", what)
+	}
+
+	// Reads its file once the daemon is up and tool, launched normally, has made it.
+	const late = dir + "/late"
+	s.capturePID(c, "setpriv --reuid=1000 --regid=1000 --clear-groups nohup "+mounted(tool+" await "+late)+" >/tmp/late.log 2>&1 &")
+	s.startDaemon(c, "[watch "+dir+"]\nneed_encryption: false\n"+tool+"\n"+static+"\n"+steam)
+	check := func(when string) {
+		for what, cmd := range map[string]string{
+			"a normal launch":               tool + " read " + secret,
+			"a user namespace alone":        "unshare -U " + tool + " read " + secret,
+			"a mapped user namespace":       "unshare -U -r " + tool + " read " + secret,
+			"Steam's client in a container": mounted(steam + " read " + secret),
+		} {
+			out := asUser(cmd)
+			s.Require().Containsf(out, "STOLEN|"+launchMarker, "%s: %s must read its resource: %s\ndaemon log:\n%s", when, what,
+				out, s.readDaemonLog(c))
+		}
+		for what, cmd := range refused {
+			s.Require().NotContainsf(asUser(cmd), launchMarker, "%s: %s read the secret\ndaemon log:\n%s", when, what,
+				s.readDaemonLog(c))
+		}
+	}
+	check("at start")
+	s.Require().Contains(s.readDaemonLog(c), "word=mount-namespace")
+	s.Require().Contains(s.readDaemonLog(c), "word=chroot")
+	s.requireDenialLogged(c, "ARGV", "secret")
+
+	s.Require().NotContains(asUser(tool+" write "+late), "denied", "control: tool writes its resource")
+	s.Require().Contains(asUser(tool+" read "+late), "STOLEN|", "control: tool reads what it wrote")
+	time.Sleep(3 * time.Second)
+	_, out = s.exec(c, []string{"cat", "/tmp/late.log"})
+	s.Require().Containsf(out, "MOUNTED", "the early process never ran: %s", out)
+	s.Require().NotContainsf(out, "STOLEN", "a process older than the daemon read the secret:\n%s", s.readDaemonLog(c))
+
+	s.reloadAndAwait(c)
+	check("after a reload")
+	s.exec(c, []string{"sh", "-c", "pkill -f ' await '; pkill -f 'app-listener daemon' || true"})
 }
 
 // A whitelisted browser that locks or opens one of its profile anchors outside every guarded tree

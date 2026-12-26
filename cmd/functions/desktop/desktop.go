@@ -30,7 +30,7 @@ func Run() error {
 		Update: gui.UpdateHooks{Run: update.RunWith, Latest: update.Latest},
 		Uninstall: gui.UninstallHooks{Run: func(ui wizard.UI, req gui.UninstallRequest) error {
 			return uninstall.RunWith(ui, uninstall.Request{DeleteKey: req.DeleteKey, KeepGUI: req.KeepGUI,
-				Facultatives: req.Facultatives})
+				ForensicsToo: req.ForensicsToo, Facultatives: req.Facultatives})
 		}}})
 }
 

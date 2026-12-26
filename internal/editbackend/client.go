@@ -172,7 +172,7 @@ func (c *Client) readLogs(r io.Reader) {
 }
 
 func (c *Client) readMessages(r io.Reader) {
-	in := NewReader(r)
+	in := newReaderSize(r, MaxMessageLine)
 	for {
 		var m Message
 		if err := in.Read(&m); err != nil {
@@ -247,7 +247,7 @@ func (c *Client) Call(req *Request) (Message, error) {
 	return m, nil
 }
 
-// Events streams a FORWARD grant's events and record_apply's progress.
+// Events streams a FORWARD grant's events and the progress of record_apply or a forensics job.
 func (c *Client) Events() <-chan Message { return c.events }
 
 // Ended yields the reason once the daemon ended the session (idle timeout, reload, a granted

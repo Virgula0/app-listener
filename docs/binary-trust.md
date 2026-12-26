@@ -349,13 +349,26 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
 - Every whitelisted binary (built into the daemon, not the catalog): `SSL_CERT_FILE` or `SSL_CERT_DIR` (Go, OpenSSL, GnuTLS) or
   `NODE_EXTRA_CA_CERTS` (Node, Bun) set, which would make its TLS stack trust a certificate its
   caller chose and send its token to that server, and `NODE_TLS_REJECT_UNAUTHORIZED`, which can turn
-  verification off. A value that is exactly a distribution's system bundle passes (`/etc/ssl/certs/ca-certificates.crt`,
+  verification off, at anything but exactly `1` (verification on, Node's default, which the
+  [Claude Code managed settings](installation.md#claude-code-managed-settings) set for every command
+  `claude` runs). A CA value that is exactly a distribution's system bundle passes (`/etc/ssl/certs/ca-certificates.crt`,
   `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem`,
   `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`,
   `/etc/ca-certificates/extracted/tls-ca-bundle.pem`; directories `/etc/ssl/certs`,
   `/etc/pki/tls/certs`), as does one you add with [`allow_env`](config-reference.md#allow_env), when only root decides what the path
   holds. For `NODE_EXTRA_CA_CERTS` only the first four bundles fit the rule's 63-byte key.
   A match logs the variable's name only, never its value.
+- Every whitelisted binary, run where its caller decides what root's files are. Any user may make a
+  user namespace and be root in it, so without the rule `unshare -U -r -m` with a file system of
+  their own mounted over `/etc/ssh` would have `ssh` read their configuration, and print the key it
+  includes. Two cases, matched whatever the arguments: a mount namespace made inside a user
+  namespace (`word=mount-namespace`; `unshare -m` with `-U`, `bwrap`, a rootless container, a
+  `systemd --user` unit with `PrivateTmp=` or `ProtectSystem=`), and, in a user namespace, a root
+  directory other than the host's (`word=chroot`). A process already in such a mount namespace when
+  the daemon starts is refused at its first guarded file. A user namespace alone passes (a browser
+  makes one for its sandboxed processes), and so does a mount namespace root made (a system
+  service's `PrivateTmp=`, `snap`). The Steam client and its helpers are exempt from the first
+  case, by file name: they run in a container Steam builds itself.
 
 A rule's words match in order anywhere in the arguments, with anything between them, so a flag's
 value can't split them (`gh auth --hostname x token`). Add your own with

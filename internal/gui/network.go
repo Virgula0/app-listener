@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
+	"github.com/Virgula0/app-listener/internal/logging"
 	"github.com/Virgula0/app-listener/internal/workbench"
 )
 
@@ -159,6 +160,9 @@ func netCell(r *workbench.Row, col int) cell {
 	case 6:
 		return cell{text: r.Local}
 	case 7:
+		if r.Query != "" {
+			return cell{text: r.Remote + "  " + logging.SanitizeText(r.Query)}
+		}
 		return cell{text: r.Remote}
 	case 8:
 		return sizeCell(r)

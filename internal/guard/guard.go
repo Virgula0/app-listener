@@ -67,7 +67,7 @@ type GuardEvent struct {
 	// Suspect names why a whitelisted exe's process was denied ("PRELOADED", "LAUNCH", "ARGV"): it runs
 	// code its exe doesn't vouch for (trust_code_suspect). Empty otherwise.
 	Suspect string
-	// Exe is the acting process's exe inode as the kernel judged it; zero for a process gate.
+	// Exe is the acting process's exe inode as the kernel judged it; zero when it has none.
 	Exe GuardInodeKey
 }
 
@@ -309,6 +309,8 @@ type Guard struct {
 	handingOver bool
 	// systemPatterns: WithSystemPatterns.
 	systemPatterns []daemonconfig.BinaryRule
+	// reviewed: WithReviewed.
+	reviewed []daemonconfig.ReviewedLine
 	// vetted: whitelist path -> the inode it was hashed from (binaryKey). Guarded by mu.
 	vetted map[string]GuardInodeKey
 	// held: an fd on each vetted inode not yet written to the maps, so its number can't be freed and
@@ -504,6 +506,14 @@ func (g *Guard) releaseHeldLocked() {
 func WithSystemPatterns(rules []daemonconfig.BinaryRule) GuardOption {
 	return func(g *Guard) {
 		g.systemPatterns = rules
+	}
+}
+
+// WithReviewed limits what WithSystemPatterns may admit to what the user's reviews left
+// (CapReviewed): a re-sync must not bring back a line they removed.
+func WithReviewed(lines []daemonconfig.ReviewedLine) GuardOption {
+	return func(g *Guard) {
+		g.reviewed = lines
 	}
 }
 
@@ -1556,7 +1566,11 @@ func (g *Guard) admitSystemMatches() (int, error) {
 			if known[m] {
 				continue
 			}
-			ok, err := g.admitSystemMatch(m, r.Events)
+			events, ok := CapReviewed(g.reviewed, m, r.Events)
+			if !ok {
+				continue
+			}
+			ok, err := g.admitSystemMatch(m, events)
 			if err != nil {
 				return added, err
 			}
@@ -2836,11 +2850,12 @@ type bpfGuardEvent struct {
 	Comm    [16]byte
 	Path    [256]byte
 	Dest    [256]byte
+	KTime   uint64
 }
 
 // bpfGuardEventSize is struct guard_event's wire size (guard.bpf.c): 8 x u32, 2 x u64, comm, path,
-// dest. Keep in sync with the C layout.
-const bpfGuardEventSize = 8*4 + 2*8 + 16 + 256 + 256
+// dest, ktime. Keep in sync with the C layout.
+const bpfGuardEventSize = 8*4 + 2*8 + 16 + 256 + 256 + 8
 
 // decodeGuardEvent fills e from a ringbuf record at fixed offsets: binary.Read's reflection was the
 // reader's main cost. False for a short record.
@@ -2862,19 +2877,21 @@ func decodeGuardEvent(raw []byte, e *bpfGuardEvent) bool {
 	copy(e.Comm[:], raw[48:64])
 	copy(e.Path[:], raw[64:320])
 	copy(e.Dest[:], raw[320:576])
+	e.KTime = le.Uint64(raw[576:584])
 	return true
 }
 
 func (e *bpfGuardEvent) toFileEvent() ebpf.FileEvent {
 	return ebpf.FileEvent{
-		PID:  e.PID,
-		UID:  e.UID,
-		GID:  e.GID,
-		Type: ebpf.EventType(e.Type),
-		FD:   e.FD,
-		Comm: ebpf.Cstr(e.Comm[:]),
-		Path: ebpf.Cstr(e.Path[:]),
-		Dest: ebpf.Cstr(e.Dest[:]),
+		PID:   e.PID,
+		UID:   e.UID,
+		GID:   e.GID,
+		Type:  ebpf.EventType(e.Type),
+		FD:    e.FD,
+		Comm:  ebpf.Cstr(e.Comm[:]),
+		Path:  ebpf.Cstr(e.Path[:]),
+		Dest:  ebpf.Cstr(e.Dest[:]),
+		KTime: e.KTime,
 	}
 }
 

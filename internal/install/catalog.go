@@ -6,6 +6,7 @@ package install
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,6 +146,10 @@ type CandidateDir struct {
 	// daemon applies every entry's rules to each whitelisted binary of that basename (or symlink
 	// target's), in any section: a rule only refuses more, so a name picks it; identity stays the inode.
 	LaunchRules map[string][]daemonconfig.LaunchRule
+	// OwnMounts: the entry's binaries (Whitelist, LibDirWriters) run in a container the app builds in
+	// a user namespace, which marks any other whitelisted launch (LaunchRule.OwnMounts). It loosens,
+	// and by basename: never set it for a name that prints a secret on request.
+	OwnMounts bool
 }
 
 // jetbrainsLauncherNames are the basenames of the JetBrains IDEs' native launchers (bin/<name>; Android
@@ -264,9 +269,27 @@ var catalogLaunchRules = func() map[string][]daemonconfig.LaunchRule {
 	return m
 }()
 
+// ownMountsNames are the basename patterns of every OwnMounts entry's binaries.
+var ownMountsNames = func() []string {
+	var out []string
+	for i := range Catalog {
+		if c := &Catalog[i]; c.OwnMounts {
+			for _, p := range slices.Concat(slices.Collect(maps.Keys(c.Whitelist)), c.LibDirWriters) {
+				out = append(out, filepath.Base(p))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}()
+
 // CatalogLaunchRules returns a copy of the catalog's launch rules for a whitelisted binary named name.
 func CatalogLaunchRules(name string) []daemonconfig.LaunchRule {
-	return slices.Clone(catalogLaunchRules[name])
+	rules := slices.Clone(catalogLaunchRules[name])
+	if slices.ContainsFunc(ownMountsNames, func(p string) bool { ok, _ := filepath.Match(p, name); return ok }) {
+		rules = append(rules, daemonconfig.LaunchRule{OwnMounts: true})
+	}
+	return rules
 }
 
 // BunTmpRelDir is the home-relative shared directory Bun launchers redirect $TMPDIR to, so a Bun
@@ -469,7 +492,7 @@ var Catalog = []CandidateDir{
 		SecretMatches: []string{"service=gemini username=antigravity"},
 		Whitelist: map[string][]string{
 			"/usr/bin/agy": nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
-			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 		}},
 	{Name: "git credentials (libsecret)", Secret: "git-credential-libsecret", //nolint:gosec // G101: a program name
 		SecretMatches: []string{"xdg:schema=org.git.Password"},
@@ -547,14 +570,14 @@ var Catalog = []CandidateDir{
 			"/usr/local/bin/gemini": nil, "/usr/bin/gemini": nil,
 			"%HOME%/.local/bin/gemini": nil,
 			"/usr/bin/agy":             nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
-			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 			"/opt/antigravity-ide/antigravity-ide": nil,
 		}},
 	// Antigravity 2.0 (Electron hub) keeps its profile in ~/.config/Antigravity, the IDE 1.x deb its
 	// own there too; agy and the hub's language_server keep plugin secrets in ~/.config/antigravity.
 	{Name: "Antigravity", RelPaths: []string{".config/Antigravity", ".config/antigravity"},
 		Whitelist: map[string][]string{
-			"/opt/Antigravity/antigravity": nil, "/opt/Antigravity/resources/bin/language_server": nil,
+			"/opt/Antigravity/antigravity-app": nil, "/opt/Antigravity/resources/bin/language_server": nil,
 			"/usr/share/antigravity/antigravity": nil,
 			"/usr/bin/agy":                       nil, "/usr/local/bin/agy": nil, "%HOME%/.local/bin/agy": nil,
 		},
@@ -857,8 +880,9 @@ var Catalog = []CandidateDir{
 		Whitelist: map[string][]string{"/usr/bin/kwalletd5": nil, "/usr/bin/kwalletd6": nil, "/usr/bin/kwalletmanager5": nil, "/usr/bin/kwalletmanager6": nil}},
 
 	// --- VPNs ---------------------------------------------------------------------
-	{Name: "NordVPN config", RelPaths: []string{".config/nordvpn"},
-		Whitelist: map[string][]string{"/usr/bin/nordvpn": nil}},
+	// NordVpn does not save the data anymore in ~/.config/nordvpn
+	{Name: "NordVPN", AbsPaths: []string{"/var/lib/nordvpn/data"},
+		Whitelist: map[string][]string{"/usr/sbin/nordvpnd": nil}},
 	{Name: "Mullvad VPN config", RelPaths: []string{".config/mullvad"},
 		Whitelist: map[string][]string{"/usr/bin/mullvad": nil}},
 	// A Python app: its lines never match (see Google Cloud SDK).
@@ -1003,6 +1027,7 @@ var Catalog = []CandidateDir{
 		Readable: map[string]map[string][]string{
 			"virtualgamepadinfo.txt": {"steam": nil},
 		},
+		OwnMounts: true, // the client and its helpers run in pressure-vessel's container
 		// Steam loads hundreds of libraries that aren't root-owned (so none is auto-trusted): its
 		// shipped runtime (ubuntu12_*, linux64) and the pressure-vessel container runtimes. Guarded read-only (all may read, only Steam may
 		// write), which makes them safe to load and blocks planting an LD_PRELOAD payload.

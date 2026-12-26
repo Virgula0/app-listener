@@ -126,6 +126,9 @@ type Resource struct {
 	// Scope marks a NarrowOf made by a whole-tree section's scoped_binary lines (scoped.go): the
 	// parent's lines plus those, so it is the one nested tree wider than its parent.
 	Scope bool
+	// Reviewed are the section's `# reviewed:` comments (ParseReviewed): they limit what the catalog
+	// may add to it, never a line the config holds.
+	Reviewed []ReviewedLine
 }
 
 // MovePeer is a lib_dir's move-peer class: lib_dirs with the same configured writers (paths, links,
@@ -225,6 +228,7 @@ type watchGroup struct {
 	// directory in the same section.
 	libBinaries []BinaryRule
 	libPending  []BinaryRule
+	reviewed    []ReviewedLine
 	// scoped: `scoped_binary` lines, each whitelisting its binary on one of watchPaths only.
 	scoped []scopedRule
 	// libraryBlock marks a [libraries <name>] block: no watch root, only library directives; its
@@ -319,6 +323,9 @@ func parseConfig(cfg *Config, file io.Reader) error {
 		lineNo++
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
+			if r, ok := ParseReviewed(line); ok && group != nil {
+				group.reviewed = append(group.reviewed, r)
+			}
 			continue
 		}
 		if err := applyConfigLine(cfg, &group, line, lineNo); err != nil {
@@ -701,6 +708,7 @@ func materializeWatchGroup(cfg *Config, g *watchGroup) {
 		}
 		res.NeedEncryption = g.needEncryption
 		res.Runtime = g.runtime
+		res.Reviewed = g.reviewed
 		if grouped {
 			res.EncryptionRoot = g.root
 		}

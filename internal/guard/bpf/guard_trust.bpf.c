@@ -420,6 +420,7 @@ struct {
 #define ARGV_ANCHORED 2 // the set has ARGV_PROFILE entries (trust_profile_anchor)
 #define ARGV_FOLDED 4   // the set has ARGV_WORD_FOLD entries
 #define ARGV_HAS_ARGV0 8 // the set has ARGV_ARGV0 entries
+#define ARGV_OWN_MOUNTS 16 // the binary runs in a container its app builds (foreign_mounts)
 
 struct argv_set {
 	__u64 lens;
@@ -446,6 +447,14 @@ struct {
 	__type(key, struct inode_key);
 	__type(value, __u64);
 } guard_bin_rules SEC(".maps");
+
+// trust_host_root[0]: the daemon's "/" (NewTrustGuard). Unset, no chroot matches it.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct inode_key);
+} trust_host_root SEC(".maps");
 
 // launch_scan is trust_exec_launch's walk over the new image's argv and env strings, one bpf_loop
 // step at a time (kept in a per-CPU map: the callback re-reads it, see symlink_scan_step).
@@ -957,14 +966,122 @@ static __always_inline __u64 current_writer_bits(void)
 	return bits;
 }
 
+// Why mark_argv marked a launch no rule word names.
+#define WHY_UID 0
+#define WHY_MOUNTNS 1
+#define WHY_CHROOT 2
+
+// mark_argv marks tgid SUSPECT_ARGV and logs why in place of a rule's word. Nonzero: not marked.
+static __noinline int mark_argv(__u32 tgid, __u32 why)
+{
+	__u8 v = SUSPECT_ARGV;
+	int failed = bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY) != 0;
+	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
+	if (!e)
+		return failed;
+	e->pid = tgid;
+	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
+	e->kind = TRUST_ARGV_MATCH;
+	bpf_get_current_comm(e->comm, sizeof(e->comm));
+	if (why == WHY_MOUNTNS)
+		__builtin_memcpy(e->path, "mount-namespace", 16);
+	else if (why == WHY_CHROOT)
+		__builtin_memcpy(e->path, "chroot", 7);
+	else
+		__builtin_memcpy(e->path, "uid", 4);
+	bpf_ringbuf_submit(e, 0);
+	return failed;
+}
+
+// user_made: ns is below the host's user namespace, so an unprivileged user holds every capability
+// in it. Unreadable counts as such.
+static __always_inline int user_made(struct user_namespace *ns)
+{
+	int level = 1;
+	return !ns || bpf_probe_read_kernel(&level, sizeof(level), &ns->level) || level != 0;
+}
+
+static __always_inline struct mnt_namespace *current_mnt_ns(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct nsproxy *ns = NULL;
+	struct mnt_namespace *mnt = NULL;
+	bpf_probe_read_kernel(&ns, sizeof(ns), &task->nsproxy);
+	if (ns)
+		bpf_probe_read_kernel(&mnt, sizeof(mnt), &ns->mnt_ns);
+	return mnt;
+}
+
+// foreign_mounts: the current process's mount namespace was made inside a user namespace, where any
+// user mounts over any path: a whitelisted ssh reads their /etc/ssh/ssh_config, gh their CA bundle.
+static __always_inline int foreign_mounts(void)
+{
+	struct mnt_namespace *mnt = current_mnt_ns();
+	struct user_namespace *owner = NULL;
+	if (mnt)
+		bpf_probe_read_kernel(&owner, sizeof(owner), &mnt->user_ns);
+	return user_made(owner);
+}
+
+// foreign_root: the current process, in a user namespace, has a root its caller chose: another
+// directory, the same one in another mount namespace (chroot through /proc/<pid>/root), or one a
+// process sharing its fs_struct (CLONE_FS) can still move. At exec only: browsers chroot their
+// sandboxed children later.
+static __noinline int foreign_root(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!user_made(BPF_CORE_READ(task, cred, user_ns)))
+		return 0;
+	struct fs_struct *fs = BPF_CORE_READ(task, fs);
+	if (!fs || BPF_CORE_READ(fs, users) != 1)
+		return 1;
+	struct vfsmount *vfs = BPF_CORE_READ(fs, root.mnt);
+	if (!vfs)
+		return 1;
+	struct mount *root = (void *)vfs - bpf_core_field_offset(struct mount, mnt);
+	struct mnt_namespace *ns = BPF_CORE_READ(root, mnt_ns);
+	if (!ns || ns != current_mnt_ns())
+		return 1;
+	struct inode_key k = {};
+	if (!fill_inode_key(BPF_CORE_READ(fs, root.dentry, d_inode), &k))
+		return 1;
+	__u32 z = 0;
+	struct inode_key *host = bpf_map_lookup_elem(&trust_host_root, &z);
+	return !host || host->ino != k.ino || host->dev != k.dev;
+}
+
+// own_mounts: exe's app builds the container it runs in (Steam's pressure-vessel).
+static __always_inline int own_mounts(struct inode_key *exe)
+{
+	__u64 *set = bpf_map_lookup_elem(&guard_bin_rules, exe);
+	if (!set)
+		return 0;
+	__u32 id = *set;
+	struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
+	return as && (as->flags & ARGV_OWN_MOUNTS);
+}
+
 // trust_suspect: the current thread group is code-suspect (trust_code_suspect). It runs code its
 // caller chose as its exe, so it holds none of the exe's writer or updater rights: otherwise a
 // marked Discord could plant a clean binary its catalog refresh admits as updater-made. Loading
-// what the app's writers made stays allowed. Global helpers: verified once (1M-insn budget).
+// what the app's writers made stays allowed. A whitelisted process in foreign mounts that exec
+// didn't mark (older than the daemon, or than its exe's admission) is marked here.
+// Global helpers: verified once (1M-insn budget).
 __noinline int trust_suspect(void)
 {
 	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	return bpf_map_lookup_elem(&trust_code_suspect, &tgid) != NULL;
+	if (bpf_map_lookup_elem(&trust_code_suspect, &tgid))
+		return 1;
+	if (!foreign_mounts())
+		return 0;
+	struct inode_key k = {};
+	if (!current_exe_key(&k))
+		return 0;
+	__u8 *f = bpf_map_lookup_elem(&guard_trusted_files, &k);
+	if (!f || !(*f & TRUSTED_BINARY) || own_mounts(&k))
+		return 0;
+	mark_argv(tgid, WHY_MOUNTNS);
+	return 1;
 }
 
 // trust_writer_bits: the reserved-name bits the current process may bind.
@@ -1238,12 +1355,13 @@ static __noinline int guarded_root_kind(struct dentry *dentry)
 __noinline int trust_suspect_denied(__u64 dir, int change)
 {
 	struct dentry *dentry = (struct dentry *)dir;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (!why)
+	if (!trust_suspect())
 		return 0;
-	__u32 kind = *why == SUSPECT_LAUNCH ? TRUST_LAUNCH : *why == SUSPECT_ARGV ? TRUST_ARGV :
-		     *why == SUSPECT_BUNFIG ? TRUST_BUNFIG : *why == SUSPECT_PROFILE ? TRUST_PROFILE : TRUST_SUSPECT;
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	__u8 *mark = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	__u8 why = mark ? *mark : SUSPECT_ARGV; // trust_suspect's own mark, not recorded
+	__u32 kind = why == SUSPECT_LAUNCH ? TRUST_LAUNCH : why == SUSPECT_ARGV ? TRUST_ARGV :
+		     why == SUSPECT_BUNFIG ? TRUST_BUNFIG : why == SUSPECT_PROFILE ? TRUST_PROFILE : TRUST_SUSPECT;
 	int root = guarded_root_kind(dentry);
 	if (root != ROOT_SECRET && !(root == ROOT_CODE && change))
 		return 0;
@@ -2151,27 +2269,6 @@ static long launch_step(__u64 i, void *ctx)
 	return 0;
 }
 
-// argv_not_root marks an ARGV_ROOT_ONLY binary run by another uid, logged as the word "uid".
-static __noinline int argv_not_root(__u32 tgid)
-{
-	__u8 v = SUSPECT_ARGV;
-	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
-		bpf_send_signal(9); // SIGKILL
-	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
-	if (!e)
-		return 0;
-	e->pid = tgid;
-	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
-	e->kind = TRUST_ARGV_MATCH;
-	bpf_get_current_comm(e->comm, sizeof(e->comm));
-	e->path[0] = 'u';
-	e->path[1] = 'i';
-	e->path[2] = 'd';
-	e->path[3] = 0;
-	bpf_ringbuf_submit(e, 0);
-	return 0;
-}
-
 // trust_exec_launch judges a whitelisted Node/Electron, Chromium, JVM or Bun runtime's launch: an env var or argv
 // flag that makes it run code its caller chose (trust_launch) marks the process code-suspect
 // (SUSPECT_LAUNCH), so it never reads a secret nor changes an app's code tree. sched_process_exec
@@ -2182,7 +2279,8 @@ static __noinline int argv_not_root(__u32 tgid)
 // judged by every runtime's rules, as its classes are unknown, bar the generic-Electron app check
 // (any other exe's positional argv, `steam steam://...`, would mark it). A whitelisted binary with
 // argv/env rules (guard_bin_rules) is scanned too, and a matched deny rule marks it SUSPECT_ARGV.
-// A TRUSTED_BUNFIG image is marked SUSPECT_BUNFIG unscanned.
+// A TRUSTED_BUNFIG image is marked SUSPECT_BUNFIG unscanned, and a whitelisted one whose caller
+// decides what root's paths hold (foreign_mounts, foreign_root) SUSPECT_ARGV.
 SEC("tp_btf/sched_process_exec")
 int trust_exec_launch(unsigned long long *ctx)
 {
@@ -2210,6 +2308,19 @@ int trust_exec_launch(unsigned long long *ctx)
 	}
 	__u32 classes = flags & TRUSTED_RUNTIMES;
 	int unadmitted = !classes && !(flags & TRUSTED_BINARY) && updater_origin();
+	if ((flags & TRUSTED_BINARY) || unadmitted) {
+		__u32 why = 0;
+		// Unadmitted, whether its app builds containers isn't known: left to trust_suspect.
+		if (foreign_mounts())
+			why = unadmitted || own_mounts(&k) ? 0 : WHY_MOUNTNS;
+		else if (foreign_root())
+			why = WHY_CHROOT;
+		if (why) {
+			if (mark_argv(tgid, why))
+				bpf_send_signal(9); // SIGKILL
+			return 0;
+		}
+	}
 	if (unadmitted)
 		classes = TRUSTED_RUNTIMES;
 	if (!p || (!classes && !set))
@@ -2231,8 +2342,11 @@ int trust_exec_launch(unsigned long long *ctx)
 		__u32 id = *set;
 		struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
 		if (as) {
-			if ((as->flags & ARGV_ROOT_ONLY) && (bpf_get_current_uid_gid() & 0xFFFFFFFF))
-				return argv_not_root(tgid);
+			if ((as->flags & ARGV_ROOT_ONLY) && (bpf_get_current_uid_gid() & 0xFFFFFFFF)) {
+				if (mark_argv(tgid, WHY_UID))
+					bpf_send_signal(9); // SIGKILL
+				return 0;
+			}
 			s->rules = 1;
 			s->fold = !!(as->flags & ARGV_FOLDED);
 			s->argv0 = !!(as->flags & ARGV_HAS_ARGV0);

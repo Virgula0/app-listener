@@ -16,15 +16,20 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Virgula0/app-listener/internal/forensics"
+	"github.com/Virgula0/app-listener/internal/forensics/wire"
 	"github.com/Virgula0/app-listener/internal/recorder"
 )
 
 // Proto is the wire version; both sides refuse a mismatch (GUI and installed binary of different
 // releases).
-const Proto = 4
+const Proto = 6
 
 // MaxLine bounds one JSON line: a write's content (base64, up to MaxWriteBytes) plus framing.
 const MaxLine = 8 << 20
+
+// MaxMessageLine bounds one backend -> GUI line: a forensics reply carries a whole wire frame.
+const MaxMessageLine = wire.MaxFrame + 1<<20
 
 // MaxWriteBytes caps one write's content (the editors load files up to 2 MiB; edits may grow them).
 const MaxWriteBytes = 4 << 20
@@ -67,6 +72,13 @@ const (
 	OpTrustConfirm = "trust_confirm"
 	OpTrustInspect = "trust_inspect"
 	OpTrustAdd     = "trust_add"
+	// OpForensics carries one forensics wire frame (the Forensics page) on the AUTHed connection;
+	// the first one turns it into a forensics session for good.
+	OpForensics = "forensics"
+	// OpForensicsJob is a frame that takes minutes (a model review or training): its reply comes when it
+	// ends, other requests are answered meanwhile. OpForensicsCancel stops it.
+	OpForensicsJob    = "forensics_job"
+	OpForensicsCancel = "forensics_cancel"
 )
 
 // Kinds of backend messages: a reply to one request, or an unsolicited event.
@@ -76,7 +88,7 @@ const (
 	KindEvent = "event"
 	// KindEnded: the daemon ended the session (idle timeout, reload, a granted binary changed).
 	KindEnded = "ended"
-	// KindProgress reports a long step of record_apply (an encryption's copy).
+	// KindProgress reports a long step of record_apply (an encryption's copy) or of a forensics job.
 	KindProgress = "progress"
 )
 
@@ -105,6 +117,8 @@ type Request struct {
 	// Trust is trust_confirm / trust_add's lines, each with the content the operator reviewed.
 	Trust    []TrustItem `json:"trust,omitempty"`
 	NoReload bool        `json:"no_reload,omitempty"`
+	// Forensics is OpForensics' and OpForensicsJob's frame, relayed as is (the daemon decodes it strictly).
+	Forensics *wire.Request `json:"forensics,omitempty"`
 }
 
 // Message is one backend -> GUI message.
@@ -143,6 +157,9 @@ type Message struct {
 
 	Trust     []TrustRow `json:"trust,omitempty"`
 	TrustDone *TrustDone `json:"trust_done,omitempty"`
+
+	Forensics         *wire.Response      `json:"forensics,omitempty"`
+	ForensicsProgress *forensics.Progress `json:"forensics_progress,omitempty"`
 }
 
 // Progress is one KindProgress update.
@@ -269,15 +286,17 @@ func (w *Writer) Write(v any) error {
 	return err
 }
 
-// Reader parses JSON lines of at most MaxLine bytes.
+// Reader parses JSON lines of a bounded length.
 type Reader struct {
 	sc *bufio.Scanner
 }
 
-// NewReader reads from r.
-func NewReader(r io.Reader) *Reader {
+// NewReader reads requests (lines up to MaxLine) from r.
+func NewReader(r io.Reader) *Reader { return newReaderSize(r, MaxLine) }
+
+func newReaderSize(r io.Reader, limit int) *Reader {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), MaxLine)
+	sc.Buffer(make([]byte, 64<<10), limit)
 	return &Reader{sc: sc}
 }
 

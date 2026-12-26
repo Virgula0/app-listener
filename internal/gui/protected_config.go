@@ -17,7 +17,11 @@ import (
 
 // startConfig is `edit-protected config`: fetch daemon.conf, edit it here, review the diff;
 // the daemon writes it only while it still holds what was fetched, and reloads.
-func (p *protectedPage) startConfig() {
+func (p *protectedPage) startConfig() { p.startConfigWith(nil) }
+
+// startConfigWith is startConfig with edit already made and its diff up for review; edit nil opens
+// the file as it is.
+func (p *protectedPage) startConfigWith(edit func(conf string) (string, error)) {
 	if p.hello != nil && !p.hello.Live {
 		showInformation("Daemon configuration", "Editing the configuration needs the daemon running with "+
 			"an edit-protected password configured (live mode). With the daemon stopped, edit "+
@@ -34,12 +38,29 @@ func (p *protectedPage) startConfig() {
 					p.finish()
 					return
 				}
-				v := newConfigView(p, link, m.Data)
-				p.leave = v.close
-				p.show(v.root)
+				p.openConfig(link, m.Data, edit)
 			})
 		})
 	})
+}
+
+func (p *protectedPage) openConfig(link backendLink, base []byte, edit func(conf string) (string, error)) {
+	edited := string(base)
+	if edit != nil {
+		var err error
+		if edited, err = edit(edited); err != nil {
+			p.s.showError("The suggested rule no longer fits daemon.conf", err)
+			p.finish()
+			return
+		}
+	}
+	v := newConfigView(p, link, base)
+	p.leave = v.close
+	p.show(v.root)
+	if edit != nil {
+		v.editor.SetText(edited)
+		v.review()
+	}
 }
 
 // configView edits daemon.conf; base is what the daemon held when it was fetched.

@@ -56,6 +56,15 @@ every change to enforcement paths as security-sensitive:
   the operation is denied, and run `make test-integration` locally. A new guard hook also needs its
   record probe (`Monitor.AttachRecordProbes`) and a `recordops.c` op, or `config record` proposes masks
   the guard denies: `TestGuardHookCoverage` fails until then, `TestRecord_GuardParity` proves it.
+- **Every new dependency is a supply-chain risk: vet it for malware before adding it.** This covers
+  Go modules (direct, or promoted from indirect), `go install`ed tools, Docker base images, GitHub
+  Actions, apt/pip/npm packages in scripts. Prefer the stdlib or an existing dep. Before
+  `go get`: check the module path is the canonical repo (typosquats), the maintainer and recent
+  ownership/release history, OSV/GitHub advisories and malware reports; read the pinned version's
+  source for `init()`, cgo, `os/exec`, network, file writes outside its purpose, and obfuscated or
+  embedded blobs. Pin exact versions (Actions by commit SHA); `go.sum` must come from sum.golang.org.
+  Record the check (what, version, findings) in the PR. A dep that fails or can't be checked is
+  not added.
 - **Watch the well-known bypass classes** already defended against (see `memory/*` and the
   exploit corpus): io_uring, `open_by_handle_at`, `copy_file_range`/`splice`/`sendfile`,
   `process_vm_readv`, raw block-device reads, btrfs copy ioctls (snapshot / `SEND` /
@@ -113,6 +122,12 @@ every change to enforcement paths as security-sensitive:
   `trust` (`backendtrust.go`, core `internal/bintrust`): `trust_list`/`trust_confirm` run pre-AUTH
   because they open only ledger-named lines; `trust_inspect`/`trust_add` take caller-named paths, so
   only after AUTH or with the daemon stopped, and record only inspected lines whose hash still matches.
+  The Forensics page relays an allowlist of frames after AUTH (`backend_forensics.go`: never a dataset
+  write). A review or training is `forensics_job`: a second connection with the password the session
+  proved, beside the request loop, dropped (the daemon then stops the work) on cancel and on EOF.
+- **A kept forensics password lives in one process only** (`forensics console`, `analyze`, the window's
+  backend) and goes with it after `view.IdleLimit`: pings never count as use, a running job does. Never
+  a ticket or a daemon-side session another process could pick up; each console command does its own AUTH.
 - **The daemon self-protects.** It guards its own `/etc/app-listener` config + fscrypt
   key + `binaries.db` (password hash) (`selfguards.go`) and drops to `guard.ModeReadOnly` where appropriate — keep those
   guarantees intact.
@@ -306,7 +321,9 @@ nothing, so the process refuses to start instead.
 ### eBPF attach model
 
 - **kprobes** (`monitor`) — observe all I/O regardless of syscall path (io_uring, splice,
-  sendfile, mmap) plus metadata ops.
+  sendfile, mmap) plus metadata ops. Read/write-class probes prefer an fexit twin (return value =
+  `FileEvent.Bytes`), falling back to the kprobe without bytes; `WithLineage` adds opt-in
+  `tp_btf` EXEC/FORK/EXIT records (forensics only, never in `guard.bpf.c`).
 - **LSM hooks** (`guard`, `network guard`, `daemon`) — the only kernel mechanism that can
   **deny**. ~30 hooks; `file_open` + `file_permission`, the superseded-key set
   (`inode_unlink`, `inode_rename`, `bprm_committed_creds`, the `sched_process_fork`
@@ -318,7 +335,7 @@ nothing, so the process refuses to start instead.
   (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused
   inode number (`exe_supersede.h`, shared by the guard and trust objects).
-- **tracepoints / kretprobes** (`network monitor`) — TCP/UDP/DNS.
+- **tracepoints / kretprobes, and fexit (else kprobe) on `inet[6]_sendmsg`** (`network monitor`) — TCP/UDP/DNS.
 
 **Identity is the executable's inode, never its name or comm** — renaming or comm-spoofing
 a binary cannot move it past policy. Guard whitelist/blacklist entries, the network guard,
@@ -346,7 +363,8 @@ atomically — new guards attach before old ones detach; a broken config keeps t
 one. The daemon keeps the catalog current itself (`catalogrefresh.go`/`catalogwatch.go`):
 inotify hints schedule the guards' re-sync (system binaries, admitted live by
 `AllowReplacement`'s system-file rule — only at names root placed, `ebpf.OpenSystemPlaced`:
-every directory and symlink hop root's, outside user homes) or the shared
+every directory and symlink hop root's, outside user homes; a section's `# reviewed:` comments cap what
+it and the refresh may add, `guard.CapReviewed`) or the shared
 `install.RefreshCatalog` plus an in-process reload (home apps; a new match outside the
 user's home must be root-placed too, `refreshAdmits`), compare-and-swapped against the config it runs. `selfguards.go` makes the daemon guard its own `/etc/app-listener` config + key +
 `binaries.db` (ledger + password hash). When `edit-protected` has a password configured, `control.go` opens the
@@ -360,6 +378,28 @@ grant. The `GuardRepository` port has daemon-specific methods (`PopulateInodes`,
 (`internal/pulse`): a busy loop gets its tick late, never loses it. Only the periodic sweep may
 reuse another guard's fresh binary resolution (`internal/guard/sweepshare.go`), and only to skip
 an unchanged binary, never to admit one; every other re-sync opens fresh.
+
+### Forensics worker jail (`internal/forensics/{sandbox,scorer,trainer,models}`)
+
+Models never run in the root daemon: `sandbox.Start` re-execs `/proc/self/exe` with
+`argv[0]=app-listener-worker:<role>` in new namespaces, and `jail.c`'s constructor confines it before
+the Go runtime starts (single thread; `AllThreadsSyscall` is ENOTSUP in cgo builds). Keep the order
+namespaces check → priority → rlimits → mounts → uid drop → caps → no_new_privs → Landlock → seccomp; any failing
+step `_exit`s, and only a complete jail sets `sandbox.Role()`, which `main.go` dispatches on. Never
+allow a syscall that takes a path or an address. The worker shares the daemon's cgroup with OOM
+score 1000, so `Start` refuses unless the unit's effective `OOMPolicy` is `continue` (drop-in,
+`internal/systemd/oomdropin.go`): with the default, losing a worker stops the daemon. The worker
+gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client treat its answers as
+hostile. `model/assoc` rules only explain an alert (no score; the worker answers indexes the daemon
+re-checks against the episode). `models` (ops `model_*`) builds samples in the daemon, hashing each
+snapshot row as it is read, makes the classifier's examples there too (`attacks` grafts scripted
+records onto baseline episodes, `models/examples.go` adds verdicts; `Sample.Label` set = an example, which
+no other model, count or ordinal may see), writes the model card itself and stores a model only once a
+scoring jail scored with it. An unscorable episode is `Result.Unscored`, never dropped (a crash must not hide one), and only
+degrades scoring. `models/live.go` scores the collecting dataset's detection episodes on
+`model.Live`'s grid (the one training used) against the model's own snapshot: `Result.Retry` (the
+worker is to blame) keeps the episodes and the saved position, anything else unscored becomes a low
+finding. The position is saved only after a batch's findings are. No cgo-free binary can import these packages.
 
 ### Install / lifecycle packages
 

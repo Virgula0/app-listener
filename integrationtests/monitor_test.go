@@ -793,3 +793,65 @@ func (s *IntegrationSuite) TestExploit_open_by_handle_at() {
 	}
 	s.stopMonitor(c)
 }
+
+// runMonitorHarness runs one subtest of internal/monitor/harness_test.go (monitorTestAmd64Bin);
+// skippable lets it report SKIP (a kernel facility the container lacks) instead of PASS.
+func (s *IntegrationSuite) runMonitorHarness(subtest string, skippable bool) {
+	c := s.monitorContainer()
+	// pooled: terminated at suite end
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, monitorTestAmd64Bin, "/monitor.test", 0o755))
+	for _, probe := range []string{"io_uring", "sendfile_fdswap", "forensics_renameover"} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/"+probe), "/exploits/"+probe, 0o755))
+	}
+	code, out := s.exec(c, []string{"sh", "-c",
+		"APPLISTENER_MONITOR_HARNESS=1 APPLISTENER_MONITOR_IOURING=/exploits/io_uring " +
+			"APPLISTENER_MONITOR_SENDFILE_FDSWAP=/exploits/sendfile_fdswap " +
+			"APPLISTENER_MONITOR_RENAMEOVER=/exploits/forensics_renameover /monitor.test -test.v -test.run " +
+			shQuote("^TestMonitorHarness/"+subtest+"$")})
+	s.Require().Equalf(0, code, "monitor.test %s failed: %s", subtest, out)
+	if skippable && strings.Contains(out, "--- SKIP: TestMonitorHarness/"+subtest) {
+		return
+	}
+	s.Require().Containsf(out, "--- PASS: TestMonitorHarness/"+subtest, "monitor.test %s did not run: %s", subtest, out)
+}
+
+// Read/write-class events carry the call's return value: the byte count, or -errno when it failed.
+func (s *IntegrationSuite) TestMonitor_ReadEventCarriesBytes() {
+	s.runMonitorHarness("TestReadEventCarriesBytes", false)
+	s.runMonitorHarness("TestIoUringReadCarriesBytes", true)
+}
+
+// sendfile into a full pipe, in_fd dup2()'d over mid-call: the READ still names the file copied.
+func (s *IntegrationSuite) TestMonitor_SendfileFdSwapStillReported() {
+	s.runMonitorHarness("TestSendfileFdSwapStillReported", false)
+}
+
+// open_by_handle_at's opens carry the syscall's name and a failed open's errno, under forensics' option.
+func (s *IntegrationSuite) TestMonitor_HandleOpensNamed() {
+	s.runMonitorHarness("TestHandleOpensNamed", false)
+}
+
+// Opt-in lineage: FORK/EXEC/EXIT records with parent, start times, exe inode and exit status.
+func (s *IntegrationSuite) TestLineage_ForkExecExitRecorded() {
+	s.runMonitorHarness("TestLineageForkExecExitRecorded", false)
+}
+
+// A full ring buffer's losses are counted in the kernel, never silent.
+func (s *IntegrationSuite) TestMonitor_RingbufDropsCounted() {
+	s.runMonitorHarness("TestRingbufDropsCounted", false)
+}
+
+// The monitor's own I/O is skipped in the kernel, inside a pid namespace too; a child's is not.
+func (s *IntegrationSuite) TestMonitor_OwnEventsSkippedInKernel() {
+	s.runMonitorHarness("TestOwnEventsSkippedInKernel", false)
+}
+
+// The monitor learns its own pid as the kernel reports it, inside a pid namespace too.
+func (s *IntegrationSuite) TestMonitor_OwnPIDIsTheKernels() {
+	s.runMonitorHarness("TestOwnPIDIsTheKernels", false)
+}
+
+// A rename over the renaming process's own exe is reported as that inode's removal.
+func (s *IntegrationSuite) TestMonitor_RenameOverOwnExeReported() {
+	s.runMonitorHarness("TestRenameOverOwnExeReported", false)
+}

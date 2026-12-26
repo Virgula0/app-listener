@@ -15,6 +15,13 @@ binary with arguments of its choosing gets whatever that binary prints.
 (`gh auth token`, `aws configure export-credentials`, `gpg --export-secret-keys`), but they are a
 tripwire: a CLI has more ways to print a secret than any list names.
 
+A whitelisted program run in a mount namespace or `chroot` its caller made in a user namespace is
+refused the secret ([launch rules](binary-trust.md#launch-rules)). Not covered: Steam's own
+programs, which run in such a container; a process that was already in such a `chroot`, without a
+mount namespace of its own, when the daemon started; a binary admitted by
+[`edit-protected forward`](edit-protected.md) for the length of its session; and a FUSE file system,
+which any user may mount without a user namespace, but only over a directory they own.
+
 Programs that read a configuration file can disclose too: `ssh` and `sshd` print each line of a
 config they can't parse, a key included. The catalog's rules refuse `ssh -F` and any `sshd` not run
 by root, the routes to a config of the caller's choosing, and `ssh -E`, which appends `ssh`'s log
@@ -290,7 +297,9 @@ least-privilege hint.
 - **Process inspection.** Programs outside a resource's whitelist can't read `/proc/<pid>` of a
   process that read protected content. Screen-sharing portals are allowed by default through
   [`[inspectors]`](config-reference.md#inspectors); other tools may break silently (see
-  [Troubleshooting](troubleshooting.md#an-app-breaks-and-nothing-is-logged)).
+  [Troubleshooting](troubleshooting.md#an-app-breaks-and-nothing-is-logged)). Recent kernels let a
+  process with `CAP_PERFMON` or `CAP_SYS_ADMIN` (root) read `environ` and `maps` all the same: the
+  denial is logged, but the read goes through. Memory (`mem`, `ptrace`) stays refused to root too.
 - **No core dumps.** A whitelisted program, or any process that read protected content, dies of
   its crash signal without a core file, and `systemd-coredump` gets nothing
   ([details](daemon.md#core-dumps)). A secret-free program still dumps. The daemon itself never
@@ -342,7 +351,45 @@ opens it. The full list is in [Binary trust](binary-trust.md#launch-rules).
 | `codex` | Run as `apply_patch` or `applypatch`, `--codex-run-as-apply-patch`, `--codex-run-as-fs-helper`, `app-server`, `exec-server`, `remote-control`: the Codex IDE extension and desktop app, which drive `codex app-server` | `codex` is also its own patch tool and a file helper, which copy or print any file it reads; its servers serve any file to their client | Use the TUI or `codex exec`; run the app server only with the daemon stopped |
 | VS Code (and forks), JetBrains IDEs, Discord, Insomnia, `gnome-keyring-daemon` | `HOME`, `XDG_CONFIG_HOME` or `XDG_DATA_HOME` set to another directory than the user's own; JetBrains' `XDG_CACHE_HOME`; VS Code's `VSCODE_EXTENSIONS`, `VSCODE_PORTABLE`, `VSCODE_APPDATA` | The app would load extensions, plugins, vmoptions, a startup script or modules from its caller's directory; the keyring would keep new secrets there | Keep the defaults; a user added after the daemon started needs `systemctl reload app-listener-daemon` |
 | JetBrains IDEs, Sublime Text, `pi`, `opencode`, `codex` | `installPlugins`, `installFrontendPlugins`, `ideScript`, `mcpServer`, `inspect`, `qodana`, `duplocate`, `dump-shared-index`, the remote development hosts (`remoteDevHost`, `serverMode`, `splitMode`, `cwmHost`); `subl --command`; `pi -e` / `--extension`; `OPENCODE_CONFIG*`; `OPENAI_BASE_URL` | They load code, or send the token to a server of the caller's choosing | Install plugins from the IDE, run commands from Sublime's palette; keep these in the app's own config |
-| Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED` set to anything but the system bundle | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
+| Every whitelisted program but Steam's | Running in a user's own mount namespace or `chroot`: `bwrap`, `unshare -U -m`, a rootless container, a `systemd --user` unit with `PrivateTmp=` and the like, a sandboxed shell of an AI agent, a NixOS FHS environment | The caller mounts what it likes over `/etc/ssh`, `/etc/ssl` or any other path, so the program would run on its configuration: `ssh` prints the key a config includes | Run the program outside the sandbox |
+| Every whitelisted program | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` set to anything but the system bundle; `NODE_TLS_REJECT_UNAUTHORIZED` at anything but `1` | The program would trust a certificate of the caller's choosing | Add the corporate bundle with [`allow_env`](config-reference.md#allow_env) |
+
+## Forensics
+
+[Forensics](forensics.md) findings are leads to investigate, not proof. Its own list of what it
+can and can't see is in [forensics limitations](forensics.md#limitations).
+
+- **Correlation, not content.** A finding rests on what the kernel reported and when: "read 411 B
+  of the key, then sent 4.1 KB to a new endpoint 282 ms later". The bytes sent are never read, so
+  whether the key was in them can't be known, and a secret sent through a process the collection
+  doesn't watch leaves no trail.
+- **What is watched.** The guarded resources, every process that touched one or was denied
+  anywhere, its children, the files they write afterwards, and their network activity, up to
+  4096 executables per segment. Activity outside that set isn't recorded at all.
+- **Root.** As with [Root](#root) above, root can stop the daemon or keep events from ever reaching
+  it. The segment HMAC proves that no stored row changed after it was written, not that every
+  event was recorded.
+- **Programs that talk to many hosts.** A program that reached at least 32 endpoints during the
+  baseline (a browser) raises no new-endpoint finding while it reads only what it read in the
+  baseline. A compromised browser sending its own profile out therefore stays silent; reading
+  `~/.ssh` would still raise one.
+- **Load.** Under a burst of activity the kernel probes can drop events. Every loss is counted and
+  logged per segment, but a segment with drops may miss the events a finding would have rested on.
+- **A denial counted under the wrong class.** A denied `process_vm_readv` counts as `ptrace`
+  ([details](forensics.md#limitations)). It is still denied.
+- **A model learns its baseline, malware included.** `model review` lists what stands out, but an
+  attacker who acts like your usual programs, or often enough to look usual, doesn't stand out. A
+  short baseline misses what you do rarely, and calibrates poorly.
+- **Models need Landlock and seccomp.** [Their workers](daemon.md#the-model-workers) refuse to start
+  without both, so a kernel whose `lsm=` list leaves out `landlock` gets no training and no model
+  scores. `model load` then refuses and says why. Another process running as uid 65534 (`nobody`) or root can kill the worker; the episodes
+  it was scoring are then reported as unscored.
+- **A loaded model scores what was recorded, minutes later.** An episode is judged once it is over, so
+  a model never stops anything. A slow attacker who spreads the work over many small, ordinary
+  episodes can stay below the threshold. One program raises at most one finding an hour from the
+  model; later episodes are counted on it, so read the count too.
+- **A restart within a minute of `model load`** can skip the activity in between: the position is
+  saved at the first scoring run after the load.
 
 ## Project status
 

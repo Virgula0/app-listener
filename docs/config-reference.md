@@ -40,7 +40,8 @@ need_encryption: true
 - **Lines.** One directive per line. Leading and trailing whitespace is ignored, and so are blank
   lines.
 - **Comments.** A line whose first non-blank character is `#` is a comment. There are no comments
-  at the end of a line: `/usr/bin/ssh READ # client` reads `#` as an event and is refused.
+  at the end of a line: `/usr/bin/ssh READ # client` reads `#` as an event and is refused. One kind
+  of comment has a meaning, [`# reviewed:`](#reviewed-lines).
 - **Sections.** A line starting with `[` is a section header, and every line after it belongs to
   that section until the next header. A bracketed line that is not one of the headers below is an
   error, so a typo can't merge the binaries after it into the previous section. A line before the
@@ -111,6 +112,27 @@ A binary line whitelists one program: `<binary> [EVENT[,EVENT...]]`.
 
 Which events a section takes: `[watch]` all of them, `[port]` `CONNECT` and `MKNOD`, `[secret]`
 `READ`, `WRITE` and `DELETE` (with their own meaning there). Any other event is refused.
+
+### Reviewed lines
+
+```ini
+[watch "/home/alice/.config/JetBrains"]
+# reviewed: "/opt/idea/bin/idea" none
+# reviewed: "/usr/bin/git" OPEN,READ,STAT
+"/usr/bin/git" OPEN,READ,STAT
+```
+
+`# reviewed: "<path>" none|EVENT[,EVENT...]` records that you took access away from a program the
+[catalog](catalog.md) lists, by applying a [suggested rule](forensics.md#suggested-rules). It limits what
+the daemon may add to that section by itself, in a catalog refresh or when it admits a catalog program
+installed later: nothing for that program with `none`, else at most those events. An event name it does
+not know allows nothing.
+
+- It limits only what is added automatically. A line you write yourself keeps the events you give it.
+- It covers the program at that path, also after an update and under another path to the same file. A
+  program installed at a new path is another line.
+- Delete the comment to let the next refresh restore the catalog's line.
+- Running the full installer again writes a new `daemon.conf`, without these comments.
 
 ## `[watch <path>]`
 

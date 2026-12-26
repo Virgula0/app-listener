@@ -199,7 +199,7 @@ func (n *Network) netRow(ev *ebpf.NetEvent, source string, v Verdict) Row {
 	return Row{
 		Time: time.Unix(0, ev.Timestamp), Source: source, Op: ev.Type.String(), Comm: ev.Comm, PID: ev.PID,
 		UID: ev.UID, Proto: ebpf.ProtocolString(ev.Protocol), Local: ev.SrcAddr, Remote: ev.DstAddr,
-		Size: ev.Size, Verdict: v, Exe: n.exes.resolve(ev.PID),
+		Size: ev.Size, Verdict: v, Exe: n.exes.resolve(ev.PID), Query: ev.DNSQuery,
 	}
 }
 

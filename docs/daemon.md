@@ -197,12 +197,183 @@ generates a new one.
 ## Self-protection
 
 The daemon guards its own files in `/etc/app-listener` (config, fscrypt key, edit-protected
-password hash, binary ledger): only the app-listener binary can read or write them while it runs.
+password hash, binary ledger): only the app-listener binary can read or write them while it runs. It also guards the forensics store directory
+(see [Forensics collection](#forensics-collection)).
 
 The password hash lives in the binary ledger (`binaries.db`), so the ledger and its journal are
 sealed like the key: no other process, root included, can read them. If the fscrypt key or the
 ledger can't be sealed, the daemon refuses to start (exit status 78) before unlocking anything. The `/etc/app-listener` directory guard alone is best effort: if it
 fails to attach, the daemon logs a `CRITICAL` line and keeps running.
+
+## Forensics collection
+
+The daemon can record what touches the protected trees into a dataset, for later analysis
+(issue #139). It is detection only: collection never writes a guard map row, never changes a
+verdict, and never stops the daemon. Datasets are started, resumed, stopped, listed and removed over
+the live control socket, after `AUTH`, like every other forensics operation (see
+[the control socket](edit-protected.md#the-password-and-the-control-socket)). A forensics request does not take the grant-session
+slot, so it works beside a `SELECT` or `FORWARD` session.
+
+While a dataset collects, one segment is open and the daemon records:
+
+- every guard event of every resource and of its own self guards (allows and denials, gates and
+  suspect launches), through the same event tap `FORWARD` streams from;
+- the file monitor's kprobes and its process lineage (exec, fork, exit) over the resource paths,
+  plus any process unlinking its own executable, or renaming a file over it, wherever that file
+  is. Outside the resources it also records what a process that touched one does to other files:
+  its writes, deletes, renames, links, new directories and nodes, and attribute changes (not its
+  reads or stats), and the same for the children it forks afterwards. That is the trail of a
+  secret copied, packed or dropped elsewhere, such as `grep key ~/.ssh/id_ed25519 > /tmp/x`. A
+  process counts from its first event on a resource the monitor or the guard reports; a child's
+  writes in the moment before the daemon reads its fork can be missed. File events carry the kernel's inode key and the kernel function that reported them, so a
+  file deleted right after the event keeps its identity;
+- network activity of the executables that touched a resource or were denied anywhere, and of what
+  their children exec. The network probes attach once per segment and watch these executables by
+  the kernel's inode key, added as each is seen: an executable no path names (a `memfd` exec, or
+  one deleted after it started) is watched too. A process that read a protected
+  file is recorded from its first connect (the guard's own table names it, see below). One that was
+  only denied, or a child, is recorded from the moment the daemon reads that event, so a connect
+  issued within that delay can be missed. At most 4096
+  executables per segment (the size the daemon gives the network monitor's table; none is dropped
+  to make room, since one re-added later could miss its first connect). A DNS query sent to port 53 is recorded with its
+  name (see [forensics](forensics.md#limitations)).
+
+The daemon's own reads and writes are not recorded: the kernel probes skip them before they reach
+the ring buffer, matched by the daemon's pid in its own pid namespace, so a daemon run in a
+container skips its own events and no host process's. Its guard and network events are dropped by
+the pid the kernel reports for it, which the file monitor learns from those skipped events (or the
+plain pid when the daemon runs in the init pid namespace). A probe engine that won't attach marks the
+segment degraded (`monitor`, `network`), and so does each probe missing from an engine that did
+(`network: sys_enter_connect`, `monitor: vfs_open`, or `monitor: vfs_read: no byte counts` when a
+read probe attached without its byte-count twin), and an executable the network probes can't watch
+(`network: watch set full` past 4096, `network: exe unnamed` for a process without one). The network
+probes also report every process the guard has tainted (it read a protected file), looked up in the
+guard's own table as the kernel writes it, so a reader's first connect is recorded even when it
+comes before the daemon has watched that reader's executable; without a running guard the segment
+is marked `network: guard taint`. A process
+that touches a resource and was started before the segment has no lineage record naming its
+executable; the daemon then reads `/proc/<pid>/exe`, but only when its `/proc` shows the kernel's
+pids (not in a container with its own `/proc`). The rest
+keeps collecting:
+
+```
+forensics: monitor probes unavailable for segment 3 (...): collection continues without them, enforcement is unaffected
+forensics: network: sys_enter_connect probe unavailable for segment 3: collection continues without it, enforcement is unaffected
+```
+
+Repeats are stored as one row: identical events of one process (the same op, file or endpoint,
+outcome, hook and reason) within five seconds become a row that keeps the first event's time and
+carries their count and summed bytes. A process may have several such rows open at once (its sends
+and receives each merge), but a write ends its open read rows, so reads after a write are never
+counted before it. A denied event never shares a row with an allowed one, and an event of unknown
+size never with sized ones. Rows are written up to five seconds late meanwhile, and a guard row up
+to a second later still, while the file monitor may yet report the same access.
+
+Two kinds of events are left out by design, and counted in the daemon log when the segment is
+sealed (`not stored: ...`):
+
+- the guard's copy of an allowed access the file monitor also recorded (same process, op and path,
+  while the monitor was recording it). Denials, gates and suspect marks are always kept, and so is
+  any access the monitor did not see. A guard row standing for several repeats is left out only
+  when the monitor recorded each of them: one repeat in a pause of the monitor's keeps the row;
+- the lineage (fork, exec, exit) of processes that did nothing recorded, and none of whose
+  descendants did, such as a shell loop spawning `awk` and `sleep`. A process's lineage is kept,
+  with its ancestors', as soon as it or a descendant produces any other event, and the children of
+  a process that touched a resource or was denied are always kept.
+
+Events lost are counted per segment, never lost silently: those the collector can't keep up with,
+and those the kernel probes drop when their ring buffer is full. Rows are stored apart from the
+collector's queue, several batches per transaction, so a slow disk or the minute's analysis does
+not stop the queue from draining; up to 256 batches wait meanwhile. When the segment is sealed the
+daemon logs where events were lost (the file monitor's, lineage or network ring buffer, the guard
+event tap, the collector queue, a full store backlog, or rows the store refused) and what the file
+monitor's reader did: the events it read, those that concern the collection, how many of the
+daemon's own the kernel skipped, and its time processing and waiting on the collector. A reader that
+is busy or waiting is not draining its ring, which is what fills it. The collector's writer logs its
+own time and how full its queue got (8192 records): a queue near full is a writer falling behind:
+
+```
+forensics: segment 3: dropped before storage: 2600000 file monitor ring buffer, 41 guard event tap
+forensics: segment 3: file monitor read 1200000 events (41000 passed; the kernel skipped 3100 of the daemon's own); its reader was busy 4m10s and blocked on the collector 1.2s
+forensics: segment 3: collector writer busy 2.4s, its queue peaked at 310 of 8192
+```
+
+Stopping a dataset seals its segment (hash chain plus an HMAC keyed by the fscrypt master key);
+`resume` opens a new segment and never rewrites a sealed one. Each segment is a baseline or a
+detection one, and the phase is part of what its HMAC covers, so detection events can't be
+relabelled as baseline (which would make them "known"). A phase switch (`baseline stop`,
+`baseline restart`, or the baseline cap) seals the segment and opens the next while the probes stay
+attached. Retention and the size cap prune only detection segments: they delete the events and
+keep the sealed hash in the chain, with its own HMAC marking it pruned. A segment a crash or `SIGKILL` left
+open is sealed and marked `interrupted` before the next start or resume. A clean daemon stop seals
+the open segment while every guard still enforces. Unless collection was stopped with
+`forensics dataset stop`, restarting the daemon automatically resumes the dataset that was active
+before exit, in the phase it was in (sealing any crash-left segment first).
+
+The deterministic rules run every minute over the open segment and once more when it is sealed.
+A "new endpoint" is judged against the baseline segments only, and only for activity in detection
+(see [forensics](forensics.md#baseline-and-detection)). The same tick ends a baseline that reached
+its cap (7 days of baseline collection by default, or half the dataset's size cap, 16 GiB by
+default) and switches the dataset to detection. Each new finding is logged once:
+
+```
+DAEMON FINDING  id=12  severity=high  dataset=...  detectors=...  lineage=bash>curl  tags=...  fact=...
+```
+
+A finding or episode report also states the episode's [features](forensics.md#features). For
+them the daemon reads its guards' whitelist, confinement and supersede tables (only reads them), and
+opens each executable's path `O_PATH` (no content) to check it still names the same inode.
+
+The store is `/var/lib/app-listener/forensics/forensics.db` (0600, in a 0700 directory). Like the
+ledger it discloses protected paths, so the daemon guards the directory with an empty whitelist
+before it opens or creates the database: no other process, root included, can read, write or create
+anything there while the daemon runs. If that guard can't attach, forensics stays disabled and the
+daemon keeps running. The size cap counts a dataset's share of this file on disk. A database from
+an older build is upgraded once when the daemon opens it, in one transaction: on a big database
+that adds some time to that start.
+
+### The model workers
+
+[Anomaly models](forensics.md#models) parse data that attackers influence, so the daemon never runs
+them itself. It starts its own binary again as a jailed worker and talks to it over two pipes:
+`app-listener-worker:train` in `ps` for one `model review` or `model train`, and
+`app-listener-worker:score` for one batch of episodes: every minute that has new ones while a model
+is [loaded](forensics.md#scoring-new-activity), once at `model load`, and once at the end of a training to
+check that the new model works.
+
+A worker has:
+
+- its own network, mount, pid, ipc, uts and cgroup namespaces, and an empty read-only root;
+- uid and gid 65534, no groups, no capabilities, `no_new_privs`, and an empty environment;
+- a Landlock ruleset that refuses every file access, and a seccomp filter that allows only
+  memory, threads, clocks and I/O on its open pipes: no open, socket, exec, fork or ptrace;
+- 1 GiB of memory and 5 minutes of CPU time to score, 3 GiB and 1 hour (over all its threads, at
+  nice 19) to train;
+- the highest OOM score: when the machine runs out of memory, the kernel ends the worker, not the
+  daemon.
+
+By default systemd stops a whole service when the kernel ends one of its processes for memory, which
+would stop the daemon and its guards too. `install` and `update` therefore add a drop-in,
+`/etc/systemd/system/app-listener-daemon.service.d/app-listener.conf`, that sets
+`OOMPolicy=continue`. If the policy in effect is another one, no worker starts and the command says
+so: `sudo app-listener install binary` adds the drop-in. This is needed once after updating from a
+version that didn't have it.
+
+It receives numbers, hashed ids and (to score) the model, never paths, domains or keys. If any part
+of the jail can't be set up, the worker exits before it reads anything. The daemon checks that every
+answer describes the episodes it sent, and kills the worker otherwise. A training that fails stores
+nothing.
+
+An episode that can't be scored (the worker crashed, timed out or answered nonsense) becomes a low
+severity finding. If no worker can start or load the model, the episodes wait and are tried again.
+The daemon logs either change once:
+
+```
+forensics: model scoring degraded: scoring: EOF ...
+forensics: model scoring recovered
+```
+
+Degraded scoring affects nothing else: the guards, the collection and the deterministic rules go on.
 
 ## Core dumps
 

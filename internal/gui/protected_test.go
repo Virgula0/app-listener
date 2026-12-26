@@ -30,10 +30,11 @@ type fakeLink struct {
 	ended  chan string
 	done   chan struct{}
 	closed bool
+	conf   string
 }
 
 func newFakeLink(live bool) *fakeLink {
-	return &fakeLink{live: live, files: map[string]string{
+	return &fakeLink{live: live, conf: "[/home/alice/.ssh]\nmode = whitelist\n", files: map[string]string{
 		"config":          "Host *\n  IdentitiesOnly yes\n",
 		"id_ed25519":      "-----BEGIN OPENSSH PRIVATE KEY-----\n",
 		"authorized_keys": "ssh-ed25519 AAAA… user@host\n",
@@ -72,7 +73,7 @@ func (f *fakeLink) Call(req *editbackend.Request) (editbackend.Message, error) {
 	case editbackend.OpWrite:
 		f.files[req.Path] = string(req.Data)
 	case editbackend.OpConfigGet:
-		m.Data = []byte("[/home/alice/.ssh]\nmode = whitelist\n")
+		m.Data = []byte(f.conf)
 	case editbackend.OpForwardCheck:
 		for _, b := range req.Binaries {
 			m.Binaries = append(m.Binaries, editbackend.BinaryCheck{Path: b, SystemPlaced: true})

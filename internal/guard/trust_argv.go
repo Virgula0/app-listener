@@ -12,23 +12,24 @@ import (
 
 // trust_argv kinds, values and limits (guard_trust.bpf.c).
 const (
-	argvWord     uint32 = 1
-	argvEnv      uint32 = 2
-	argvEnvOK    uint32 = 3
-	argvProfile  uint32 = 4
-	argvWordFold uint32 = 5
-	argvArgv0    uint32 = 6
-	argvKeyword  uint32 = 7
-	argvDeny     uint64 = 1
-	argvWarn     uint64 = 2
-	argvDial     uint64 = 3
-	argvRules           = daemonconfig.MaxLaunchRules
-	argvWords           = daemonconfig.MaxLaunchRuleWords
-	argvSetsMax         = 1024
-	argvRootOnly        = 1
-	argvAnchored        = 2
-	argvFolded          = 4
-	argvHasArgv0        = 8
+	argvWord      uint32 = 1
+	argvEnv       uint32 = 2
+	argvEnvOK     uint32 = 3
+	argvProfile   uint32 = 4
+	argvWordFold  uint32 = 5
+	argvArgv0     uint32 = 6
+	argvKeyword   uint32 = 7
+	argvDeny      uint64 = 1
+	argvWarn      uint64 = 2
+	argvDial      uint64 = 3
+	argvRules            = daemonconfig.MaxLaunchRules
+	argvWords            = daemonconfig.MaxLaunchRuleWords
+	argvSetsMax          = 1024
+	argvRootOnly         = 1
+	argvAnchored         = 2
+	argvFolded           = 4
+	argvHasArgv0         = 8
+	argvOwnMounts        = 16
 )
 
 // caEnvRules: Go's crypto/x509, OpenSSL and GnuTLS trust SSL_CERT_FILE / SSL_CERT_DIR, Node and Bun
@@ -81,7 +82,7 @@ func encodeLaunchSet(rules []daemonconfig.LaunchRule, allowed []string) (map[arg
 		r := &rules[k]
 		var err error
 		switch {
-		case r.RootOnly || r.Short != nil:
+		case r.RootOnly || r.OwnMounts || r.Short != nil:
 			err = encodeSetFlags(&set, r)
 		case r.Profile != "":
 			words[argvEntry{argvProfile, r.Profile}] = 1
@@ -206,8 +207,11 @@ func encodeKeywordRule(words map[argvEntry]uint64, r *daemonconfig.LaunchRule) e
 	return nil
 }
 
-// encodeSetFlags records a RootOnly or Short rule in set.
+// encodeSetFlags records a RootOnly, OwnMounts or Short rule in set.
 func encodeSetFlags(set *GuardTrustArgvSet, r *daemonconfig.LaunchRule) error {
+	if r.OwnMounts {
+		set.Flags |= argvOwnMounts
+	}
 	if r.RootOnly {
 		set.Flags |= argvRootOnly
 	}
@@ -271,8 +275,8 @@ func canonLaunchRules(rules []daemonconfig.LaunchRule, allowEnv []string) (canon
 		if r.Short != nil {
 			short = r.Short.Deny + "/" + r.Short.Args + "/" + r.Short.With + "/" + r.Short.Line
 		}
-		return fmt.Sprintf("%s\x00%t\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.Dial,
-			r.RootOnly, short, r.Profile, r.Argv0, r.Keyword, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
+		return fmt.Sprintf("%s\x00%t\x00%t\x00%t\x00%t\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\x00%s", r.Env, r.Warn, r.Dial,
+			r.RootOnly, r.OwnMounts, short, r.Profile, r.Argv0, r.Keyword, r.FoldCase, r.EitherDash, strings.Join(r.Words, "\x00"))
 	}
 	canon = slices.Clone(rules)
 	slices.SortFunc(canon, func(a, b daemonconfig.LaunchRule) int { return strings.Compare(enc(a), enc(b)) })

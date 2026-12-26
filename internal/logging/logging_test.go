@@ -173,3 +173,16 @@ func TestBridgeStdLog(t *testing.T) {
 		t.Fatalf("restore did not put back stderr, got %T", stdlog.Writer())
 	}
 }
+
+// Bidi overrides reorder what a terminal or the GUI shows (a path can read as another), zero-width
+// characters hide text, and U+2028/2029 break lines in some viewers.
+func TestSanitizeText_StripsBidi(t *testing.T) {
+	in := "/home/u/\u202egpj.exe\u202c \u2066x\u2069 a\u200bb c\u2028d e\u2029f g\u200fh"
+	want := "/home/u/?gpj.exe? ?x? a?b c?d e?f g?h"
+	if got := SanitizeText(in); got != want {
+		t.Fatalf("SanitizeText(%q) = %q, want %q", in, got, want)
+	}
+	if got := SanitizeText("café 東京"); got != "café 東京" {
+		t.Fatalf("printable text changed: %q", got)
+	}
+}
