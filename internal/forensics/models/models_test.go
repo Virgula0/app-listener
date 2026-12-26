@@ -27,8 +27,11 @@ import (
 	"github.com/Virgula0/app-listener/internal/forensics/wire"
 )
 
-// tick spaces a tree's records: a segment spans real time, so the baseline is a short one.
+// tick spaces a tree's records.
 const tick = int64(100 * time.Microsecond)
+
+// baselineSpan is so long that what is stored now is in its newest fifth, however slow the sealing.
+const baselineSpan = time.Hour
 
 // fakeTrainer takes the feed like the jailed one, then answers.
 type fakeTrainer struct {
@@ -103,38 +106,60 @@ func newFixture(t *testing.T) *fixture {
 	if f.ds, err = f.st.CreateDataset(ctx, store.DatasetConfig{Name: "base", AlertBudget: 4}); err != nil {
 		t.Fatal(err)
 	}
-	seal := func(phase store.Phase, trees int, at func(now int64) []forensics.Record) store.Segment {
-		seg, err := f.st.OpenSegment(ctx, f.ds.ID, phase)
-		if err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(100 * time.Millisecond) // the newest fifth must hold the trees, sealing included
-		recs := at(time.Now().UnixNano() - int64(trees)*10*tick)
-		if err = f.st.Append(ctx, seg.ID, recs); err != nil {
+	seal := func(seg store.Segment, recs []forensics.Record) string {
+		if err := f.st.Append(ctx, seg.ID, recs); err != nil {
 			t.Fatal(err)
 		}
 		if seg, err = f.st.Seal(ctx, seg.ID); err != nil {
 			t.Fatal(err)
 		}
-		return seg
+		return seg.Hash
 	}
-	f.hash = seal(store.PhaseBaseline, 6, func(now int64) (recs []forensics.Record) {
-		for i := range 6 {
-			ep := "1.2.3.4:443"
-			if i == 5 {
-				ep = "6.6.6.6:443"
-			}
-			recs = append(recs, tree(now+int64(i)*10*tick, uint32(100+10*i), ep)...)
+	seg := f.openBaseline(t, f.ds.ID)
+	now := time.Now().UnixNano()
+	var recs []forensics.Record
+	for i := range 6 {
+		ep := "1.2.3.4:443"
+		if i == 5 {
+			ep = "6.6.6.6:443"
 		}
-		return recs
-	}).Hash
-	seal(store.PhaseDetection, 1, func(now int64) []forensics.Record { return tree(now, 900, "7.7.7.7:443") })
+		recs = append(recs, tree(now-int64(6-i)*10*tick, uint32(100+10*i), ep)...)
+	}
+	f.hash = seal(seg, recs)
+	if seg, err = f.st.OpenSegment(ctx, f.ds.ID, store.PhaseDetection); err != nil {
+		t.Fatal(err)
+	}
+	seal(seg, tree(seg.Start.UnixNano(), 900, "7.7.7.7:443"))
 	f.Handler = New(&Config{Store: f.st})
 	f.trainer = f.tr
 	f.score = func(_ context.Context, _ *model.Container, s []model.Sample) []scorer.Result {
 		return make([]scorer.Result, len(s))
 	}
 	return f
+}
+
+// openBaseline opens a baseline segment that began baselineSpan ago; its start is only MACed at the seal.
+func (f *fixture) openBaseline(t *testing.T, dataset string) store.Segment {
+	t.Helper()
+	seg, err := f.st.OpenSegment(t.Context(), dataset, store.PhaseBaseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `UPDATE segments SET start_ns = start_ns - ? WHERE id = ?`, int64(baselineSpan), seg.ID)
+	seg.Start = seg.Start.Add(-baselineSpan)
+	return seg
+}
+
+func (f *fixture) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), q, args...); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func tree(at int64, pid uint32, endpoint string) []forensics.Record {

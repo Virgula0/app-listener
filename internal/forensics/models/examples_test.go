@@ -44,15 +44,11 @@ func (f *fixture) middle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seg, err := f.st.OpenSegment(t.Context(), ds.ID, store.PhaseBaseline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(400 * time.Millisecond)
+	seg := f.openBaseline(t, ds.ID)
 	now := time.Now().UnixNano()
 	var recs []forensics.Record
 	for i := range 6 {
-		recs = append(recs, tree(now-int64(200*time.Millisecond)+int64(i)*10*tick, uint32(100+10*i), "1.2.3.4:443")...)
+		recs = append(recs, tree(now-int64(baselineSpan/2)+int64(i)*10*tick, uint32(100+10*i), "1.2.3.4:443")...)
 	}
 	recs = append(recs, tree(now-10*tick, 200, "1.2.3.4:443")...)
 	if err = f.st.Append(t.Context(), seg.ID, recs); err != nil {

@@ -2,7 +2,6 @@ package models
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -103,18 +102,6 @@ func (f *liveFixture) serve(t *testing.T) {
 	f.live.now = func() int64 { return f.now }
 	f.Restore()
 	f.waitReady(t)
-}
-
-func (f *liveFixture) exec(t *testing.T, q string) {
-	t.Helper()
-	db, err := sql.Open("sqlite3", f.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(t.Context(), q); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func (f *liveFixture) waitReady(t *testing.T) {
