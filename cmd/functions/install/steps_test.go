@@ -292,7 +292,7 @@ func TestPatchCatalogSectionGroupedConfig(t *testing.T) {
 	}
 
 	users := []inst.User{{Name: "tester", Home: home}}
-	updated, _, patched, err := inst.RefreshSection(confText, r, users,
+	updated, _, patched, err := inst.Current().RefreshSection(confText, r, users,
 		inst.RefreshOptions{Scan: vaultScan(fscrypt.New(), false)})
 	if err != nil {
 		t.Fatalf("refreshing a grouped config: %v", err)
@@ -389,7 +389,7 @@ func TestSectionsFromCandidatesSkipsMissingWatchSubPaths(t *testing.T) {
 // test if it's ever removed or renamed.
 func discordCatalogEntry(t *testing.T) inst.CandidateDir {
 	t.Helper()
-	for _, e := range inst.Catalog {
+	for _, e := range inst.Current().Entries() {
 		if e.Name == "Discord" {
 			return e
 		}

@@ -133,6 +133,7 @@ type catalogRefresher struct {
 
 	mu         sync.Mutex
 	cfg        *daemonconfig.Config // the running config: Raw for the compare-and-swap, the plan's source
+	cat        *install.Catalog     // the catalog cfg runs with
 	plan       []*watchPattern
 	configured func(path string) bool // watchSet.configured for cfg
 	// cause and causes: what asked for the next refresh run (watchSet.takeCause), for its log line.
@@ -147,7 +148,7 @@ type catalogRefresher struct {
 	stopOnce  sync.Once
 }
 
-func newCatalogRefresher(configPath string, cfg *daemonconfig.Config, reload func() *daemonconfig.Config,
+func newCatalogRefresher(configPath string, cat *install.Catalog, cfg *daemonconfig.Config, reload func() *daemonconfig.Config,
 	resync func(), editActive func() bool) (*catalogRefresher, error) {
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
@@ -157,7 +158,7 @@ func newCatalogRefresher(configPath string, cfg *daemonconfig.Config, reload fun
 		listUsers: install.ListUsers, wake: wake, done: make(chan struct{})}
 	r.refreshes = &debouncer{quiet: refreshQuiet, maxWait: refreshMaxWait, minGap: refreshMinGap, fire: r.refresh}
 	r.resyncs = &debouncer{quiet: resyncQuiet, maxWait: resyncMaxWait, minGap: resyncMinGap, fire: resync}
-	r.setConfig(cfg)
+	r.setConfig(cat, cfg)
 	return r, nil
 }
 
@@ -205,15 +206,15 @@ func (r *catalogRefresher) stop() {
 }
 
 // setConfig records the config the daemon now runs (start, every reload) and rebuilds the watches.
-func (r *catalogRefresher) setConfig(cfg *daemonconfig.Config) {
+func (r *catalogRefresher) setConfig(cat *install.Catalog, cfg *daemonconfig.Config) {
 	users, err := r.listUsers()
 	if err != nil {
 		log.Warnf("daemon: catalog watch: listing users (%v) — watching nothing until the next reload", err)
 	}
-	plan := catalogWatchPlan(cfg, users)
+	plan := catalogWatchPlan(cat, cfg, users)
 	configured := configuredUnder(cfg)
 	r.mu.Lock()
-	r.cfg, r.plan, r.configured = cfg, plan, configured
+	r.cat, r.cfg, r.plan, r.configured = cat, cfg, plan, configured
 	r.mu.Unlock()
 	r.poke()
 }
@@ -353,7 +354,7 @@ func readEvents(fd int, buf []byte, handle func(wd int32, mask uint32, name stri
 }
 
 // refresh re-expands the catalog sections of the running config and applies the result through
-// the in-process reload. Admission is exactly `install catalog refresh`'s (RefreshCatalog).
+// the in-process reload. Admission is exactly `install catalog refresh`'s (Catalog.Refresh).
 // Any failure leaves the running config, and daemon.conf, as they were.
 func (r *catalogRefresher) refresh() {
 	defer func() {
@@ -370,15 +371,15 @@ func (r *catalogRefresher) refresh() {
 		}
 	}
 	r.mu.Lock()
-	cfg := r.cfg
+	cat, cfg := r.cat, r.cfg
 	r.mu.Unlock()
 	cause := r.takeCause()
-	if err := r.refreshOnce(cfg, cause); err != nil {
+	if err := r.refreshOnce(cat, cfg, cause); err != nil {
 		log.Errorf("daemon: catalog refresh (%s): %v — keeping the running configuration", cause, err)
 	}
 }
 
-func (r *catalogRefresher) refreshOnce(cfg *daemonconfig.Config, cause string) error {
+func (r *catalogRefresher) refreshOnce(cat *install.Catalog, cfg *daemonconfig.Config, cause string) error {
 	cur, err := os.ReadFile(r.configPath)
 	if err != nil {
 		return err
@@ -398,7 +399,7 @@ func (r *catalogRefresher) refreshOnce(cfg *daemonconfig.Config, cause string) e
 		return expand(), res.NeedEncryption, nil
 	}
 	// A line the operator added that the catalog doesn't produce stays while its file exists.
-	text, changes, err := install.RefreshCatalog(string(cur), cfg, users,
+	text, changes, err := cat.Refresh(string(cur), cfg, users,
 		install.RefreshOptions{Live: true, KeepExisting: true, Scan: live, Admit: refreshAdmits})
 	if errors.Is(err, install.ErrNoCatalogMatch) || (err == nil && text == string(cur)) {
 		log.Infof("daemon: catalog refresh (%s): no change", cause)

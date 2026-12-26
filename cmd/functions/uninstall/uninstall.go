@@ -357,7 +357,7 @@ func cleanOrphanedMetadata() error {
 		return err
 	}
 	var paths []string
-	catalog := inst.DiscoverForUsers(users)
+	catalog := inst.Current().DiscoverForUsers(users)
 	for i := range catalog {
 		paths = append(paths, catalog[i].Path)
 	}

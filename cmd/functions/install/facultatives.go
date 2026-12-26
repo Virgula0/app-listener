@@ -171,7 +171,7 @@ func listFacultatives(cfg *daemonconfig.Config, users []inst.User) ([]facultativ
 // bunLaunchersOffered is bunLaunchersFor widened to the Bun catalog apps present in u's home.
 func bunLaunchersOffered(cfg *daemonconfig.Config, u inst.User) []string {
 	found := map[string]bool{}
-	cands := inst.Discover(u)
+	cands := inst.Current().Discover(u)
 	for i := range cands {
 		found[cands[i].Entry.Name] = true
 	}

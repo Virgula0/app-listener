@@ -26,3 +26,7 @@ thin	internal/infrastructure/networkevent.go:Ntohs
 thin	internal/tui/eventline.go:sanitizeTerminalText
 thin	internal/tui/network_model.go:formatAddr
 thin	internal/workbench/activity.go:Ingested
+
+# The process catalog: the package API over a private atomic pointer.
+thin	internal/install/snapshot.go:Current
+thin	internal/install/snapshot.go:Use

@@ -13,22 +13,25 @@ import (
 	"github.com/Virgula0/app-listener/internal/install"
 )
 
-// buildGlobReservations derives trust protection #3 from the built-in catalog, the source of the
+// buildGlobReservations derives trust protection #3 from cat, the source of the
 // globs the catalog refresh expands. An entry counts for a user only when one of its locations is
 // a configured resource: that resource's binaries become the only writers of its reserved names
 // (an unconfigured app has no writers, and reserving would lock its own installer out). It also
 // returns the roots trustManager.reserveGlobs vets and pins: the users' reserved Bun tmp dirs and
 // the anchored roots.
-func buildGlobReservations(cfg *daemonconfig.Config, users []install.User) (guard.GlobReservations, pinnedRoots) {
+func buildGlobReservations(cat *install.Catalog, cfg *daemonconfig.Config, users []install.User) (
+	guard.GlobReservations, pinnedRoots) {
 	b := globBuilder{
+		cat:      cat,
 		cfg:      cfg,
 		r:        guard.GlobReservations{Roots: map[string]uint64{}, Writers: map[string]uint64{}},
 		bitOf:    map[string]int{},
 		children: map[[2]string]uint64{},
 	}
+	entries := cat.Entries()
 	for _, u := range users {
-		for i := range install.Catalog {
-			if e := &install.Catalog[i]; !e.IsSystem() {
+		for i := range entries {
+			if e := &entries[i]; !e.IsSystem() {
 				b.addEntry(e, u)
 			}
 		}
@@ -61,6 +64,7 @@ type anchoredRoot struct {
 }
 
 type globBuilder struct {
+	cat      *install.Catalog
 	cfg      *daemonconfig.Config
 	r        guard.GlobReservations
 	bitOf    map[string]int
@@ -140,8 +144,9 @@ func (b *globBuilder) reserveAnchored(e *install.CandidateDir, u install.User, g
 func (b *globBuilder) reserveBunTmp(u install.User) {
 	seen := map[string]bool{}
 	var writers []string
-	for i := range install.Catalog {
-		e := &install.Catalog[i]
+	entries := b.cat.Entries()
+	for i := range entries {
+		e := &entries[i]
 		if !e.IsBun() {
 			continue
 		}

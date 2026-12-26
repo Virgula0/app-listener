@@ -103,8 +103,9 @@ func groupCandidates(cands []inst.Candidate) []catalogGroup {
 // pickDirectories probes the catalog for every selected user (plus system entries) and asks which
 // found directories to protect. All preselected.
 func pickDirectories(users []inst.User) ([]inst.Candidate, error) {
-	candidates := slices.Concat(inst.DiscoverForUsers(users), inst.DiscoverRuntime(users), inst.DiscoverPorts(users),
-		inst.DiscoverSecrets(users))
+	cat := inst.Current()
+	candidates := slices.Concat(cat.DiscoverForUsers(users), cat.DiscoverRuntime(users), cat.DiscoverPorts(users),
+		cat.DiscoverSecrets(users))
 	if len(candidates) == 0 {
 		log.Warn("no catalog directories found for the selected users — you can still add directories manually")
 		return nil, nil
@@ -366,7 +367,7 @@ func askEncryption(vault *fscrypt.Vault, cfgText string, cfg *daemonconfig.Confi
 }
 
 // refreshCatalogConfig reads the installed daemon.conf, re-expands the catalog whitelist for every
-// matched section (inst.RefreshCatalog) and shows a diff for confirmation; unmatched (user-added)
+// matched section (inst.Catalog.Refresh) and shows a diff for confirmation; unmatched (user-added)
 // sections are kept verbatim. autoConfirm logs the diff and overwrites without prompting. In live
 // mode the daemon keeps running (vaults already unlocked and guarded), so sections are re-scanned
 // without touching lock state and the caller applies the config via SIGHUP. Returns whether the
@@ -390,7 +391,7 @@ func refreshCatalogConfig(vault *fscrypt.Vault, autoConfirm, live bool) (changed
 		return false, fmt.Errorf("listing users: %w", err)
 	}
 
-	confText, changes, err := inst.RefreshCatalog(string(oldText), cfg, users,
+	confText, changes, err := inst.Current().Refresh(string(oldText), cfg, users,
 		inst.RefreshOptions{Live: live, Scan: vaultScan(vault, live)})
 	if err != nil {
 		return false, err

@@ -109,7 +109,7 @@ func ScanEncryptedCatalogDirs(vault interface {
 	if err != nil {
 		return nil, err
 	}
-	candidates := install.DiscoverForUsers(users)
+	candidates := install.Current().DiscoverForUsers(users)
 	if len(candidates) == 0 {
 		log.Warn("no catalog directories found for any user")
 		return nil, nil

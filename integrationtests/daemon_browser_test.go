@@ -295,11 +295,11 @@ func (s *IntegrationSuite) TestDaemon_CrashpadHandlerCopiesNoProfileFile() {
 	s.Require().Containsf(attach("/tmp/db0"), "/tmp/db0/attachments/", "the handler must copy the file without the daemon")
 
 	conf := "[watch /protected]\nneed_encryption: false\n"
-	for i := range inst.Catalog {
-		if inst.Catalog[i].Name != "Google Chrome profile" {
+	for i := range inst.Current().Entries() {
+		if inst.Current().Entries()[i].Name != "Google Chrome profile" {
 			continue
 		}
-		for path := range inst.Catalog[i].Whitelist {
+		for path := range inst.Current().Entries()[i].Whitelist {
 			if code, _ := s.exec(c, []string{"test", "-x", path}); code == 0 {
 				conf += path + "\n"
 			}
@@ -320,15 +320,15 @@ func (s *IntegrationSuite) catalogSection(c testcontainers.Container, entry, roo
 		code, _ := s.exec(c, []string{"test", "-x", path})
 		return code == 0
 	}
-	i := slices.IndexFunc(inst.Catalog, func(e inst.CandidateDir) bool { return e.Name == entry })
+	i := slices.IndexFunc(inst.Current().Entries(), func(e inst.CandidateDir) bool { return e.Name == entry })
 	s.Require().GreaterOrEqual(i, 0, entry)
 	conf := "[watch \"" + root + "\"]\nneed_encryption: false\n"
-	for path := range inst.Catalog[i].Whitelist {
+	for path := range inst.Current().Entries()[i].Whitelist {
 		if present(path) {
 			conf += path + "\n"
 		}
 	}
-	for rel, handlers := range inst.Catalog[i].ScopedWhitelist {
+	for rel, handlers := range inst.Current().Entries()[i].ScopedWhitelist {
 		for handler := range handlers {
 			if present(handler) {
 				conf += "scoped_binary \"/home/" + browserUser + "/" + rel + "\" \"" + handler + "\"\n"

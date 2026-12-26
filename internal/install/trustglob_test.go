@@ -57,8 +57,8 @@ func TestCatalogTrustGlobsAreReservable(t *testing.T) {
 	names := make(map[string]bool)
 	bits := make(map[string]bool) // mirrors globBuilder's keys: library bits are per entry
 	affixes := make(map[string]bool)
-	for i := range Catalog {
-		e := &Catalog[i]
+	for i := range Current().Entries() {
+		e := &Current().Entries()[i]
 		for _, p := range e.ReservedLibs {
 			// A wildcard dir would silently widen the root to its fixed prefix.
 			if !strings.HasPrefix(p, "%HOME%/") || strings.ContainsAny(filepath.Dir(p), "*?[") {
@@ -122,12 +122,12 @@ func inOwnTree(e *CandidateDir, root string) bool {
 
 func TestOwnsPath(t *testing.T) {
 	var steam, discord *CandidateDir
-	for i := range Catalog {
-		switch Catalog[i].Name {
+	for i := range Current().Entries() {
+		switch Current().Entries()[i].Name {
 		case "Steam":
-			steam = &Catalog[i]
+			steam = &Current().Entries()[i]
 		case "Discord":
-			discord = &Catalog[i]
+			discord = &Current().Entries()[i]
 		}
 	}
 	cases := []struct {

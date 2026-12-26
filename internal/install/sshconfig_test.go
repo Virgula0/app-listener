@@ -98,9 +98,9 @@ func TestSSHConfigInputs(t *testing.T) {
 
 func TestSSHEntryNarrowsItsConfig(t *testing.T) {
 	var ssh *CandidateDir
-	for i := range Catalog {
-		if Catalog[i].Name == "SSH client configuration and keys" {
-			ssh = &Catalog[i]
+	for i := range Current().Entries() {
+		if Current().Entries()[i].Name == "SSH client configuration and keys" {
+			ssh = &Current().Entries()[i]
 		}
 	}
 	require.NotNil(t, ssh)

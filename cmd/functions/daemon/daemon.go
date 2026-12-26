@@ -240,14 +240,14 @@ func runOneShotMode() (bool, error) {
 
 // runDaemon makes the process non-dumpable before any secret is loaded (--genkey and --lockdown
 // included): a core of it would hold the fscrypt key and the password hash.
-func runDaemon(cmd *cobra.Command, args []string) error {
+func runDaemon(cmd *cobra.Command, _ []string) error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return fmt.Errorf("making the daemon non-dumpable: %w", err)
 	}
-	return runDaemonUndumpable(cmd, args)
+	return runDaemonUndumpable(install.Current(), cmd)
 }
 
-func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
+func runDaemonUndumpable(cat *install.Catalog, cmd *cobra.Command) error {
 	serve, err := common.ParseServeFlags(cmd)
 	if err != nil {
 		return err
@@ -255,7 +255,7 @@ func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
 	if handled, modeErr := runOneShotMode(); handled {
 		return modeErr
 	}
-	configPath, cfg, pin, err := prepareDaemonStart()
+	configPath, cfg, pin, err := prepareDaemonStart(cat)
 	if err != nil {
 		return err
 	}
@@ -279,13 +279,13 @@ func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
 
 	// Attached before anything is unlocked; startTrustGuard explains why the daemon can't run
 	// without it. Deferred first, so it stops last: d.Stop re-locks the vaults while it still runs.
-	trust, err := startTrustGuard(cfg)
+	trust, err := startTrustGuard(cat, cfg)
 	if err != nil {
 		return err
 	}
 	defer trust.stop()
 
-	d, err := startGuardedDaemonAbortable(termSig, cfg, vault, pin, trust.vet)
+	d, err := startGuardedDaemonAbortable(termSig, cat, cfg, vault, pin, trust.vet)
 	if err != nil {
 		return err
 	}
@@ -297,7 +297,7 @@ func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
 	defer d.Stop()
 
 	// Returning here runs d.Stop, which re-locks what was just unlocked.
-	if err := trust.afterUnlock(cfg); err != nil {
+	if err := trust.afterUnlock(cat, cfg); err != nil {
 		return err
 	}
 
@@ -318,7 +318,7 @@ func runDaemonUndumpable(cmd *cobra.Command, _ []string) error {
 	control := startControlManager(d, sg)
 	defer control.close()
 
-	reload, stopRefresh := startCatalogRefresh(d, configPath, cfg, vault, pin, control, trust, login)
+	reload, stopRefresh := startCatalogRefresh(d, configPath, cat, cfg, vault, pin, control, trust, login)
 	defer stopRefresh()
 	uiErr := runDaemonUI(events, cfg, reload, termSig, hup, serve)
 	// Down, the user could plant a listener or symlink in a runtime section that the next start
@@ -338,18 +338,18 @@ func recordPinState(pin pinCfg) {
 
 // startCatalogRefresh starts the in-daemon catalog refresh (catalogrefresh.go) and the app
 // maintainers (maintain.go) on the reload the SIGHUP handler uses, and returns that handler.
-func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cfg *daemonconfig.Config, vault *fscrypt.Vault,
-	pin pinCfg, control *controlManager, trust *trustManager, login *loginServer) (reload, stop func()) {
-	keeper := startMaintainers(d, trust, cfg)
+func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cat *install.Catalog, cfg *daemonconfig.Config,
+	vault *fscrypt.Vault, pin pinCfg, control *controlManager, trust *trustManager, login *loginServer) (reload, stop func()) {
+	keeper := startMaintainers(d, trust, cat, cfg)
 	services := &serviceSync{}
-	services.setConfig(cfg)
+	services.setConfig(cat, cfg)
 	var refresher *catalogRefresher
-	reloadCfg := makeReloadHandler(d, configPath, vault, pin, control, trust, trust.vet, func(next *daemonconfig.Config) {
+	reloadCfg := makeReloadHandler(d, configPath, vault, pin, control, trust, trust.vet, func(cat *install.Catalog, next *daemonconfig.Config) {
 		if refresher != nil {
-			refresher.setConfig(next)
+			refresher.setConfig(cat, next)
 		}
-		keeper.setConfig(next)
-		services.setConfig(next)
+		keeper.setConfig(cat, next)
+		services.setConfig(cat, next)
 		login.setConfig(next)
 	})
 	reload = func() { _, _ = reloadCfg() }
@@ -365,7 +365,7 @@ func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cfg *daemon
 		next, _ := reloadCfg()
 		return next
 	}
-	refresher, err := newCatalogRefresher(configPath, cfg, reloadOrNil, resync, control.sessionActive)
+	refresher, err := newCatalogRefresher(configPath, cat, cfg, reloadOrNil, resync, control.sessionActive)
 	if err != nil {
 		log.Errorf("daemon: %v — new app versions wait for a reload", err)
 		return reload, func() {
@@ -406,10 +406,10 @@ func runDaemonUI(events <-chan usecase.DaemonEvent, cfg *daemonconfig.Config, re
 // syscalls (fscrypt unlock, BPF attach) can't be interrupted, so on a signal it reaches the next
 // consistent point, then runs the secure lockdown (Stop keeps guards attached until every vault is
 // keyless). Returns (nil, nil) if aborted.
-func startGuardedDaemonAbortable(termSig <-chan os.Signal, cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg,
+func startGuardedDaemonAbortable(termSig <-chan os.Signal, cat *install.Catalog, cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg,
 	vet *binaryVetter) (usecase.DaemonUseCase, error) {
 	return awaitStartupOrSignal(termSig, func() (usecase.DaemonUseCase, error) {
-		return startGuardedDaemon(cfg, vault, pin, vet)
+		return startGuardedDaemon(cat, cfg, vault, pin, vet)
 	})
 }
 
@@ -444,7 +444,7 @@ func awaitStartupOrSignal(termSig <-chan os.Signal, start func() (usecase.Daemon
 
 // prepareDaemonStart runs the pre-startup checks common to every run mode: logging, eBPF/BPF-LSM
 // availability, config load, bpffs preflight. Returns the config plus pin location/generation.
-func prepareDaemonStart() (configPath string, cfg *daemonconfig.Config, pin pinCfg, err error) {
+func prepareDaemonStart(cat *install.Catalog) (configPath string, cfg *daemonconfig.Config, pin pinCfg, err error) {
 	startPprof(pprofAddr)
 	printers.PrintLogo()
 	configureDaemonLogging()
@@ -457,7 +457,7 @@ func prepareDaemonStart() (configPath string, cfg *daemonconfig.Config, pin pinC
 		return "", nil, pinCfg{}, lsmErr
 	}
 
-	configPath, cfg, err = loadDaemonConfig()
+	configPath, cfg, err = loadDaemonConfig(cat)
 	if err != nil {
 		return "", nil, pinCfg{}, err
 	}
@@ -507,7 +507,7 @@ func setConfinedHomes() {
 
 // loadDaemonConfig resolves, loads and sanity-checks the config. Failures are permanent
 // (constants.ErrCriticalStartup), not worth a systemd restart.
-func loadDaemonConfig() (string, *daemonconfig.Config, error) {
+func loadDaemonConfig(cat *install.Catalog) (string, *daemonconfig.Config, error) {
 	configPath, err := resolveConfigPath()
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %w", constants.ErrCriticalStartup, err)
@@ -520,7 +520,7 @@ func loadDaemonConfig() (string, *daemonconfig.Config, error) {
 	if len(cfg.Resources) == 0 {
 		return "", nil, fmt.Errorf("%w: config %s contains no [watch] sections", constants.ErrCriticalStartup, configPath)
 	}
-	if rulesErr := refuseUnfitLaunchRules(cfg); rulesErr != nil {
+	if rulesErr := refuseUnfitLaunchRules(cat, cfg); rulesErr != nil {
 		return "", nil, fmt.Errorf("%w: config %s: %w", constants.ErrCriticalStartup, configPath, rulesErr)
 	}
 	err = ensurePortAnchors(cfg)
@@ -534,7 +534,7 @@ func loadDaemonConfig() (string, *daemonconfig.Config, error) {
 	if _, err := guard.ConfigureInodeCapacity(cfg.MaxInodes); err != nil {
 		return "", nil, fmt.Errorf("%w: config %s: %w", constants.ErrCriticalStartup, configPath, err)
 	}
-	if err := guard.AddAgentSocketPaths(agentSocketPaths(cfg)); err != nil {
+	if err := guard.AddAgentSocketPaths(agentSocketPaths(cat, cfg)); err != nil {
 		return "", nil, fmt.Errorf("%w: config %s: %w", constants.ErrCriticalStartup, configPath, err)
 	}
 	return configPath, cfg, nil
@@ -557,7 +557,7 @@ func noteReloadedSettings(cfg *daemonconfig.Config) {
 // one reload at a time. The self guards stay attached throughout: the reload only needs free
 // resource slots, which reloadOnce checks before building anything.
 func makeReloadHandler(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault, pin pinCfg,
-	control *controlManager, trust *trustManager, vet *binaryVetter, reloaded func(*daemonconfig.Config)) func() (*daemonconfig.Config, error) {
+	control *controlManager, trust *trustManager, vet *binaryVetter, reloaded func(*install.Catalog, *daemonconfig.Config)) func() (*daemonconfig.Config, error) {
 	var mu sync.Mutex
 	return func() (*daemonconfig.Config, error) {
 		mu.Lock()
@@ -569,7 +569,9 @@ func makeReloadHandler(d usecase.DaemonUseCase, configPath string, vault *fscryp
 		// socket here.
 		defer control.refresh()
 
-		liveGen, cfg, err := reloadOnce(d, configPath, vault, pin.base, vet)
+		// One catalog for the whole reload: what its lines grant never meets another version's rules.
+		cat := install.Current()
+		liveGen, cfg, err := reloadOnce(d, cat, configPath, vault, pin.base, vet)
 		if err != nil {
 			log.Errorf("daemon: reload failed, keeping previous configuration: %v", err)
 			return nil, err
@@ -577,7 +579,7 @@ func makeReloadHandler(d usecase.DaemonUseCase, configPath string, vault *fscryp
 		// Rebuild the daemon-wide trusted set from the new config: a binary added by this reload
 		// must gain its library allowlist (#2) and write-protection (#1), or LD_PRELOAD works
 		// against it while it holds full access to the secrets.
-		trust.reload(cfg)
+		trust.reload(cat, cfg)
 		// The usecase's commit already unpinned the old generation's guards; sweep every other
 		// generation, keeping the live batch and the self guards' (pin.gen never rotates).
 		if _, cleanErr := guard.CleanupStalePins(pin.base, map[string]bool{liveGen: true, pin.gen: true}); cleanErr != nil {
@@ -589,7 +591,7 @@ func makeReloadHandler(d usecase.DaemonUseCase, configPath string, vault *fscryp
 			log.Warnf("daemon: could not record pin state after reload (%v) — `daemon lockdown` will not be "+
 				"able to widen self-access for a file-vault resource left unlocked by a crash of this run", pinErr)
 		}
-		reloaded(cfg)
+		reloaded(cat, cfg)
 		noteReloadedSettings(cfg)
 		log.Infof("daemon: configuration reloaded from %s", configPath)
 		return cfg, nil
@@ -612,8 +614,8 @@ func reloadSlotsNeeded(cfg *daemonconfig.Config) int {
 // ephemeral guard (only after a manual edit; install restarts the daemon), rebuild the guards under
 // a fresh pin generation and hand them to the usecase. On failure the freshly unlocked vaults are
 // locked back and the previous config keeps running. Returns the live pin generation.
-func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault, pinBase string,
-	vet *binaryVetter) (string, *daemonconfig.Config, error) {
+func reloadOnce(d usecase.DaemonUseCase, cat *install.Catalog, configPath string, vault *fscrypt.Vault,
+	pinBase string, vet *binaryVetter) (string, *daemonconfig.Config, error) {
 	setConfinedHomes()
 	cfg, err := daemonconfig.Load(configPath)
 	if err != nil {
@@ -622,7 +624,7 @@ func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault
 	if len(cfg.Resources) == 0 {
 		return "", nil, fmt.Errorf("config contains no [watch] sections")
 	}
-	if rulesErr := refuseUnfitLaunchRules(cfg); rulesErr != nil {
+	if rulesErr := refuseUnfitLaunchRules(cat, cfg); rulesErr != nil {
 		return "", nil, rulesErr
 	}
 	if anchorErr := ensurePortAnchors(cfg); anchorErr != nil {
@@ -653,14 +655,14 @@ func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault
 	}
 	awaitReloadGate()
 	// Old and new paths both listed until the commit, before the new guards admit ssh.
-	if err := guard.AddAgentSocketPaths(agentSocketPaths(cfg)); err != nil {
+	if err := guard.AddAgentSocketPaths(agentSocketPaths(cat, cfg)); err != nil {
 		pending.lockRoots(vault)
 		return "", nil, err
 	}
 	// Verdicts judge the new config against the running trust plan: a new line's creator must be an
 	// updater of its resource now (binaryVetter.decide).
 	vet.begin(cfg)
-	newGuards, buildErr := buildGuards(cfg.Resources, pin, vet)
+	newGuards, buildErr := buildGuards(cat, cfg.Resources, pin, vet)
 	if buildErr != nil {
 		pending.lockRoots(vault)
 		return "", nil, buildErr
@@ -669,7 +671,7 @@ func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault
 		pending.lockRoots(vault)
 		return "", nil, reloadErr
 	}
-	if err := guard.PruneAgentSocketPaths(agentSocketPaths(cfg)); err != nil {
+	if err := guard.PruneAgentSocketPaths(agentSocketPaths(cat, cfg)); err != nil {
 		log.Warnf("daemon: %v", err)
 	}
 	// Reload committed: the usecase now owns the new roots (locked on Stop); the deferred
@@ -681,7 +683,7 @@ func reloadOnce(d usecase.DaemonUseCase, configPath string, vault *fscrypt.Vault
 // ephemeral guards, re-validate the now-visible sub-paths, build the real guards, then start the
 // usecase (attach -> unlock -> populate). Ephemeral guards retire once the real ones are attached
 // and populated. Every error path locks freshly unlocked vaults back first.
-func startGuardedDaemon(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg, vet *binaryVetter) (usecase.DaemonUseCase, error) {
+func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg, vet *binaryVetter) (usecase.DaemonUseCase, error) {
 	stripTempJournal("daemon", pin.base)
 	relockStaleVaults(cfg, vault, pin.base)
 
@@ -710,7 +712,7 @@ func startGuardedDaemon(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinC
 		return nil, resolveErr
 	}
 
-	guards, buildErr := buildGuards(cfg.Resources, pin, vet)
+	guards, buildErr := buildGuards(cat, cfg.Resources, pin, vet)
 	if buildErr != nil {
 		pending.lockRoots(vault)
 		return nil, buildErr
@@ -1099,7 +1101,7 @@ func ensureRecoverySidecar(r *daemonconfig.Resource) {
 }
 
 // withResourceKind appends the event filters and the guard options r's kind of section adds.
-func withResourceKind(opts []guard.GuardOption, r *daemonconfig.Resource) []guard.GuardOption {
+func withResourceKind(cat *install.Catalog, opts []guard.GuardOption, r *daemonconfig.Resource) []guard.GuardOption {
 	opts = append(opts, eventFilterOptions()...)
 	if r.ReadOnly {
 		opts = append(opts, guard.WithChmodDropWrite(), guard.WithMovePeer(r.MovePeer()))
@@ -1113,7 +1115,7 @@ func withResourceKind(opts []guard.GuardOption, r *daemonconfig.Resource) []guar
 	if r.Runtime {
 		opts = append(opts, guard.WithHandOver())
 	}
-	if len(install.AgentSocketsIn(r.Path)) > 0 {
+	if len(cat.AgentSocketsIn(r.Path)) > 0 {
 		opts = append(opts, guard.WithAgentSockets())
 	}
 	return opts
@@ -1122,7 +1124,7 @@ func withResourceKind(opts []guard.GuardOption, r *daemonconfig.Resource) []guar
 // buildOneGuard builds and attaches one resource's guard. Inputs (self, deviceSet, pin) are
 // read-only and precomputed, and it touches nothing beyond r and its result, so buildGuards runs it
 // concurrently.
-func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet []uint32, pin pinCfg,
+func buildOneGuard(cat *install.Catalog, r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet []uint32, pin pinCfg,
 	system []daemonconfig.BinaryRule, vet *binaryVetter) (*guard.Guard, error) {
 	binaries := make([]guard.BinaryEntry, 0, len(r.Binaries)+1)
 	events := make(map[string][]ebpf.EventType, len(r.Binaries)+1)
@@ -1182,7 +1184,7 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 			return vet.judge(r, rule, resolved, f, key, hash)
 		}),
 	}
-	g, err := guard.NewGuard(r.Path, mode, binaries, true, 0, withResourceKind(opts, r)...)
+	g, err := guard.NewGuard(r.Path, mode, binaries, true, 0, withResourceKind(cat, opts, r)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1201,7 +1203,7 @@ func buildOneGuard(r *daemonconfig.Resource, self guard.BinaryEntry, deviceSet [
 // guard, incl. every member of a shared-vault `watch:` group, attached). On failure every guard
 // built so far (a later resource can finish before an earlier one fails) is detached, so none stays
 // attached across an error return.
-func buildGuards(resources []daemonconfig.Resource, pin pinCfg, vet *binaryVetter) ([]repository.GuardRepository, error) {
+func buildGuards(cat *install.Catalog, resources []daemonconfig.Resource, pin pinCfg, vet *binaryVetter) ([]repository.GuardRepository, error) {
 	self, err := ebpf.ComputeBinaryEntry("/proc/self/exe")
 	if err != nil {
 		return nil, fmt.Errorf("resolving daemon executable: %w", err)
@@ -1212,7 +1214,7 @@ func buildGuards(resources []daemonconfig.Resource, pin pinCfg, vet *binaryVette
 	// resource's backing device, the rest opt out, avoiding N duplicate, misattributed stamps.
 	// Computed up front (pure function of resources); workers only read it.
 	rawDevices := backingDeviceUnion(resources)
-	system := systemPatterns(resources)
+	system := systemPatterns(cat, resources)
 
 	built := make([]*guard.Guard, len(resources))
 	errs := make([]error, len(resources))
@@ -1231,7 +1233,7 @@ func buildGuards(resources []daemonconfig.Resource, pin pinCfg, vet *binaryVette
 			if i == 0 {
 				deviceSet = rawDevices
 			}
-			built[i], errs[i] = buildOneGuard(&resources[i], self, deviceSet, pin, system[i], vet)
+			built[i], errs[i] = buildOneGuard(cat, &resources[i], self, deviceSet, pin, system[i], vet)
 		}(i)
 	}
 	wg.Wait()
@@ -1263,7 +1265,7 @@ func buildGuards(resources []daemonconfig.Resource, pin pinCfg, vet *binaryVette
 // (guard.WithSystemPatterns). A pattern naming an unknown event is dropped rather than widened. A
 // [narrow] gets none: its parent's patterns would widen it. A scope gets its parent's (it holds its
 // parent's lines), never its scoped ones: those are no section line's.
-func systemPatterns(resources []daemonconfig.Resource) [][]daemonconfig.BinaryRule {
+func systemPatterns(cat *install.Catalog, resources []daemonconfig.Resource) [][]daemonconfig.BinaryRule {
 	out := make([][]daemonconfig.BinaryRule, len(resources))
 	users, err := install.ListUsers()
 	if err != nil {
@@ -1271,7 +1273,7 @@ func systemPatterns(resources []daemonconfig.Resource) [][]daemonconfig.BinaryRu
 		return out
 	}
 	for i := range resources {
-		entry, _ := install.ResolveCatalogEntry(resources[i].EncryptionRootOrPath(), users)
+		entry, _ := cat.ResolveEntry(resources[i].EncryptionRootOrPath(), users)
 		if entry == nil || resources[i].ReadOnly || resources[i].NarrowOf != "" && !resources[i].Scope {
 			continue
 		}

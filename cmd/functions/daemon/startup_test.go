@@ -12,6 +12,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/guard"
+	"github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/repository"
 	"github.com/Virgula0/app-listener/internal/usecase"
 )
@@ -118,7 +119,7 @@ func TestLoadDaemonConfigMissingFileIsCriticalStartup(t *testing.T) {
 
 	configFlag = filepath.Join(t.TempDir(), "does-not-exist.conf")
 
-	_, _, err := loadDaemonConfig()
+	_, _, err := loadDaemonConfig(install.Current())
 	if err == nil {
 		t.Fatal("expected an error for a missing --config path")
 	}
@@ -140,7 +141,7 @@ func TestLoadDaemonConfigEmptyResourcesIsCriticalStartup(t *testing.T) {
 	}
 	configFlag = empty
 
-	_, _, err := loadDaemonConfig()
+	_, _, err := loadDaemonConfig(install.Current())
 	if err == nil {
 		t.Fatal("expected an error for a config with no [watch] sections")
 	}

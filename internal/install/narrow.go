@@ -136,10 +136,14 @@ func (c *CandidateDir) SeedNarrowed(u User, location string) error {
 
 // configInputs is c.ConfigInputs at location; none without the hook.
 func (c *CandidateDir) configInputs(location string) (map[string]bool, error) {
-	if c.ConfigInputs == nil {
+	if c.ConfigInputs == "" {
 		return nil, nil
 	}
-	return c.ConfigInputs(location)
+	hook, ok := configInputHooks[c.ConfigInputs]
+	if !ok {
+		return nil, fmt.Errorf("unknown config inputs hook %q", c.ConfigInputs)
+	}
+	return hook(location)
 }
 
 // vetConfigInputs refuses a location whose config inputs no section can guard (see ConfigInputs).

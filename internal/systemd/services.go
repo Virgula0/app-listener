@@ -56,18 +56,18 @@ func serviceDropIn(s install.ServiceUnit) []byte {
 // SyncServices has systemd start each service reading one of cfg's vaults after the daemon and stop
 // it before, and start it with the daemon while it is enabled (a stop took it down too); what an
 // earlier config needed is removed. nil removes everything.
-func SyncServices(cfg *daemonconfig.Config) error {
-	changed, err := writeServiceFiles(cfg)
+func SyncServices(cat *install.Catalog, cfg *daemonconfig.Config) error {
+	changed, err := writeServiceFiles(cat, cfg)
 	if changed {
 		err = errors.Join(err, sysd.reload())
 	}
 	return err
 }
 
-func writeServiceFiles(cfg *daemonconfig.Config) (changed bool, err error) {
+func writeServiceFiles(cat *install.Catalog, cfg *daemonconfig.Config) (changed bool, err error) {
 	var want []install.ServiceUnit
 	if cfg != nil && DaemonUnitInstalled() {
-		want = install.VaultServices(cfg)
+		want = cat.VaultServices(cfg)
 	}
 	for _, s := range install.AllServices() {
 		state := ""
@@ -127,7 +127,7 @@ func unsyncService(unit string) (bool, error) {
 func syncInstalledServices() {
 	cfg, err := daemonconfig.Load(SystemConfigPath)
 	if err == nil {
-		err = SyncServices(cfg)
+		err = SyncServices(install.Current(), cfg)
 	}
 	if err != nil {
 		log.Warnf("ordering the services that use a protected folder: %v (the daemon retries at its start)", err)
@@ -155,7 +155,7 @@ type ServicePause struct {
 // Stop stops the services reading paths. A failure leaves the folder to its service: don't migrate it.
 func (p *ServicePause) Stop(paths ...string) error {
 	for _, path := range paths {
-		for _, s := range install.ServicesAt(path) {
+		for _, s := range install.Current().ServicesAt(path) {
 			if s.BootOnly {
 				continue
 			}

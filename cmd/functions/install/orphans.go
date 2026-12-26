@@ -20,11 +20,11 @@ func cleanOrphanedFscrypt(cfg *daemonconfig.Config) error {
 // orphanScanPaths lists the paths whose policies stay live, NoVault resources left out.
 func orphanScanPaths(cfg *daemonconfig.Config, users []inst.User) []string {
 	var paths []string
-	catalog := inst.DiscoverForUsers(users)
+	catalog := inst.Current().DiscoverForUsers(users)
 	for i := range catalog {
 		paths = append(paths, catalog[i].Path)
 	}
-	system := inst.DiscoverSystem()
+	system := inst.Current().DiscoverSystem()
 	for i := range system {
 		paths = append(paths, system[i].Path)
 	}

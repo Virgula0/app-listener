@@ -25,14 +25,14 @@ func (s *IntegrationSuite) TestDaemon_BitwardenCLIVaultGuarded() {
 	s.Require().Equalf(0, code, "setup: %s", out)
 
 	var lines []string
-	for i := range inst.Catalog {
-		if inst.Catalog[i].Name != "Bitwarden CLI" {
+	for i := range inst.Current().Entries() {
+		if inst.Current().Entries()[i].Name != "Bitwarden CLI" {
 			continue
 		}
-		for _, rel := range inst.Catalog[i].RelPaths {
+		for _, rel := range inst.Current().Entries()[i].RelPaths {
 			lines = append(lines, `[watch "/root/`+rel+`"]`, "need_encryption: false")
 		}
-		for path := range inst.Catalog[i].Whitelist {
+		for path := range inst.Current().Entries()[i].Whitelist {
 			if p := strings.ReplaceAll(path, "%HOME%", "/root"); !strings.Contains(p, "*") {
 				if code, _ := s.exec(c, []string{"test", "-x", p}); code == 0 {
 					lines = append(lines, `"`+p+`"`)

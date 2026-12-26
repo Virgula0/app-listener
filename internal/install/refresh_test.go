@@ -87,7 +87,7 @@ func TestRefreshCatalogLiveEmptyIgnoresScriptLines(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, Scan: empty})
 		return text, err
 	}
@@ -128,7 +128,7 @@ func TestRefreshCatalogReportsVersionBump(t *testing.T) {
 	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
 		return expand(), false, nil
 	}
-	text, changes, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+	text, changes, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, Scan: plain})
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestRefreshCatalogKeepsSymlinkLineNotTarget(t *testing.T) {
 		return expand(), false, nil
 	}
 	refresh := func() (string, []SectionChange) {
-		text, changes, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		text, changes, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
 		if err != nil {
 			t.Fatal(err)
@@ -208,7 +208,7 @@ func TestRefreshCatalogUserSectionsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = RefreshCatalog(conf, cfg, nil, RefreshOptions{Live: true})
+	_, _, err = Current().Refresh(conf, cfg, nil, RefreshOptions{Live: true})
 	if !errors.Is(err, ErrNoCatalogMatch) {
 		t.Fatalf("a config without catalog sections: err = %v, want ErrNoCatalogMatch", err)
 	}
@@ -245,7 +245,7 @@ func TestRefreshCatalogAdmitVetsOnlyNewLines(t *testing.T) {
 		asked = append(asked, b.Path)
 		return false
 	}
-	text, changes, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+	text, changes, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, Scan: plain, Admit: refuse})
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func TestRefreshCatalogDropsScriptLibWriters(t *testing.T) {
 		return expand(), false, nil
 	}
 	for _, keep := range []bool{false, true} {
-		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
 		if err != nil {
 			t.Fatal(err)
@@ -336,7 +336,7 @@ func TestRefreshCatalogPrunesVanishedAppVersionLibLines(t *testing.T) {
 	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
 		return expand(), false, nil
 	}
-	text, changes, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+	text, changes, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ func TestRefreshCatalogPrunesVanishedAppVersionLibLines(t *testing.T) {
 	}
 
 	// The install CLI rebuilds from the catalog and may scan a vault it relocks: it never prunes.
-	text, _, err = RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+	text, _, err = Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, Scan: plain})
 	if err != nil {
 		t.Fatal(err)
@@ -379,7 +379,7 @@ func TestRefreshCatalogKeepsLibLinesOfLockedLookingVault(t *testing.T) {
 	locked := func(_ *daemonconfig.Resource, _ func() []BinaryRule) ([]BinaryRule, bool, error) {
 		return []BinaryRule{{Path: "/bin/sh"}}, true, nil
 	}
-	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+	text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, KeepExisting: true, Scan: locked})
 	if err != nil {
 		t.Fatal(err)
@@ -430,7 +430,7 @@ func TestRefreshCatalogDropsRetiredLines(t *testing.T) {
 		return expand(), false, nil
 	}
 	for _, keep := range []bool{true, false} {
-		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
 		if err != nil {
 			t.Fatal(err)
@@ -476,7 +476,7 @@ func TestRefreshCatalogDropsCrashReporters(t *testing.T) {
 		return expand(), false, nil
 	}
 	for _, keep := range []bool{true, false} {
-		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
 		if err != nil {
 			t.Fatal(err)
@@ -554,7 +554,7 @@ func TestRefreshCatalogScopesDiscordCrashpadHandler(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+		text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
 		if err != nil {
 			t.Fatalf("KeepExisting=%v: %v", keep, err)
@@ -573,7 +573,7 @@ func TestRefreshCatalogScopesDiscordCrashpadHandler(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		again, _, err := RefreshCatalog(text, cfg2, []User{{Name: "u", Home: home}},
+		again, _, err := Current().Refresh(text, cfg2, []User{{Name: "u", Home: home}},
 			RefreshOptions{Live: true, KeepExisting: keep, Scan: plain})
 		if err != nil || again != text {
 			t.Errorf("KeepExisting=%v: second refresh err=%v changed\n%s\ninto\n%s", keep, err, text, again)
@@ -593,7 +593,7 @@ func TestRefreshCatalogScopedLineNeedsWatchPathAndAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, _, err := RefreshCatalog(unscoped, cfg, []User{{Name: "u", Home: home}},
+	text, _, err := Current().Refresh(unscoped, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
 	if err != nil {
 		t.Fatal(err)
@@ -607,7 +607,7 @@ func TestRefreshCatalogScopedLineNeedsWatchPathAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse := func(_ User, b BinaryRule) bool { return filepath.Base(b.Path) != "chrome_crashpad_handler" }
-	text, _, err = RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}},
+	text, _, err = Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}},
 		RefreshOptions{Live: true, KeepExisting: true, Scan: plain, Admit: refuse})
 	if err != nil {
 		t.Fatal(err)
@@ -622,14 +622,17 @@ func TestRefreshCatalogScopedLineNeedsWatchPathAndAdmission(t *testing.T) {
 // paths a test can't make).
 func wholeTreeEntry(t *testing.T) {
 	t.Helper()
-	saved := Catalog
-	Catalog = append(slices.Clone(Catalog), CandidateDir{Name: "Whole-tree test app",
+	cat, err := NewCatalog(append(slices.Clone(Current().Entries()), CandidateDir{ID: "whole-app", Name: "Whole-tree test app",
 		RelPaths:  []string{".config/WholeApp"},
 		Whitelist: map[string][]string{"%HOME%/opt/wholeapp/wholeapp": nil},
 		ScopedWhitelist: map[string]map[string][]string{
 			".config/WholeApp/Crashpad": {"%HOME%/opt/wholeapp/chrome_crashpad_handler": nil},
-		}})
-	t.Cleanup(func() { Catalog = saved })
+		}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := Use(cat)
+	t.Cleanup(func() { Use(saved) })
 }
 
 func wholeTreeVault(t *testing.T, handlerLine bool) (home, conf, app, handler, prof, crashpad string) {
@@ -670,7 +673,7 @@ func TestRefreshCatalogScopesWholeTreeCrashpadHandler(t *testing.T) {
 			t.Fatal(err)
 		}
 		users := []User{{Name: "u", Home: home}}
-		text, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+		text, _, err := Current().Refresh(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
 		if err != nil {
 			t.Fatalf("legacy=%v: %v", legacy, err)
 		}
@@ -690,7 +693,7 @@ func TestRefreshCatalogScopesWholeTreeCrashpadHandler(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		again, _, err := RefreshCatalog(text, cfg2, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+		again, _, err := Current().Refresh(text, cfg2, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
 		if err != nil || again != text {
 			t.Errorf("legacy=%v: second refresh err=%v changed\n%s\ninto\n%s", legacy, err, text, again)
 		}
@@ -709,7 +712,7 @@ func TestRefreshCatalogWholeTreeScopeNeedsItsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Live: true, Scan: plain})
+	text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Live: true, Scan: plain})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +756,7 @@ func TestRefreshCatalogKeepsReadableOfRelockedVault(t *testing.T) {
 		fresh := expand()
 		return fresh, true, os.Rename(root, s) // the locked view: no plaintext name resolves
 	}
-	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: relocking})
+	text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: relocking})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +773,7 @@ func TestRefreshCatalogKeepsReadableOfRelockedVault(t *testing.T) {
 	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
 		return expand(), true, nil
 	}
-	text, _, err = RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: plain})
+	text, _, err = Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Scan: plain})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +801,7 @@ func TestRefreshCatalogOrderStable(t *testing.T) {
 		}
 	}
 	users := []User{{Name: "u", Home: home}}
-	entry, user := ResolveCatalogEntry(root, users)
+	entry, user := Current().ResolveEntry(root, users)
 	if entry == nil {
 		t.Fatal("setup: no catalog entry for Steam's config")
 	}
@@ -816,11 +819,11 @@ func TestRefreshCatalogOrderStable(t *testing.T) {
 	plain := func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
 		return expand(), false, nil
 	}
-	cli, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Scan: plain})
+	cli, _, err := Current().Refresh(conf, cfg, users, RefreshOptions{Scan: plain})
 	if err != nil {
 		t.Fatal(err)
 	}
-	daemon, _, err := RefreshCatalog(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
+	daemon, _, err := Current().Refresh(conf, cfg, users, RefreshOptions{Live: true, KeepExisting: true, Scan: plain})
 	if err != nil {
 		t.Fatal(err)
 	}

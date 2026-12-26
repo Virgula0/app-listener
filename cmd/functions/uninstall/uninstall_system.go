@@ -61,7 +61,7 @@ func revertSystemFiles(keepGUI bool) error {
 		removed++
 	}
 
-	if err := systemd.SyncServices(nil); err != nil {
+	if err := systemd.SyncServices(inst.Current(), nil); err != nil {
 		return err
 	}
 	dropped, err := removeSessionHooks()

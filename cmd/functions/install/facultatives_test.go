@@ -192,10 +192,13 @@ func TestListFacultativesOffersBrowserPolicy(t *testing.T) {
 
 func TestAskBunTmpdirUsersAsksOnlyForWhatIsMissing(t *testing.T) {
 	u := facultativeUser(t)
-	prev := inst.Catalog
-	t.Cleanup(func() { inst.Catalog = prev })
-	inst.Catalog = append(slices.Clone(prev), inst.CandidateDir{Name: "foo", RelPaths: []string{".foo"},
-		BunLaunchers: []string{"foo"}})
+	cat, err := inst.NewCatalog(append(slices.Clone(inst.Current().Entries()), inst.CandidateDir{ID: "foo", Name: "foo",
+		RelPaths: []string{".foo"}, BunLaunchers: []string{"foo"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := inst.Use(cat)
+	t.Cleanup(func() { inst.Use(prev) })
 	opencode, foo := filepath.Join(u.Home, ".config", "opencode"), filepath.Join(u.Home, ".foo")
 	for _, d := range []string{opencode, foo} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -246,5 +249,12 @@ func TestAskBunTmpdirUsersAsksOnlyForWhatIsMissing(t *testing.T) {
 	}
 	if !bunRedirectCurrent(u, []string{"foo", "opencode"}) {
 		t.Error("the accepted update must wrap both launchers")
+	}
+}
+
+// A missing entry would only stop the policy from being offered, silently.
+func TestClaudePolicyEntryExists(t *testing.T) {
+	if inst.Current().Entry(claudeEntry) == nil {
+		t.Errorf("no catalog entry %q", claudeEntry)
 	}
 }

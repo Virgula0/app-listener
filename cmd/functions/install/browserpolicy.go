@@ -2,6 +2,7 @@ package install
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -14,30 +15,21 @@ import (
 // browserPolicyRoot is where the policy paths start; tests point it elsewhere.
 var browserPolicyRoot = "/"
 
-// entryConfigured reports whether cfg guards the catalog entry name for any of users.
-func entryConfigured(cfg *daemonconfig.Config, users []inst.User, name string) bool {
-	for i := range inst.Catalog {
-		if inst.Catalog[i].Name != name {
-			continue
-		}
-		for j := range users {
-			if bunEntryConfigured(cfg, &inst.Catalog[i], users[j]) {
-				return true
-			}
-		}
-	}
-	return false
+// entryConfigured reports whether cfg guards the catalog entry id for any of users.
+func entryConfigured(cfg *daemonconfig.Config, users []inst.User, id string) bool {
+	e := inst.Current().Entry(id)
+	return e != nil && slices.ContainsFunc(users, func(u inst.User) bool { return bunEntryConfigured(cfg, e, u) })
 }
 
-// entryPresent reports whether the catalog entry name is configured in cfg or found in a user's home.
-func entryPresent(cfg *daemonconfig.Config, users []inst.User, name string) bool {
-	if entryConfigured(cfg, users, name) {
+// entryPresent reports whether the catalog entry id is configured in cfg or found in a user's home.
+func entryPresent(cfg *daemonconfig.Config, users []inst.User, id string) bool {
+	if entryConfigured(cfg, users, id) {
 		return true
 	}
 	for i := range users {
-		cands := inst.Discover(users[i])
+		cands := inst.Current().Discover(users[i])
 		for j := range cands {
-			if cands[j].Entry.Name == name {
+			if cands[j].Entry.ID == id {
 				return true
 			}
 		}

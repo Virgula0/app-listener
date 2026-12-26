@@ -678,7 +678,7 @@ func grantNewBinaries(cfgText string) error {
 	}
 	defer l.Close()
 	lines := binledger.Lines(cfg)
-	for _, m := range inst.Maintainers(cfg, users) {
+	for _, m := range inst.Current().Maintainers(cfg, users) {
 		lines = append(lines, m.Script)
 	}
 	for _, line := range lines {
