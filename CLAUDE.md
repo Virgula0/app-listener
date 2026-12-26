@@ -365,7 +365,7 @@ inotify hints schedule the guards' re-sync (system binaries, admitted live by
 `AllowReplacement`'s system-file rule — only at names root placed, `ebpf.OpenSystemPlaced`:
 every directory and symlink hop root's, outside user homes; a section's `# reviewed:` comments cap what
 it and the refresh may add, `guard.CapReviewed`) or the shared
-`install.RefreshCatalog` plus an in-process reload (home apps; a new match outside the
+`Catalog.Refresh` plus an in-process reload (home apps; a new match outside the
 user's home must be root-placed too, `refreshAdmits`), compare-and-swapped against the config it runs. `selfguards.go` makes the daemon guard its own `/etc/app-listener` config + key +
 `binaries.db` (ledger + password hash). When `edit-protected` has a password configured, `control.go` opens the
 live-edit control socket and `DaemonUseCase.GrantEditAccess` / the guard's
@@ -403,9 +403,13 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
 
 ### Install / lifecycle packages
 
-- `internal/install` — the TUI install wizard and the built-in **catalog** (`catalog.go`)
+- `internal/install` — the TUI install wizard and the built-in **catalog**
   of sensitive directories (SSH, GPG, AI agents, browsers, password stores). The catalog
   narrows watches to the sensitive subtrees so self-updating apps' vault roots stay writable.
+  Its data is YAML in the `catalog/` submodule (`Virgula0/app-listener-catalog`), compiled by
+  `make catalog-dev` to the embedded `embeds/catalog.json`: never edit the JSON, never link a YAML
+  parser here. `DecodeCatalog` refuses the whole catalog on any `catalogcheck.go` failure: what a
+  catalog key must not be able to do belongs there, not in a test. Find entries by id, never by name.
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the
   master key" checks that gate `install`, `uninstall`, `edit-protected`.

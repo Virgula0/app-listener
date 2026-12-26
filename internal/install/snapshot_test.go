@@ -7,18 +7,18 @@ import (
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 )
 
-func TestCatalogIDs(t *testing.T) {
-	seen := map[string]bool{}
-	for _, e := range Current().Entries() {
-		if e.ID == "" || seen[e.ID] {
-			t.Errorf("%s: id %q is empty or taken", e.Name, e.ID)
-		}
-		seen[e.ID] = true
-	}
+// Code that names an entry, or a directory one guards, must find it in the catalog.
+func TestCatalogNamesWhatCodeUses(t *testing.T) {
 	for i := range BrowserPolicies {
-		if Current().Entry(BrowserPolicies[i].Entry) == nil {
-			t.Errorf("%s: no entry %q", BrowserPolicies[i].Browser, BrowserPolicies[i].Entry)
+		if id := BrowserPolicies[i].Entry; !slices.Contains(requiredEntries, id) {
+			t.Errorf("%s: %q is not a required entry", BrowserPolicies[i].Browser, id)
 		}
+	}
+	if e := Current().Entry("ssh-agent-socket"); e == nil || e.RuntimeDir != SSHAgentRuntimeDir {
+		t.Errorf("no entry guards the ssh-agent unit's %s: %+v", SSHAgentRuntimeDir, e)
+	}
+	if e := Current().Entry("gnome-keyring-sockets"); e == nil || e.Whitelist[SecretProvider] == nil {
+		t.Errorf("the Secret Service provider %s can't bind its sockets: %+v", SecretProvider, e)
 	}
 }
 

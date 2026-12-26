@@ -28,12 +28,13 @@ type BrowserPolicy struct {
 	firefox bool
 }
 
-// IDs of the catalog entries BrowserPolicies names.
+// IDs of the catalog entries code finds (requiredEntries).
 const (
-	idFirefox  = "firefox"
-	idChrome   = "chrome"
-	idChromium = "chromium"
-	idBrave    = "brave"
+	idClaudeCode = "claude-code"
+	idFirefox    = "firefox"
+	idChrome     = "chrome"
+	idChromium   = "chromium"
+	idBrave      = "brave"
 )
 
 // BrowserPolicies are the catalog browsers' policies. Firefox reads /etc/firefox/policies before

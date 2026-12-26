@@ -410,7 +410,7 @@ func applyBlockLine(cfg *Config, g *watchGroup, line string, lineNo int) (bool, 
 	case g.narrow:
 		return true, applyNarrowLine(g, line, lineNo)
 	case g.secret != "":
-		m, ok, err := parseSecretMatch(line)
+		m, ok, err := ParseSecretMatch(line)
 		if ok && err == nil {
 			g.secretMatches = append(g.secretMatches, m)
 		} else if err != nil {

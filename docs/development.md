@@ -16,12 +16,30 @@ Contributor-oriented notes (architecture, the BPF verifier budget, test conventi
 | `make test` | Unit tests |
 | `make test-integration` | Docker integration and bypass suite (rootful Docker) |
 | `make lint` | golangci-lint (default and GUI build), then `tools/codecheck`: dead code under every build tag set, unused symbols, duplicate bodies, forwarding wrappers. Accepted hits go in `tools/codecheck/allow.txt` with a reason (run `make generate` first) |
+| `make catalog-dev` | Compile the `catalog/` submodule into the embedded catalog (see [Catalog](#catalog)) |
 | `make vuln` | govulncheck over the module (`GUI=1` scans the GUI build; run `make generate` first) |
 | `make pprof` | Save CPU, heap, allocation and goroutine profiles of a daemon started with `--pprof` |
 | `make clean` | Remove build artifacts |
 
 The eBPF is compiled against the build host's BTF, so builds are native only: build arm64 on an
 arm64 host.
+
+## Catalog
+
+The [catalog](catalog.md) is data. Its YAML source, with the reason for each rule beside it, is
+[`Virgula0/app-listener-catalog`](https://github.com/Virgula0/app-listener-catalog), a git submodule
+at `catalog/`. The binary embeds the compiled copy, `internal/install/embeds/catalog.json`, so only
+changing an entry needs the submodule:
+
+1. `git submodule update --init catalog`
+2. edit `catalog/entries/*.yaml` (or `catalog/sets.yaml`, the lists several entries share)
+3. `make catalog-dev`, then commit the JSON here and the YAML there
+
+The root binary links no YAML parser. When it loads a catalog it checks what no catalog may do
+(`internal/install/catalogcheck.go`) and refuses all of it on any failure: a general tool, Wine or a
+crash reporter on a whitelist, a wildcard in a whitelisted name, an unknown field, event or hook, a
+launch rule the guard would ignore. A script or a systemd unit is never catalog data: an entry names
+a hook compiled into the binary (`internal/install/hooks.go`).
 
 ## Profiling
 

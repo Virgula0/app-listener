@@ -32,7 +32,7 @@ func SecretStoreNotes(cfg *daemonconfig.Config, u User) []string {
 		}
 	}
 	// No ~/.docker note: guarding that directory is not offered (docker discloses config.json on
-	// request, see catalog.go), so there is no guarded file to move registry logins into.
+	// request), so there is no guarded file to move registry logins into.
 	if helpers := gitCredentialHelpers(u); len(helpers) > 0 {
 		notes = append(notes, fmt.Sprintf("git's credential helper (%s) answers `git credential fill` "+
 			"for any of your programs; no file guard changes that", strings.Join(helpers, ", ")))

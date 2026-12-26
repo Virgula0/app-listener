@@ -12,39 +12,44 @@ import (
 // up to '=', see LaunchWordForms). Env instead: a variable whose presence matches. A match marks the
 // launch code-suspect (a tripwire, never a boundary); Warn only logs it.
 type LaunchRule struct {
-	Path  string
-	Words []string
-	Env   string
-	Warn  bool
+	Path  string   `json:"-"`
+	Words []string `json:"words,omitzero"`
+	Env   string   `json:"env,omitzero"`
+	Warn  bool     `json:"warn,omitzero"`
 	// Catalog only (no config syntax). RootOnly: a launch by any uid but 0 matches. Profile: a file
 	// name the browser creates or opens in the profile it runs on; doing so outside every guarded
 	// secret tree marks it for life (guard_trust.bpf.c trust_profile_anchor). Argv0: argv[0]'s
 	// basename, under which a multicall binary runs another program (claude's embedded rg). Keyword:
 	// a config keyword, any case, in the value of a ShortOpts.Line letter (ssh -o UserKnownHostsFile).
-	RootOnly bool
-	Short    *ShortOpts
-	Profile  string
-	Argv0    string
-	Keyword  string
+	RootOnly bool       `json:"root_only,omitzero"`
+	Short    *ShortOpts `json:"short,omitzero"`
+	Profile  string     `json:"profile,omitzero"`
+	Argv0    string     `json:"argv0,omitzero"`
+	Keyword  string     `json:"keyword,omitzero"`
 	// FoldCase: the parser ignores ASCII case in this rule's words (Firefox's flags), so every
 	// spelling matches. EitherDash: a flag word written -x also matches --x and the reverse.
 	// Per rule: one parser can mix them (Firefox's -MOZ_LOG is case-sensitive).
-	FoldCase   bool
-	EitherDash bool
+	FoldCase   bool `json:"fold_case,omitzero"`
+	EitherDash bool `json:"either_dash,omitzero"`
 	// Dial (catalog only, with Env): the variable names a socket the binary hands secrets to (ssh's
 	// SSH_AUTH_SOCK). A value no allowed one matches doesn't mark the launch: the guard judges that
 	// process's dial to it as an agent's, which must reach a guarded socket (env_dial.h).
-	Dial bool
+	Dial bool `json:"dial,omitzero"`
 	// OwnMounts (catalog only): not a rule but an exemption. The app runs in a container it builds
 	// itself, so a mount namespace a user made doesn't mark its launch.
-	OwnMounts bool
+	OwnMounts bool `json:"-"`
 }
 
 // ShortOpts (catalog only): getopt letters refused anywhere in an option cluster before one of
 // Args, the letters taking the rest of it as their value. With: a Deny letter is refused only in a
 // launch whose clusters also hold one of these, in either order. Line: Args letters whose value
 // is a config line, judged by the binary's Keyword rules.
-type ShortOpts struct{ Deny, Args, With, Line string }
+type ShortOpts struct {
+	Deny string `json:"deny"`
+	Args string `json:"args"`
+	With string `json:"with,omitzero"`
+	Line string `json:"line,omitzero"`
+}
 
 // MaxLaunchRuleWords, MaxLaunchWordLen, MaxLaunchRules, MaxAllowEnvLen and MaxArgv0Len bound rules
 // to the kernel's (guard_trust.bpf.c ARGV_WORDS, LAUNCH_KEY with its NUL, ARGV_RULES argv rules per

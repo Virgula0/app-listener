@@ -3,7 +3,7 @@
 ## The catalog
 
 The install wizard doesn't ask you to know where every app keeps its secrets. It ships a built-in
-catalog (`internal/install/catalog.go`) of sensitive directories with a ready-made whitelist for
+catalog ([its source](https://github.com/Virgula0/app-listener-catalog)) of sensitive directories with a ready-made whitelist for
 each, and offers the ones that exist on your host. It covers, among others:
 
 - **Keys and credentials:** SSH, GnuPG (and the `ssh-agent`, gcr `ssh` and `gpg-agent` sockets in

@@ -13,6 +13,7 @@ import (
 // one (Current) and hands it to every consumer, so what it grants and the launch rules, reserved
 // names and hooks restricting that always come from the same version.
 type Catalog struct {
+	version string // empty for one made by NewCatalog
 	entries []CandidateDir
 	// launchRules indexes every entry's LaunchRules by basename.
 	launchRules map[string][]daemonconfig.LaunchRule
@@ -44,9 +45,9 @@ func NewCatalog(entries []CandidateDir) (*Catalog, error) {
 }
 
 var current = func() *atomic.Pointer[Catalog] {
-	c, err := NewCatalog(builtinEntries)
+	c, err := embeddedCatalog()
 	if err != nil {
-		panic(err) // compiled in, so a build bug: TestCatalogIDs
+		panic(err) // compiled in, so a build bug: every test of the package fails
 	}
 	var p atomic.Pointer[Catalog]
 	p.Store(c)
@@ -58,6 +59,9 @@ func Current() *Catalog { return current.Load() }
 
 // Use makes c the process's catalog and returns the one it replaces.
 func Use(c *Catalog) (previous *Catalog) { return current.Swap(c) }
+
+// Version is the catalog's version, MAJOR its format.
+func (c *Catalog) Version() string { return c.version }
 
 // Entries are the catalog's entries, in order: read-only, shared by every caller.
 func (c *Catalog) Entries() []CandidateDir { return c.entries }

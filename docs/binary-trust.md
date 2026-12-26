@@ -210,7 +210,7 @@ Some whitelisted CLIs print or spend their secret when asked. The launch scan al
 whitelisted binary with launch rules, and a match marks the process the same way. Its denials
 name the binary, who ran it and the word that matched:
 `TRUST DENIED  op=ARGV  comm=... commFullPath=<its exe>  parentFullPath=<who ran it> ... path=<the secret>  word=<the word>`.
-From the catalog (each entry's `LaunchRules` in `internal/install/catalog.go`), by the whitelisted
+From the catalog (each entry's `launch_rules`, see [Catalog](development.md#catalog)), by the whitelisted
 file's name, in every section that whitelists a file of that name, and on a new install the daemon
 admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
 
