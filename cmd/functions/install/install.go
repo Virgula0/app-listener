@@ -197,7 +197,9 @@ func runWizard() error {
 
 	wizard.Stage("Encrypting")
 	vault := fscrypt.New()
-	cfgText, err = secureResources(vault, cfgText, cfg)
+	var paused systemd.ServicePause
+	defer paused.Resume()
+	cfgText, err = secureResources(vault, cfgText, cfg, &paused)
 	if err != nil {
 		return err
 	}
@@ -219,10 +221,8 @@ func runWizard() error {
 	if err := deploy(cfgText, sshUsers, bunUsers, editPassword); err != nil {
 		return err
 	}
-	if err := offerClaudePolicy(cfg); err != nil {
-		return err
-	}
-	if err := offerBrowserPolicies(cfg); err != nil {
+	paused.Resume() // now: the prompts below wait for the user
+	if err := offerPolicies(cfg); err != nil {
 		return err
 	}
 
@@ -386,6 +386,14 @@ func applyLiveRefresh(changed bool) error {
 		return nil
 	}
 	return deliverReload(true)
+}
+
+// offerPolicies asks for the app policies cfg's sections make useful.
+func offerPolicies(cfg *daemonconfig.Config) error {
+	if err := offerClaudePolicy(cfg); err != nil {
+		return err
+	}
+	return offerBrowserPolicies(cfg)
 }
 
 // prepareInstallation deploys the binary if missing (copying the running executable, never
@@ -591,8 +599,9 @@ func selectAndEditConfig() (string, *daemonconfig.Config, error) {
 
 // secureResources verifies encryption state (fatal: encrypted dir declared need_encryption: false,
 // or master-key mismatch), asks only unencrypted need_encryption: true dirs and migrates them; the
-// text reflects decisions.
-func secureResources(vault *fscrypt.Vault, cfgText string, cfg *daemonconfig.Config) (string, error) {
+// text reflects decisions. The services using a migrated dir are left in paused.
+func secureResources(vault *fscrypt.Vault, cfgText string, cfg *daemonconfig.Config,
+	paused *systemd.ServicePause) (string, error) {
 	if err := verifyEncryptionState(vault, cfg); err != nil {
 		return "", err
 	}
@@ -601,6 +610,9 @@ func secureResources(vault *fscrypt.Vault, cfgText string, cfg *daemonconfig.Con
 	}
 	updated, toEncrypt, err := askEncryption(vault, cfgText, cfg)
 	if err != nil {
+		return "", err
+	}
+	if err := paused.Stop(toEncrypt...); err != nil {
 		return "", err
 	}
 	if err := encryptDirectories(vault, toEncrypt); err != nil {

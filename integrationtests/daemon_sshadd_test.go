@@ -309,7 +309,7 @@ func (s *IntegrationSuite) sshUsernsConfigInclude(c testcontainers.Container, as
 func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
 		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends openssh-client " +

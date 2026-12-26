@@ -62,7 +62,7 @@ func (s *IntegrationSuite) TestDaemon_Ledger_BinaryReplacedWhileStoppedRefusedUn
 	defer c.Terminate(s.ctx)
 	s.exec(c, []string{"mkdir", "-p", "/exploits"})
 	s.copySwapFixtures(c)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		secret  = "/protected/secret"
@@ -138,7 +138,7 @@ need_encryption: false
 func (s *IntegrationSuite) TestDaemon_Ledger_GlobMatchPlantedWhileStoppedRefused() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 	s.startRefreshDaemon(c)
 
 	updated := s.installDiscordVersion(c, "0.0.2")
@@ -176,7 +176,7 @@ func (s *IntegrationSuite) TestDaemon_SharedHash_InPlaceRewriteDemotesEveryResou
 	defer c.Terminate(s.ctx)
 	s.exec(c, []string{"mkdir", "-p", "/exploits"})
 	s.copySwapFixtures(c)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const bin = "/opt/shared/reader"
 	secrets := []string{"/p1/secret", "/p2/secret"}
@@ -234,7 +234,7 @@ func (s *IntegrationSuite) TestDaemon_HashCache_RestartReusesAndStoppedRewriteMi
 	defer c.Terminate(s.ctx)
 	s.exec(c, []string{"mkdir", "-p", "/exploits"})
 	s.copySwapFixtures(c)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const bin, overlayBin = "/mnt/img/bin/app", "/opt/overlay/app"
 	// -I 256: ext4 keeps a birth time only in large inodes. A user-owned dir: a root-placed binary is
@@ -293,7 +293,7 @@ func (s *IntegrationSuite) TestDaemon_Ledger_TrustThroughTheBackend() {
 	defer c.Terminate(s.ctx)
 	s.exec(c, []string{"mkdir", "-p", "/exploits"})
 	s.copySwapFixtures(c)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const (
 		secret = "/protected/secret"

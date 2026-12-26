@@ -172,6 +172,62 @@ func (s *IntegrationSuite) TestDaemon_CatalogRefresh_NonWriterPlantAdmitsNothing
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
+// Steam's container runtime (issue #142): the new version appears two glob levels below the fixed
+// path, inside a directory that existed when the daemon started. The updater's is admitted with no
+// restart and no trust prompt; a non-writer can't put one there.
+func (s *IntegrationSuite) TestDaemon_CatalogRefresh_SecondGlobLevelAdmittedLive() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const (
+		steamDir = "/root/.local/share/Steam"
+		client   = steamDir + "/ubuntu12_32/steam"
+		runtimes = steamDir + "/steamrt64/pv-runtime/steam-runtime-steamrt"
+		secret   = steamDir + "/config/loginusers.vdf"
+	)
+	lsof := func(v string) string { return runtimes + "/steamrt3c_platform_" + v + "/files/libexec/lsof" }
+	read := func(bin string) string {
+		_, out := s.exec(c, []string{"sh", "-c", bin + " -c 'read l < " + secret + "; echo \"STOLEN|$l\"' 2>&1"})
+		return out
+	}
+	s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener " + steamDir + "/config $(dirname " + client + ") $(dirname " +
+		lsof("1") + ") && cp /usr/bin/perl " + client + " && cp /usr/bin/dash " + lsof("1") + " && printf '" +
+		refreshMarker + "' > " + secret})
+	s.startDaemon(c, `[watch `+steamDir+`/config]
+need_encryption: false
+`+client+`
+`+lsof("1"))
+	conf := s.awaitConf(c, `lib_dir "`+steamDir+`/steamrt64"`, true, 30*time.Second)
+	s.Require().Containsf(conf, `lib_dir "`+steamDir+`/steamrt64"`, "the startup refresh must adopt the runtime dir; log:\n%s",
+		s.readDaemonLog(c))
+	s.Require().Contains(read(lsof("1")), "STOLEN|"+refreshMarker, "baseline")
+
+	_, out := s.exec(c, []string{"sh", "-c", "mkdir -p $(dirname " + lsof("9") + ") && cp /usr/bin/dash " + lsof("9") +
+		"; ls " + lsof("9") + " 2>&1"})
+	s.Require().Containsf(out, "No such file", "a non-writer planted a runtime: %s", out)
+
+	code, out := s.exec(c, []string{client, "-e", `my $d = "` + runtimes + `/steamrt3c_platform_2";
+for ("", "/files", "/files/libexec") { mkdir "$d$_" or die "mkdir $!\n"; }
+open(I, "<", "/usr/bin/dash") or die "read $!\n"; binmode I;
+open(O, ">", "` + lsof("2") + `") or die "create $!\n"; binmode O;
+{ local $/; print O <I>; } close O or die "close $!\n";
+chmod 0755, "` + lsof("2") + `" or die "chmod $!\n"; print "UPDATED\n"`})
+	s.Require().Truef(code == 0 && strings.Contains(out, "UPDATED"), "the client must install its runtime: %s", out)
+
+	conf = s.awaitConf(c, lsof("2"), true, 45*time.Second)
+	s.Require().Containsf(conf, lsof("2"), "the new runtime's lsof never reached daemon.conf; log:\n%s", s.readDaemonLog(c))
+	var got string
+	for dl := time.Now().Add(20 * time.Second); time.Now().Before(dl); time.Sleep(500 * time.Millisecond) {
+		if got = read(lsof("2")); strings.Contains(got, refreshMarker) {
+			break
+		}
+	}
+	s.Require().Containsf(got, "STOLEN|"+refreshMarker, "the new runtime's lsof was not admitted; log:\n%s", s.readDaemonLog(c))
+	s.Require().NotContains(s.readDaemonLog(c), "binary-unconfirmed", "the updater's version must need no trust")
+	s.Require().NotContains(conf, "steamrt3c_platform_9", "nothing planted may be listed")
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
 // Filling the glob root with directories costs rescans, not a stalled daemon: the client's real
 // update is still admitted.
 func (s *IntegrationSuite) TestDaemon_CatalogRefresh_DirectoryFloodDoesNotStall() {
