@@ -69,7 +69,7 @@ folder picker picks the folder shown. The path field above takes a typed absolut
 | Forensics | `forensics analyze`, `findings ls`, `verdict`, `suggest`, `report finding` / `report dataset` and `model`: investigate the daemon's findings, train and load models. Datasets are started and removed from the command line. |
 | Update | `update`, from the stable or the pre-release channel. |
 | Install | `install`: the wizard and its subcommands. |
-| Daemon | `systemctl start` / `stop app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
+| Daemon | Start or stop `app-listener-daemon`, with the unit's state and journal, and `daemon logs`: the journal, filtered, copied, exported or cleared. A stop waits while an app keeps files open in an encrypted folder: the run log names that app ([details](daemon.md#shutdown-and-crashes)). |
 
 ## Files
 
@@ -497,12 +497,13 @@ running (see [facultatives](installation.md#facultatives)).
 ## Daemon
 
 The Daemon page, under Install in the sidebar, starts and stops the installed unit
-(`app-listener-daemon`) with `systemctl`. It shows whether the unit is installed, its state
+(`app-listener-daemon`) through systemd. It shows whether the unit is installed, its state
 (systemd's `ActiveState` and `SubState`, re-read every two seconds while the page is open) and
 whether it starts at boot. The page never enables or disables the unit: the installer enables it.
 
-**Start** runs `systemctl start`, which returns once the daemon is ready: every guard attached
-before any encrypted folder is unlocked. **Stop** asks first, runs `systemctl stop` (the guards
+**Start** starts the unit and returns once the daemon is ready: every guard attached
+before any encrypted folder is unlocked. **Stop** asks first, naming any
+[service that stops with the daemon](daemon.md#services-that-live-in-a-vault), then stops the unit (the guards
 stay attached until every folder is locked again), then checks that every encrypted folder of the
 installed config is locked, as the installer does. Both switch to a run view: the progress bar
 follows the unit's `SubState` (it never advances on time alone), and the log shows the unit's

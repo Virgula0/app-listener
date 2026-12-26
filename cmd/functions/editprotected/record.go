@@ -8,6 +8,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/recorder"
+	"github.com/Virgula0/app-listener/internal/systemd"
 )
 
 // socketStore is recorder.Store over the control socket: one authenticated connection per call,
@@ -154,6 +155,11 @@ func (f *recordFlow) apply(progress recorder.ProgressFunc) (*recorder.Outcome, e
 	}
 	if f.outcome != nil {
 		return nil, errors.New("this recording was already applied")
+	}
+	var paused systemd.ServicePause
+	defer paused.Resume()
+	if err := paused.Stop(f.plan.Encrypt...); err != nil {
+		return nil, err
 	}
 	out, err := recorder.Apply(f.store, f.plan, progress)
 	if err != nil {

@@ -25,9 +25,11 @@ func runDiffCatalog() error {
 	if err := protected.RequireDaemonStopped(); err != nil {
 		return err
 	}
+	var paused systemd.ServicePause
+	defer paused.Resume() // after the daemon's start, which unlocks their folder
 	prevCfg, mergedText, mergedCfg, proceed, err := collectDiffAdditions()
 	if err == nil && proceed {
-		err = applyDiffAdditions(prevCfg, mergedText, mergedCfg)
+		err = applyDiffAdditions(prevCfg, mergedText, mergedCfg, &paused)
 	}
 	if err != nil {
 		return err
@@ -100,7 +102,8 @@ func collectDiffAdditions() (prevCfg *daemonconfig.Config, mergedText string, me
 
 // applyDiffAdditions runs the encrypt + deploy half on the merged config, with the daemon stopped
 // (runDiffCatalog): an abort before deploy leaves daemon.conf untouched.
-func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedCfg *daemonconfig.Config) error {
+func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedCfg *daemonconfig.Config,
+	paused *systemd.ServicePause) error {
 	if err := ensureMasterKey(); err != nil {
 		return err
 	}
@@ -122,7 +125,7 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if err != nil {
 		return err
 	}
-	securedText, err := secureResources(fscrypt.New(), mergedText, mergedCfg)
+	securedText, err := secureResources(fscrypt.New(), mergedText, mergedCfg, paused)
 	if err != nil {
 		return err
 	}
@@ -131,10 +134,7 @@ func applyDiffAdditions(prevCfg *daemonconfig.Config, mergedText string, mergedC
 	if _, err := deployFiles(securedText, sshUsers, bunUsers, ""); err != nil {
 		return err
 	}
-	if err := offerClaudePolicy(added); err != nil {
-		return err
-	}
-	if err := offerBrowserPolicies(added); err != nil {
+	if err := offerPolicies(added); err != nil {
 		return err
 	}
 	if err := cleanOrphanedFscrypt(mergedCfg); err != nil {

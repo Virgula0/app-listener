@@ -651,7 +651,7 @@ func (s *IntegrationSuite) TestForensics_SuggestedRuleDenies() {
 			"printf 'STOLEN|"+marker+"\\n' > "+secret+" && cp "+replayHelper+" "+
 			thief+" && cp "+replayHelper+" "+keeper)
 	defer c.Terminate(s.ctx)
-	s.installFakeSystemctl(c) // `install catalog refresh --live` asks it whether the daemon runs
+	s.installFakeSystemd(c) // `install catalog refresh --live` asks it whether the daemon runs
 	s.requireDistinctExes(c, thief, keeper)
 	reads := func(bin string) string {
 		_, out := s.exec(c, []string{"sh", "-c", bin + " show " + secret + " 2>&1"})

@@ -1508,15 +1508,18 @@ func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
 	}
 }
 
-// Electron apps abort when their crash handler can't open its --database (<userData>/Crashpad):
-// each VS Code family entry scopes its handler to that subtree alone, never its whole location.
-func TestCatalogVSCodeFamilyScopesCrashpadHandler(t *testing.T) {
+// Chromium-based apps abort when their crash handler can't open its --database: each entry guarding a
+// whole profile scopes its handler to that subtree alone, never its whole location.
+func TestCatalogScopesCrashpadHandler(t *testing.T) {
 	want := map[string][]string{
 		"VS Code config":          {".config/Code/Crashpad"},
 		"VS Code Insiders config": {".config/Code - Insiders/Crashpad"},
 		"VSCodium config":         {".config/VSCodium/Crashpad"},
 		"Antigravity":             {".config/Antigravity/Crashpad", ".config/antigravity/Crashpad"},
 		"Antigravity IDE":         {".config/Antigravity IDE/Crashpad"},
+		"Google Chrome profile":   {".config/google-chrome/Crash Reports"},
+		"Chromium profile":        {".config/chromium/Crash Reports"},
+		"Brave profile":           {".config/BraveSoftware/Brave-Browser/Crash Reports"},
 	}
 	for _, entry := range Catalog {
 		rels, ok := want[entry.Name]

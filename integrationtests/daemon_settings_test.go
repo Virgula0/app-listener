@@ -14,7 +14,7 @@ func (s *IntegrationSuite) TestDaemon_Settings_MaxInodesFloorAndOccupancyWarning
 	defer c.Terminate(s.ctx)
 	s.exec(c, []string{"mkdir", "-p", "/exploits"})
 	s.copySwapFixtures(c)
-	s.installFakeSystemctl(c)
+	s.installFakeSystemd(c)
 
 	const reader = "/opt/settings/reader"
 	// 26,000 files: past 75% of the 32,768-row floor, within it.

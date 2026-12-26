@@ -18,6 +18,7 @@ import (
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	"github.com/Virgula0/app-listener/internal/protected"
+	"github.com/Virgula0/app-listener/internal/systemdbus"
 )
 
 const (
@@ -67,8 +68,8 @@ func LegacyCatalogRefreshFiles() []string {
 func RemoveLegacyCatalogRefresh() error {
 	unit := filepath.Join(SystemdDir, CatalogRefreshServiceName+".service")
 	if _, err := os.Lstat(unit); err == nil {
-		if err := RunCmd("systemctl", "disable", CatalogRefreshServiceName); err != nil {
-			log.Warnf("systemctl disable %s failed: %v", CatalogRefreshServiceName, err)
+		if err := systemdbus.Disable(CatalogRefreshServiceName); err != nil {
+			log.Warnf("%v", err)
 		}
 	}
 	return removeLegacy(LegacyCatalogRefreshFiles())
@@ -95,18 +96,18 @@ func removeLegacy(paths []string) error {
 	return nil
 }
 
-const (
-	daemonEnabledState = "enabled"
-	daemonActiveState  = "active"
-)
+const daemonEnabledState = "enabled"
 
 // StopDaemonIfRunning cleanly stops an active unit (the caller re-enables it) and fatally refuses
 // daemons running outside systemd; afterwards the installed config's resources are verified locked.
 func StopDaemonIfRunning() error {
-	if strings.TrimSpace(SystemctlOutput("is-active", DaemonServiceName)) == daemonActiveState {
+	if IsDaemonActive() {
 		log.Infof("daemon is running under systemd: stopping it ...")
-		if err := RunCmd("systemctl", "stop", "--no-block", DaemonServiceName); err != nil {
-			return fmt.Errorf("stopping %s: %w", DaemonServiceName, err)
+		if with := ServicesStoppedWithDaemon(); len(with) > 0 {
+			log.Infof("%s use(s) a protected folder: stopped with the daemon, started again with it", strings.Join(with, ", "))
+		}
+		if err := systemdbus.StopNoWait(DaemonServiceName); err != nil {
+			return err
 		}
 		if err := waitDaemonStopped(func() string { active, _ := DaemonUnitState(); return active },
 			func() (*protected.LockdownStatus, error) {
@@ -193,47 +194,43 @@ func RunCmd(prog string, args ...string) error {
 }
 
 // UserCtl runs systemctl on user's own service manager (systemctl --user --machine=<user>@), which
-// fails when the user has no running session.
+// fails when the user has no running session. A process, not systemdbus: that manager's socket and
+// its answers are the user's, not for root to parse.
 func UserCtl(user string, args ...string) error {
 	return RunCmd("systemctl", append([]string{"--user", "--machine=" + user + "@"}, args...)...)
 }
 
-// SystemctlOutput runs a read-only systemctl query (trimmed, "" on failure).
-func SystemctlOutput(args ...string) string {
-	cmd := exec.CommandContext(context.Background(), "systemctl", args...)
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return string(out)
-}
-
 // IsDaemonActive reports whether the unit is active (running daemon: vaults unlocked, guards
-// attached; vs stopped).
+// attached; vs stopped). False when systemd can't say: what needs a stopped daemon also scans /proc
+// (protected.FindDaemonProcesses).
 func IsDaemonActive() bool {
-	return strings.TrimSpace(SystemctlOutput("is-active", DaemonServiceName)) == daemonActiveState
+	active, _ := DaemonUnitState()
+	return protected.UnitRuns(active)
 }
 
 // IsDaemonEnabled reports whether the unit starts at boot.
 func IsDaemonEnabled() bool {
-	return strings.TrimSpace(SystemctlOutput("is-enabled", DaemonServiceName)) == daemonEnabledState
+	return daemonFileState() == daemonEnabledState
+}
+
+func daemonFileState() string {
+	state, err := systemdbus.UnitFileState(DaemonServiceName)
+	if err != nil {
+		log.Debugf("%v", err)
+	}
+	return state
 }
 
 // DaemonUnitState is the daemon unit's systemd ActiveState and SubState ("" when unknown).
 func DaemonUnitState() (active, sub string) {
-	for line := range strings.Lines(SystemctlOutput("show", "-p", "ActiveState", "-p", "SubState", DaemonServiceName)) {
-		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
-		switch k {
-		case "ActiveState":
-			active = v
-		case "SubState":
-			sub = v
-		}
+	active, sub, err := systemdbus.UnitState(DaemonServiceName)
+	if err != nil {
+		log.Debugf("%v", err)
 	}
 	return active, sub
 }
 
-// StartDaemon starts the daemon unit (Type=notify: systemctl returns once the guards are attached and
+// StartDaemon starts the daemon unit (Type=notify: its job ends once the guards are attached and
 // the vaults unlocked) and verifies it is active. A daemon outside systemd is refused.
 func StartDaemon() error {
 	if IsDaemonActive() {
@@ -248,8 +245,8 @@ func StartDaemon() error {
 		return fmt.Errorf("the daemon is running outside systemd (pid(s) %v): stop it first, e.g. kill %d", pids, pids[0])
 	}
 	log.Infof("starting %s ...", DaemonServiceName)
-	if err := RunCmd("systemctl", "start", DaemonServiceName); err != nil {
-		return fmt.Errorf("systemctl start %s: %w — inspect with: journalctl -u %s -e", DaemonServiceName, err, DaemonServiceName)
+	if err := systemdbus.Start(DaemonServiceName); err != nil {
+		return fmt.Errorf("%w — inspect with: journalctl -u %s -e", err, DaemonServiceName)
 	}
 	if !IsDaemonActive() {
 		return fmt.Errorf("daemon is not running after start — inspect with: journalctl -u %s -e", DaemonServiceName)
@@ -264,7 +261,7 @@ func ReloadDaemonIfActive() error {
 	if !IsDaemonActive() {
 		return nil
 	}
-	return RunCmd("systemctl", "reload", DaemonServiceName)
+	return systemdbus.Reload(DaemonServiceName)
 }
 
 // EnableAndVerify brings the daemon to enabled-and-running from any state: a changed config on a
@@ -273,43 +270,44 @@ func EnableAndVerify(configChanged bool) error {
 	if err := writeDropIns(); err != nil {
 		return err
 	}
-	if err := RunCmd("systemctl", "daemon-reload"); err != nil {
-		return fmt.Errorf("systemctl daemon-reload: %w", err)
+	if err := systemdbus.DaemonReload(); err != nil {
+		return err
 	}
+	syncInstalledServices()
 
-	active := strings.TrimSpace(SystemctlOutput("is-active", DaemonServiceName))
+	running := IsDaemonActive()
 	switch {
-	case active == daemonActiveState && configChanged:
+	case running && configChanged:
 		log.Infof("daemon is running with a changed config: reloading (SIGHUP) ...")
-		if err := RunCmd("systemctl", "reload", DaemonServiceName); err != nil {
-			log.Warnf("systemctl reload failed (%v): restarting instead", err)
-			if err := RunCmd("systemctl", "restart", DaemonServiceName); err != nil {
-				return fmt.Errorf("systemctl restart %s: %w", DaemonServiceName, err)
+		if err := systemdbus.Reload(DaemonServiceName); err != nil {
+			log.Warnf("%v: restarting instead", err)
+			if err := systemdbus.Restart(DaemonServiceName); err != nil {
+				return err
 			}
 		}
 		log.Infof("daemon reloaded with the new config")
-	case active != daemonActiveState:
+	case !running:
 		log.Infof("daemon is not running: starting ...")
-		if err := RunCmd("systemctl", "start", DaemonServiceName); err != nil {
-			return fmt.Errorf("systemctl start %s: %w — inspect with: journalctl -u %s -e", DaemonServiceName, err, DaemonServiceName)
+		if err := systemdbus.Start(DaemonServiceName); err != nil {
+			return fmt.Errorf("%w — inspect with: journalctl -u %s -e", err, DaemonServiceName)
 		}
 	}
 
-	enabled := strings.TrimSpace(SystemctlOutput("is-enabled", DaemonServiceName))
+	enabled := daemonFileState()
 	if enabled != daemonEnabledState {
 		log.Infof("daemon is %q: enabling across reboots ...", enabled)
-		if err := RunCmd("systemctl", "enable", DaemonServiceName); err != nil {
-			return fmt.Errorf("systemctl enable %s: %w", DaemonServiceName, err)
+		if err := systemdbus.Enable(DaemonServiceName); err != nil {
+			return err
 		}
 	}
-	enabled = strings.TrimSpace(SystemctlOutput("is-enabled", DaemonServiceName))
+	enabled = daemonFileState()
 	if enabled != daemonEnabledState {
 		return fmt.Errorf("daemon is not enabled across reboots (is-enabled: %q)", enabled)
 	}
 	log.Infof("daemon is enabled across reboots (%s)", enabled)
 
-	active = strings.TrimSpace(SystemctlOutput("is-active", DaemonServiceName))
-	if active != daemonActiveState {
+	active, _ := DaemonUnitState()
+	if !protected.UnitRuns(active) {
 		return fmt.Errorf("daemon is not running (is-active: %q) — inspect with: journalctl -u %s -e", active, DaemonServiceName)
 	}
 	log.Infof("daemon is running (%s)", active)
@@ -510,5 +508,5 @@ func DeployInstalledBinaryNoRestart(srcPath string, unit []byte) error {
 			return err
 		}
 	}
-	return RunCmd("systemctl", "daemon-reload")
+	return systemdbus.DaemonReload()
 }

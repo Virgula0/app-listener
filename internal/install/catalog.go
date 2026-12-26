@@ -58,6 +58,8 @@ type CandidateDir struct {
 	// EV1,EV2"); matched by inode. Keep it minimal: each entry is a potential privilege-escalation
 	// path while the directory is unlocked. Shared (union) across an entry's RelPaths.
 	Whitelist map[string][]string
+	// Services are the systemd services running on an AbsPaths location (see ServiceUnit).
+	Services []ServiceUnit
 	// WatchRelPaths replaces the single [watch <RelPath>] with MULTIPLE guarded subtrees inside
 	// that RelPath, sharing the whitelist and fscrypt lifecycle (the section path stays the
 	// encryption root). For self-updating apps whose update workspace must stay outside the guarded
@@ -203,9 +205,9 @@ var crashpadHandlerRules = []daemonconfig.LaunchRule{
 	deny("--at[tachment]"), deny("--t[race-parent-with-exception]"), deny("--monitor-self-ar[gument]"),
 }
 
-// crashpadScopes scopes an Electron app's crash handlers to each of its Crashpad databases
-// (<userData>/Crashpad), inside a location guarded whole: the app aborts when the handler can't
-// open it. There alone, as its own nested resource, the handler can't attach to the app (a minidump
+// crashpadScopes scopes an app's crash handlers to each of its Crashpad databases (Electron's
+// <userData>/Crashpad, a Chromium browser's "Crash Reports"), inside a location guarded whole: the
+// app aborts when the handler can't open it. There alone, as its own nested resource, the handler can't attach to the app (a minidump
 // of its memory), read the rest of the profile or take a report out (HELPER_CONFINED).
 func crashpadScopes(rels []string, handlers ...string) map[string]map[string][]string {
 	out := make(map[string]map[string][]string, len(rels))
@@ -882,7 +884,10 @@ var Catalog = []CandidateDir{
 	// --- VPNs ---------------------------------------------------------------------
 	// NordVpn does not save the data anymore in ~/.config/nordvpn
 	{Name: "NordVPN", AbsPaths: []string{"/var/lib/nordvpn/data"},
-		Whitelist: map[string][]string{"/usr/sbin/nordvpnd": nil}},
+		Whitelist: map[string][]string{"/usr/sbin/nordvpnd": nil},
+		// The kill switch runs before the network is up, so the network waits for the unlock too:
+		// started earlier it can't read its settings and leaves the boot unprotected.
+		Services: []ServiceUnit{{Name: "nordvpnd.service"}, {Name: "nordvpnd-killswitch.service", BootOnly: true}}},
 	{Name: "Mullvad VPN config", RelPaths: []string{".config/mullvad"},
 		Whitelist: map[string][]string{"/usr/bin/mullvad": nil}},
 	// A Python app: its lines never match (see Google Cloud SDK).
@@ -916,18 +921,25 @@ var Catalog = []CandidateDir{
 			"/usr/bin/google-chrome": nil, "/usr/bin/google-chrome-stable": nil,
 			"/opt/google/chrome/chrome": nil, "/usr/lib/chromium/chrome": nil,
 		},
+		ScopedWhitelist: crashpadScopes([]string{".config/google-chrome/Crash Reports"},
+			"/opt/google/chrome/chrome_crashpad_handler"),
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"chrome": chromiumAnchors}},
 	{Name: "Chromium profile", RelPaths: []string{".config/chromium"},
 		Whitelist: map[string][]string{
 			"/usr/bin/chromium": nil, "/usr/bin/chromium-browser": nil,
 			"/usr/lib/chromium/chrome": nil, "/usr/lib/chromium/chromium": nil,
 		},
+		ScopedWhitelist: crashpadScopes([]string{".config/chromium/Crash Reports"},
+			"/usr/lib/chromium/chrome_crashpad_handler"),
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"chromium": chromiumAnchors, "chrome": chromiumAnchors}},
 	{Name: "Brave profile", RelPaths: []string{".config/BraveSoftware"},
 		Whitelist: map[string][]string{
 			"/usr/bin/brave-browser": nil, "/usr/bin/brave": nil,
 			"/opt/brave/brave": nil, "/opt/brave-bin/brave": nil, "/opt/brave.com/brave/brave": nil,
 		},
+		ScopedWhitelist: crashpadScopes([]string{".config/BraveSoftware/Brave-Browser/Crash Reports"},
+			"/opt/brave/chrome_crashpad_handler", "/opt/brave-bin/chrome_crashpad_handler",
+			"/opt/brave.com/brave/chrome_crashpad_handler"),
 		LaunchRules: map[string][]daemonconfig.LaunchRule{"brave": chromiumAnchors}},
 	{Name: "Discord", RelPaths: []string{".config/discord"},
 		// WatchRelPaths encrypts/decrypts the whole ~/.config/discord with fscrypt but only watches

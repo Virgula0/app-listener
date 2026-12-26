@@ -4,10 +4,8 @@
 package protected
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,27 +14,27 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/Virgula0/app-listener/internal/install"
+	"github.com/Virgula0/app-listener/internal/systemdbus"
 )
 
 // daemonServiceName is the systemd unit that guards the encrypted
 // directories; the guard against running it while churning the vaults.
 const daemonServiceName = "app-listener-daemon"
 
-// DaemonRunning reports whether the app-listener-daemon systemd unit is
-// active (empty when systemctl is unavailable).
+// DaemonRunning reports whether the app-listener-daemon systemd unit is active. False when systemd
+// can't say, so RequireDaemonStopped scans /proc too.
 func DaemonRunning() bool {
-	return strings.TrimSpace(systemctlActive()) == "active"
+	active, _, err := systemdbus.UnitState(daemonServiceName)
+	if err != nil {
+		log.Debugf("%v", err)
+	}
+	return UnitRuns(active)
 }
 
-// systemctlActive returns the trimmed systemctl is-active output for the
-// daemon unit (empty on failure).
-func systemctlActive() string {
-	cmd := exec.CommandContext(context.Background(), "systemctl", "is-active", daemonServiceName)
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return string(out)
+// UnitRuns reports whether a unit in ActiveState active has its service up; reloading is a running
+// daemon too.
+func UnitRuns(active string) bool {
+	return active == "active" || active == "reloading"
 }
 
 // FindDaemonProcesses scans procRoot for an app-listener daemon process ("app-listener daemon", any

@@ -217,7 +217,8 @@ In a section without `watch:` lines, which guards its whole tree, `<watch path>`
 inside that tree instead. That directory becomes its own guarded tree, like a
 [`[narrow]`](#narrow-path): its files follow the section's binary lines plus the scoped ones, and
 the rest of the section's tree stays off limits to the scoped binary. The catalog writes one for
-the crash handler of VS Code, VSCodium and Antigravity, on the profile's `Crashpad`:
+the crash handler of VS Code, VSCodium and Antigravity, on the profile's `Crashpad`, and of Brave,
+Chrome and Chromium, on its `Crash Reports`:
 
 ```ini
 [watch /home/alice/.config/Code]

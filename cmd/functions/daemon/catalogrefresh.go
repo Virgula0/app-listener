@@ -227,9 +227,18 @@ func (r *catalogRefresher) poke() {
 	}
 }
 
-// watchLoop owns the inotify instance, rebuilt on every config change and overflow.
+// watchInstance is one inotify instance with the watches built on it.
+type watchInstance struct {
+	fd  int
+	set *watchSet
+}
+
+// watchLoop owns the inotify instance, rebuilt on every config change and overflow. The old instance
+// is read once more after its successor is built: an app installed meanwhile is in one or the other.
 func (r *catalogRefresher) watchLoop() {
+	var w *watchInstance
 	defer func() {
+		w.close()
 		r.wakeMu.Lock()
 		_ = unix.Close(r.wake)
 		r.wake = -1
@@ -241,26 +250,31 @@ func (r *catalogRefresher) watchLoop() {
 			return
 		default:
 		}
-		if !r.watchOnce() {
-			// inotify unavailable: the 30s re-sync and SIGHUP remain.
-			select {
-			case <-r.done:
-				return
-			case <-time.After(time.Minute):
-			}
+		next := r.openWatch()
+		if w != nil {
+			r.collect(w)
+			w.close()
+		}
+		if w = next; w != nil {
+			r.serve(w)
+			continue
+		}
+		// inotify unavailable: the 30s re-sync and SIGHUP remain.
+		select {
+		case <-r.done:
+			return
+		case <-time.After(time.Minute):
 		}
 	}
 }
 
-// watchOnce runs one inotify instance until a rebuild or stop is asked for. false: it could not be
-// created.
-func (r *catalogRefresher) watchOnce() bool {
+// openWatch builds the current plan's watches on a new instance; nil: it could not be created.
+func (r *catalogRefresher) openWatch() *watchInstance {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		log.Errorf("daemon: catalog watch unavailable (%v) — new app versions wait for a reload", err)
-		return false
+		return nil
 	}
-	defer unix.Close(fd)
 	drain(r.wake)
 	set := newWatchSet(
 		func(p string) (int32, error) {
@@ -275,31 +289,40 @@ func (r *catalogRefresher) watchOnce() bool {
 	r.mu.Unlock()
 	set.build(plan)
 	log.Infof("daemon: catalog watch: %d pattern(s), %d director(ies) watched", len(plan), len(set.dirs))
+	return &watchInstance{fd: fd, set: set}
+}
 
-	buf := make([]byte, 64*1024)
-	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(r.wake), Events: unix.POLLIN}} //nolint:gosec // fds fit int32
+func (w *watchInstance) close() {
+	if w != nil {
+		_ = unix.Close(w.fd)
+	}
+}
+
+// collect schedules what w's queued events ask for, and reports whether its watches need a rebuild.
+func (r *catalogRefresher) collect(w *watchInstance) (rebuild bool) {
+	readEvents(w.fd, make([]byte, 64*1024), w.set.handle)
+	w.set.expire()
+	refresh, resync, rebuild := w.set.take()
+	if refresh {
+		r.noteCause(w.set.takeCause())
+		r.refreshes.poke()
+	}
+	if resync {
+		r.resyncs.poke()
+	}
+	return rebuild
+}
+
+// serve handles w's events until a rebuild or stop is asked for.
+func (r *catalogRefresher) serve(w *watchInstance) {
+	fds := []unix.PollFd{{Fd: int32(w.fd), Events: unix.POLLIN}, {Fd: int32(r.wake), Events: unix.POLLIN}} //nolint:gosec // fds fit int32
 	for {
 		if _, err := unix.Poll(fds, int(time.Minute/time.Millisecond)); err != nil && !errors.Is(err, unix.EINTR) {
 			log.Errorf("daemon: catalog watch: %v", err)
-			return true
+			return
 		}
-		if fds[1].Revents != 0 {
-			return true // rebuild or stop
-		}
-		if fds[0].Revents != 0 {
-			readEvents(fd, buf, set.handle)
-		}
-		set.expire()
-		refresh, resync, rebuild := set.take()
-		if refresh {
-			r.noteCause(set.takeCause())
-			r.refreshes.poke()
-		}
-		if resync {
-			r.resyncs.poke()
-		}
-		if rebuild {
-			return true
+		if fds[1].Revents != 0 || r.collect(w) {
+			return // rebuild or stop
 		}
 	}
 }

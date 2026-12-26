@@ -131,13 +131,16 @@ file name, from the rule against a mount namespace a user made: its client runs 
   they are guarded from the start. `pi install` then fails while the daemon runs: npm and git write
   the package, and they are not pi. A section written by an older installer lacks these `watch:`
   lines: add them with `sudo app-listener edit-protected config`.
-- **Electron crash handlers.** VS Code, VSCodium and Antigravity won't start when their
-  `chrome_crashpad_handler` can't open its database, `Crashpad` inside the guarded profile. The
-  catalog whitelists the handler on that directory alone
-  ([`scoped_binary`](config-reference.md#scoped_binary)). The installer and the daemon's own
-  catalog refresh create `Crashpad` when missing: the handler can't create it in the guarded
-  profile. A section written by an older installer gets the line at the next
-  `install catalog refresh`, if `Crashpad` exists.
+- **Chromium crash handlers.** Brave, Chrome, Chromium, VS Code, VSCodium and Antigravity won't start
+  when their `chrome_crashpad_handler` can't open its database inside the guarded profile: `Crash
+  Reports` for the browsers, `Crashpad` for the others. The catalog whitelists the handler on that
+  directory alone ([`scoped_binary`](config-reference.md#scoped_binary)). The installer and the
+  daemon's own catalog refresh create it when missing: the handler can't create it in the guarded
+  profile. A section written by an older installer gets the line at the daemon's next
+  refresh, or at `install catalog refresh` if the directory exists.
+- **NordVPN.** The entry covers a system service, so systemd starts it after the daemon and stops it
+  before ([Services that live in a vault](daemon.md#services-that-live-in-a-vault)). At boot its kill
+  switch, and the network behind it, wait for the daemon to unlock the folder.
 - **Copilot CLI `/ide`.** The VS Code Copilot extension writes lock files to `~/.copilot/ide`.
   Whitelist the VS Code binary on `~/.copilot` for that integration.
 - **Other clients of a guarded port.** A port entry whitelists the service and its own client: a
@@ -154,7 +157,8 @@ To add catalog directories that appeared after you installed (a newly installed 
 ## Catalog refresh
 
 The daemon keeps the catalog whitelists current by itself. It watches the catalog's directories
-(inotify, as a hint only) and re-expands the catalog whitelists at startup, whenever a binary
+(inotify, as a hint only; for a pattern with several `*`, the existing directories at each level too, up
+to 256) and re-expands the catalog whitelists at startup, whenever a binary
 is written below a catalog pattern, and whenever a match of a home pattern is deleted or moved
 away (below the pattern's last component, only one holding a path of the running config), with
 the same rules as `install catalog refresh`,

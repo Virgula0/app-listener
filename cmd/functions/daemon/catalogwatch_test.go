@@ -159,8 +159,8 @@ func TestWatchSetFloodIsCapped(t *testing.T) {
 		mkdirs(t, filepath.Join(root, name))
 		s.handle(fi.wds[root], unix.IN_CREATE|unix.IN_ISDIR, name)
 	}
-	if s.temps > maxTempWatches {
-		t.Fatalf("%d temporary watches, cap %d", s.temps, maxTempWatches)
+	if s.count[watchTemp] > maxTempWatches {
+		t.Fatalf("%d temporary watches, cap %d", s.count[watchTemp], maxTempWatches)
 	}
 	if r, _, _ := s.take(); !r {
 		t.Fatal("past the cap a new directory must fall back to a rescan")
@@ -175,17 +175,122 @@ func TestWatchSetOverflowRescansAndRebuilds(t *testing.T) {
 	}
 }
 
-func TestWatchSetTemporaryWatchesExpire(t *testing.T) {
+// A followed directory still there after the TTL (an app installed while the daemon runs) stays
+// watched: its next update lands inside it.
+func TestWatchSetFollowedDirectoryOutlivesTTL(t *testing.T) {
 	root := t.TempDir()
-	mkdirs(t, filepath.Join(root, "v1"))
 	fi := newFakeInotify()
 	s := fi.set()
 	s.build([]*watchPattern{newWatchPattern(filepath.Join(root, "*", "Discord"), true, false)})
+	v1 := filepath.Join(root, "v1")
+	mkdirs(t, v1)
 	s.handle(fi.wds[root], unix.IN_CREATE|unix.IN_ISDIR, "v1")
 	fi.now = fi.now.Add(tempWatchTTL + time.Second)
 	s.expire()
-	if s.temps != 0 || len(fi.removed) != 1 || len(s.dirs) != 1 {
-		t.Fatalf("after the TTL: temps=%d removed=%v dirs=%d, want only the root", s.temps, fi.removed, len(s.dirs))
+	if s.count[watchTemp] != 0 || s.count[watchGlob] != 1 || len(fi.removed) != 0 {
+		t.Fatalf("after the TTL: counts=%v removed=%v, want v1 kept", s.count, fi.removed)
+	}
+	s.handle(fi.wds[v1], unix.IN_MOVED_TO, "Discord")
+	if r, _, _ := s.take(); !r {
+		t.Fatal("an update inside a directory followed past its TTL must trigger")
+	}
+}
+
+// Steam's runtime: pv-runtime/<existing>/steamrt3c_platform_<new>/... appears below a glob level that
+// already existed when the watch was built.
+func TestWatchSetExistingGlobLevelsAreWatched(t *testing.T) {
+	root := t.TempDir()
+	runtime := filepath.Join(root, "steam-runtime-steamrt")
+	mkdirs(t, filepath.Join(runtime, "steamrt3c_platform_1", "files", "libexec"))
+	mkdirs(t, filepath.Join(runtime, "var"))
+	fi := newFakeInotify()
+	s := fi.set()
+	s.build([]*watchPattern{newWatchPattern(
+		filepath.Join(root, "*", "steamrt3c_platform_*", "files", "libexec", "lsof"), true, false)})
+	if fi.wds[filepath.Join(runtime, "var")] != 0 {
+		t.Error("a directory no component matches must not be watched")
+	}
+	if fi.wds[filepath.Join(runtime, "steamrt3c_platform_1", "files", "libexec")] == 0 {
+		t.Error("an existing match's own directory must be watched: a binary replaced there")
+	}
+	next := filepath.Join(runtime, "steamrt3c_platform_2")
+	mkdirs(t, filepath.Join(next, "files", "libexec"))
+	s.handle(fi.wds[runtime], unix.IN_CREATE|unix.IN_ISDIR, "steamrt3c_platform_2")
+	s.handle(fi.wds[filepath.Join(next, "files", "libexec")], unix.IN_CLOSE_WRITE, "lsof")
+	if r, rs, _ := s.take(); !r || !rs {
+		t.Fatalf("the new runtime's lsof: refresh=%v resync=%v, want both", r, rs)
+	}
+}
+
+// Only a root going away needs a rebuild: apps delete directories below a glob all the time, and the
+// parent's watch sees them return.
+func TestWatchSetGlobDirRemovalKeepsTheWatch(t *testing.T) {
+	root := t.TempDir()
+	v1 := filepath.Join(root, "v1")
+	mkdirs(t, v1)
+	fi := newFakeInotify()
+	s := fi.set()
+	s.build([]*watchPattern{newWatchPattern(filepath.Join(root, "*", "Discord"), true, false)})
+	s.handle(fi.wds[v1], unix.IN_IGNORED, "")
+	if _, _, b := s.take(); b || s.count[watchGlob] != 0 {
+		t.Fatalf("rebuild=%v counts=%v, want the one watch dropped", b, s.count)
+	}
+	s.handle(fi.wds[root], unix.IN_IGNORED, "")
+	if _, _, b := s.take(); !b {
+		t.Fatal("a root going away must rebuild")
+	}
+}
+
+// inotify follows an inode: a directory moved away keeps reporting under its old path.
+func TestWatchSetGlobDirMovedAwayIsDropped(t *testing.T) {
+	root := t.TempDir()
+	mkdirs(t, filepath.Join(root, "v1", "bin"))
+	fi := newFakeInotify()
+	s := fi.set()
+	s.build([]*watchPattern{newWatchPattern(filepath.Join(root, "*", "bin", "app"), true, false)})
+	s.handle(fi.wds[root], unix.IN_MOVED_FROM|unix.IN_ISDIR, "v1")
+	if len(s.dirs) != 1 || s.count[watchGlob] != 0 || len(fi.removed) != 2 {
+		t.Fatalf("dirs=%d counts=%v removed=%v, want only the root left", len(s.dirs), s.count, fi.removed)
+	}
+}
+
+// A FIFO swapped in for a directory must not block the watcher.
+func TestReadDirRefusesFIFO(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "v1")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() { done <- len(readDir(fifo, 8)) }()
+	select {
+	case n := <-done:
+		if n != 0 {
+			t.Fatalf("%d entries in a FIFO", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a FIFO blocks")
+	}
+}
+
+func TestWatchSetExistingGlobDirsAreCapped(t *testing.T) {
+	root := t.TempDir()
+	for i := range maxGlobWatches + 50 {
+		mkdirs(t, filepath.Join(root, fmt.Sprintf("junk%d", i)))
+	}
+	fi := newFakeInotify()
+	s := fi.set()
+	s.build([]*watchPattern{newWatchPattern(filepath.Join(root, "*", "Discord"), true, false)})
+	if s.count[watchGlob] > maxGlobWatches {
+		t.Fatalf("%d glob watches, cap %d", s.count[watchGlob], maxGlobWatches)
+	}
+	if r, _, _ := s.take(); !r {
+		t.Fatal("past the cap the set must ask for a rescan")
+	}
+	mkdirs(t, filepath.Join(root, "v2"))
+	s.handle(fi.wds[root], unix.IN_CREATE|unix.IN_ISDIR, "v2")
+	s.handle(fi.wds[filepath.Join(root, "v2")], unix.IN_CLOSE_WRITE, "Discord")
+	if r, _, _ := s.take(); !r {
+		t.Fatal("a new version must still be followed when the glob watches are full")
 	}
 }
 

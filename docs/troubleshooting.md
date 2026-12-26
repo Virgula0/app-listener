@@ -57,13 +57,28 @@ Re-run `install` without the flag to quiet them again. If the reader is a deskto
 legitimately needs every process's metadata (a screen-sharing portal), list it under
 [`[inspectors]`](config-reference.md#inspectors).
 
-## An Electron app won't start: `op=STAT comm=chrome_crashpad ... path=.../Crashpad`
+## A browser or Electron app won't start: `op=STAT comm=chrome_crashpad ...`
 
-VS Code, VSCodium and Antigravity abort when their crash handler can't open its database,
-`Crashpad` inside the guarded profile. The catalog whitelists the handler there alone
+Brave, Chrome, Chromium, VS Code, VSCodium and Antigravity abort when their crash handler can't open
+its database inside the guarded profile (`Crash Reports` for the browsers, `Crashpad` for the
+others). The catalog whitelists the handler there alone
 ([`scoped_binary`](config-reference.md#scoped_binary)). A section an older installer wrote lacks
-the line: run `sudo app-listener install catalog refresh` (`--live` with the daemon running), which
-adds it when `Crashpad` exists and the handler is installed at one of the catalog's paths.
+the line: the daemon's own catalog refresh adds it when the handler is installed at one of the
+catalog's paths (`sudo app-listener install catalog refresh --live` does too, if the directory exists).
+
+## NordVPN fails at boot, or keeps the daemon from stopping
+
+NordVPN's service reads its settings from a folder the daemon unlocks, and keeps a file open there.
+The daemon therefore has systemd start `nordvpnd` and its boot kill switch after the unlock, and stop
+`nordvpnd` first ([details](daemon.md#services-that-live-in-a-vault)). If the journal still shows
+`nordvpnd` failing with `required key not available`, look for the ordering:
+
+```bash
+systemctl show -p After,PartOf nordvpnd    # expect app-listener-daemon.service in both
+```
+
+The first stop of a daemon older than this ordering (the one `update` replaces) still waits for
+`nordvpnd`: run `sudo systemctl stop nordvpnd` once.
 
 ## Stopping the daemon never finishes
 
@@ -71,6 +86,8 @@ adds it when `Crashpad` exists and the handler is installed at one of the catalo
 while an app keeps files open in an encrypted folder: the daemon locks every vault before it lets
 go, and it can't lock one in use. The log names the app (`is still unlocked: waiting for Discord
 (pid 1234, ...)`), and the installer and the GUI repeat it. Close that app and the stop finishes.
+A system service in the catalog is [stopped by systemd](daemon.md#services-that-live-in-a-vault); for
+one in a section you wrote, add the same drop-in yourself.
 To refresh the catalog without stopping, use `install catalog refresh --live`.
 
 If the holder named is `the app-listener daemon itself`, nothing you close will help: that is a bug,

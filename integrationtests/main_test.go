@@ -30,6 +30,7 @@ var (
 	netguardTestAmd64Bin string
 	recorderTestAmd64Bin string
 	secretProbeAmd64Bin  string
+	fakeSystemdAmd64Bin  string
 	monitorTestAmd64Bin  string
 	sandboxTestAmd64Bin  string
 )
@@ -80,6 +81,7 @@ func TestMain(m *testing.M) {
 	netguardTestAmd64Bin = absPath("../build/test/networkguard-amd64")
 	recorderTestAmd64Bin = absPath("../build/test/recorder-amd64")
 	secretProbeAmd64Bin = absPath("../build/test/secret_probe-amd64")
+	fakeSystemdAmd64Bin = absPath("../build/test/fake_systemd-amd64")
 	monitorTestAmd64Bin = absPath("../build/test/monitor-amd64")
 	sandboxTestAmd64Bin = absPath("../build/test/sandbox-amd64")
 
@@ -112,6 +114,14 @@ func TestMain(m *testing.M) {
 	cmdSecret.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 	if err := cmdSecret.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "build secret_probe amd64 binary: %v\n", err)
+		os.Exit(1)
+	}
+
+	cmdSystemd := exec.Command("go", "build", "-o", fakeSystemdAmd64Bin, "./fake_systemd")
+	cmdSystemd.Stderr = os.Stderr
+	cmdSystemd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+	if err := cmdSystemd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "build fake_systemd amd64 binary: %v\n", err)
 		os.Exit(1)
 	}
 
