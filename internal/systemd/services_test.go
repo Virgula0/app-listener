@@ -57,13 +57,9 @@ func useFakeManager(t *testing.T) *fakeManager {
 	return f
 }
 
-func nordConfig(t *testing.T, encrypted string) *daemonconfig.Config {
-	t.Helper()
-	cfg, err := daemonconfig.Parse([]byte("[watch " + nordData + "]\nneed_encryption: " + encrypted + "\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
+// nordConfig is not parsed: Parse skips a watch path this host doesn't have.
+func nordConfig(encrypted bool) *daemonconfig.Config {
+	return &daemonconfig.Config{Resources: []daemonconfig.Resource{{Path: nordData, NeedEncryption: encrypted}}}
 }
 
 func (f *fakeManager) sync(t *testing.T, cfg *daemonconfig.Config, want ...string) {
@@ -79,7 +75,7 @@ func (f *fakeManager) sync(t *testing.T, cfg *daemonconfig.Config, want ...strin
 
 func TestSyncServices(t *testing.T) {
 	f := useFakeManager(t)
-	f.sync(t, nordConfig(t, "true"), "wants "+nordUnit, "reload")
+	f.sync(t, nordConfig(true), "wants "+nordUnit, "reload")
 	body, err := os.ReadFile(serviceDropInFile(nordUnit))
 	if err != nil {
 		t.Fatal(err)
@@ -100,9 +96,9 @@ func TestSyncServices(t *testing.T) {
 	if got := ServicesStoppedWithDaemon(); !slices.Equal(got, []string{nordUnit}) {
 		t.Errorf("stopped with the daemon: %v", got)
 	}
-	f.sync(t, nordConfig(t, "true"))
+	f.sync(t, nordConfig(true))
 
-	f.sync(t, nordConfig(t, "false"), "reload")
+	f.sync(t, nordConfig(false), "reload")
 	left, err := os.ReadDir(f.dir)
 	if err != nil || len(left) != 1 {
 		t.Errorf("without a vault nothing may stay but the daemon's unit: %v %v", left, err)
@@ -113,7 +109,7 @@ func TestSyncServicesOnlyInstalledAndEnabledUnits(t *testing.T) {
 	f := useFakeManager(t)
 	f.files[nordUnit] = "disabled"
 	delete(f.files, nordSwitch)
-	f.sync(t, nordConfig(t, "true"), "reload")
+	f.sync(t, nordConfig(true), "reload")
 	if _, err := os.Lstat(serviceWantsFile(nordUnit)); err == nil {
 		t.Error("a disabled service must not start with the daemon")
 	}
@@ -123,7 +119,7 @@ func TestSyncServicesOnlyInstalledAndEnabledUnits(t *testing.T) {
 	if err := os.Remove(daemonUnitFile); err != nil {
 		t.Fatal(err)
 	}
-	f.sync(t, nordConfig(t, "true"), "reload")
+	f.sync(t, nordConfig(true), "reload")
 	if got := ServicesStoppedWithDaemon(); len(got) != 0 {
 		t.Errorf("without the daemon's unit: %v", got)
 	}
@@ -131,9 +127,9 @@ func TestSyncServicesOnlyInstalledAndEnabledUnits(t *testing.T) {
 
 func TestSyncServicesKeepsFilesWhenSystemdIsSilent(t *testing.T) {
 	f := useFakeManager(t)
-	f.sync(t, nordConfig(t, "true"), "wants "+nordUnit, "reload")
+	f.sync(t, nordConfig(true), "wants "+nordUnit, "reload")
 	f.down = errors.New("down")
-	if err := SyncServices(nordConfig(t, "true")); err == nil {
+	if err := SyncServices(nordConfig(true)); err == nil {
 		t.Error("an unreachable systemd must be an error")
 	}
 	if got := ServicesStoppedWithDaemon(); len(got) != 1 {

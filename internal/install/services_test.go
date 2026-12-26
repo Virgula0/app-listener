@@ -10,17 +10,15 @@ import (
 
 func TestVaultServices(t *testing.T) {
 	want := []ServiceUnit{{Name: "nordvpnd.service"}, {Name: "nordvpnd-killswitch.service", BootOnly: true}}
-	conf := func(encrypted string) *daemonconfig.Config {
-		cfg, err := daemonconfig.Parse([]byte("[watch /var/lib/nordvpn/data]\nneed_encryption: " + encrypted + "\n"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cfg
+	// Not Parse: it skips a watch path this host doesn't have.
+	conf := func(encrypted bool) *daemonconfig.Config {
+		return &daemonconfig.Config{Resources: []daemonconfig.Resource{
+			{Path: "/var/lib/nordvpn/data", NeedEncryption: encrypted}}}
 	}
-	if got := VaultServices(conf("true")); !slices.Equal(got, want) {
+	if got := VaultServices(conf(true)); !slices.Equal(got, want) {
 		t.Errorf("NordVPN's vault: %v, want %v", got, want)
 	}
-	if got := VaultServices(conf("false")); len(got) != 0 {
+	if got := VaultServices(conf(false)); len(got) != 0 {
 		t.Errorf("unencrypted, nothing is ever locked: %v", got)
 	}
 }
