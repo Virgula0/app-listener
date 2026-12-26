@@ -1,0 +1,214 @@
+package daemon
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+
+	log "github.com/sirupsen/logrus"
+
+	"github.com/Virgula0/app-listener/internal/binledger"
+	"github.com/Virgula0/app-listener/internal/catalog"
+	"github.com/Virgula0/app-listener/internal/catalogstore"
+	"github.com/Virgula0/app-listener/internal/daemonconfig"
+	"github.com/Virgula0/app-listener/internal/guard"
+	"github.com/Virgula0/app-listener/internal/install"
+)
+
+// catalogEngine is the running daemon (reloader) as a refresh or catalog change drives it, its lock
+// held.
+type catalogEngine interface {
+	sync.Locker
+	reload(cat *install.Catalog) (*daemonconfig.Config, error)
+	tighten(prev, next *install.Catalog, running, planned *daemonconfig.Config) error
+	restore(prev *install.Catalog, running *daemonconfig.Config, committed bool)
+}
+
+// catalogLedger is the stored catalogs' states (binledger.Ledger).
+type catalogLedger interface {
+	CatalogIn(state binledger.CatalogState) (*binledger.StoredCatalog, error)
+	ActivateCatalog(version string) error
+	RejectCatalog(version, prev, why string) error
+	NoteCatalog(version, note string) error
+	SettledCatalog() (string, error)
+	SettleCatalog(version string) error
+}
+
+// startCatalog picks the catalog to start with (catalogstore.AtStart).
+func startCatalog(cfg *daemonconfig.Config) *install.Catalog {
+	if _, err := os.Stat(binledger.DefaultPath); err != nil {
+		return install.Embedded() // the first start: nothing stored yet
+	}
+	l, err := binledger.Open(binledger.DefaultPath)
+	if err != nil {
+		log.Errorf("daemon: CRITICAL: opening the stored catalogs: %v: using the built-in one", err)
+		return install.Embedded()
+	}
+	defer l.Close()
+	return catalogstore.AtStart(l, func(cat *install.Catalog) error { return refuseUnfitLaunchRules(cat, cfg) })
+}
+
+// catalogSettled reports whether cat's grants reached daemon.conf in an earlier run. An unreadable
+// answer is no: applying them again in order is always safe.
+func catalogSettled(l catalogLedger, cat *install.Catalog) bool {
+	v, err := l.SettledCatalog()
+	if err != nil {
+		log.Errorf("daemon: reading the last applied catalog: %v", err)
+	}
+	return err == nil && v == cat.Version()
+}
+
+// settle writes the grants of the catalog the daemon started with, new since the last run.
+func (r *catalogRefresher) settle(cat *install.Catalog, cfg *daemonconfig.Config, cause string) error {
+	p, err := r.expand(cat, nil, cfg)
+	if errors.Is(err, errUnloadedEdit) {
+		log.Warnf("daemon: catalog refresh skipped: %v", err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if p.changed() {
+		log.Infof("daemon: catalog refresh (%s): applying %d changed section(s) of catalog %s", cause, len(p.changes), cat.Version())
+		return r.applyChange(cat, cat, cfg, p)
+	}
+	log.Infof("daemon: catalog refresh (%s): no change with catalog %s", cause, cat.Version())
+	return r.markSettled(cat)
+}
+
+func (r *catalogRefresher) markSettled(cat *install.Catalog) error {
+	if err := r.ledger.SettleCatalog(cat.Version()); err != nil {
+		return fmt.Errorf("recording that catalog %s is applied: %w", cat.Version(), err)
+	}
+	r.settled = true
+	return nil
+}
+
+// errPostponed wraps a failure that left everything as it was: the release stays approved.
+var errPostponed = errors.New("not applied yet")
+
+// applyChange moves the running daemon from prev and running to next and p, so that no program ever
+// has access before the rules restricting it are in force:
+//
+//	tighten  both versions' restrictions, on what is admitted now
+//	store    next becomes the active catalog: a crash from here on starts with its rules
+//	grant    daemon.conf, then the reload that admits p's programs
+//	relax    the reload's own last step: only next's restrictions stay
+//
+// A failure undoes the steps done, last first. prev == next settles the catalog a start took from the
+// database: it is stored already.
+func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *daemonconfig.Config, p *refreshPlan) error {
+	if err := r.engine.tighten(prev, next, running, p.cfg); err != nil {
+		r.engine.restore(prev, running, false)
+		return fmt.Errorf("%w: %w", errPostponed, err)
+	}
+	if prev != next {
+		if err := r.ledger.ActivateCatalog(next.Version()); err != nil {
+			r.engine.restore(prev, running, false)
+			return fmt.Errorf("%w: %w", errPostponed, err)
+		}
+	}
+	committed := false
+	err := r.write(p)
+	if err == nil {
+		var cfg *daemonconfig.Config
+		cfg, err = r.engine.reload(next)
+		committed = cfg != nil
+	}
+	if err != nil {
+		r.unwrite(p)
+		if prev != next {
+			if rejectErr := r.ledger.RejectCatalog(next.Version(), prev.Version(), err.Error()); rejectErr != nil {
+				log.Errorf("daemon: CRITICAL: catalog %s failed but stays the stored one (%v): the next start uses it", next.Version(), rejectErr)
+			}
+		}
+		r.engine.restore(prev, running, committed)
+		return err
+	}
+	return r.markSettled(next)
+}
+
+// applyApproved applies the release `update catalog` approved, if one waits. It never returns an
+// error: the outcome is in the ledger, where the command that approved it looks.
+func (r *catalogRefresher) applyApproved() {
+	r.exclusive("catalog update", func(cat *install.Catalog, cfg *daemonconfig.Config) {
+		c, err := r.ledger.CatalogIn(binledger.CatalogApproved)
+		if err != nil {
+			log.Errorf("daemon: reading the approved catalog: %v", err)
+			return
+		}
+		if c == nil {
+			return
+		}
+		switch err := r.applyStored(c, cat, cfg); {
+		case err == nil:
+			log.Infof("daemon: catalog %s is in use (it was %s)", c.Version, cat.Version())
+		case errors.Is(err, errPostponed):
+			log.Warnf("daemon: catalog %s: %v: it stays approved, and is tried again at the next reload or start", c.Version, err)
+			if noteErr := r.ledger.NoteCatalog(c.Version, err.Error()); noteErr != nil {
+				log.Errorf("daemon: noting why catalog %s waits: %v", c.Version, noteErr)
+			}
+		default:
+			log.Errorf("daemon: catalog %s was not applied: %v — keeping %s", c.Version, err, cat.Version())
+		}
+	})
+}
+
+// loadCatalog is catalogstore.Load; a test seam, as tests can't sign.
+var loadCatalog = catalogstore.Load
+
+func (r *catalogRefresher) applyStored(c *binledger.StoredCatalog, cat *install.Catalog, cfg *daemonconfig.Config) error {
+	reject := func(err error) error {
+		if rejectErr := r.ledger.RejectCatalog(c.Version, cat.Version(), err.Error()); rejectErr != nil {
+			log.Errorf("daemon: marking catalog %s rejected: %v", c.Version, rejectErr)
+		}
+		return err
+	}
+	next, err := loadCatalog(&c.Bundle)
+	if err != nil {
+		return reject(err)
+	}
+	var leaving *install.Catalog
+	if c.Rollback {
+		leaving = cat
+	} else if err = mayFollow(cat, next); err != nil {
+		return reject(err)
+	}
+	p, err := r.expand(next, leaving, cfg)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPostponed, err)
+	}
+	if err := refuseUnfitLaunchRules(next, p.cfg); err != nil {
+		return reject(err)
+	}
+	if err := fitsTogether(cat, next, cfg, p.cfg); err != nil {
+		if c.Rollback {
+			return reject(err) // a start doesn't apply one (catalogstore.AtStart)
+		}
+		return fmt.Errorf("%w: restart the daemon to apply it: %w", errPostponed, err)
+	}
+	return r.applyChange(cat, next, cfg, p)
+}
+
+// mayFollow: only a rollback the operator asked for goes back to an older catalog.
+func mayFollow(cat, next *install.Catalog) error {
+	if !catalog.Newer(next.Version(), cat.Version()) {
+		return fmt.Errorf("catalog %s is not newer than %s", next.Version(), cat.Version())
+	}
+	return install.CheckSuccessor(cat, next)
+}
+
+// fitsTogether: the rules of both versions must fit the kernel's slots at once, for the live change
+// only. A start has just the new ones.
+func fitsTogether(prev, next *install.Catalog, running, planned *daemonconfig.Config) error {
+	both := prev.Tightened(next)
+	for _, cfg := range []*daemonconfig.Config{running, planned} {
+		for path, rules := range launchRulesByPath(both, cfg) {
+			if err := guard.CheckLaunchRules(rules); err != nil {
+				return fmt.Errorf("the old and new launch rules of %s together: %w", path, err)
+			}
+		}
+	}
+	return nil
+}

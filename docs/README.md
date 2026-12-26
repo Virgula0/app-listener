@@ -87,6 +87,10 @@ app-listener
 ├── uninstall [--delete-key] [--keep-gui] [--forensics-too]
 │   └── facultatives                    remove optional setup
 └── update [--channel C]
+    └── catalog [--yes]                 update the app catalog alone catalog.md
+        ├── status                      the catalogs here, the last check
+        ├── rollback [--yes]            return to the one used before
+        └── verify FILE                 check a catalog.json, without root
 ```
 
 The desktop window is the separate `app-listener-gui` binary: `sudo app-listener-gui`.

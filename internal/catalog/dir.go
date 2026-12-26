@@ -5,21 +5,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/Virgula0/app-listener/certificates"
 )
 
 // ReadDir verifies the release whose three files are in dir: the index's signature, then the catalog
 // against the newest version the index lists.
 func ReadDir(dir string) (*Index, []byte, error) {
-	pub, err := certificates.ParsePublicKey(certificates.CatalogPublicKeyPEM)
+	keys, err := trustedKeys()
 	if err != nil {
-		return nil, nil, fmt.Errorf("parsing the embedded catalog public key: %w", err)
+		return nil, nil, err
 	}
-	return readDir(dir, pub)
+	return readDir(dir, keys...)
 }
 
-func readDir(dir string, pub ed25519.PublicKey) (*Index, []byte, error) {
+func readDir(dir string, keys ...ed25519.PublicKey) (*Index, []byte, error) {
 	var files [3][]byte
 	for i, name := range []string{IndexFile, SignatureFile, CatalogFile} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -28,7 +26,7 @@ func readDir(dir string, pub ed25519.PublicKey) (*Index, []byte, error) {
 		}
 		files[i] = data
 	}
-	ix, err := readIndex(files[0], files[1], pub)
+	ix, err := readIndex(files[0], files[1], keys...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", dir, err)
 	}

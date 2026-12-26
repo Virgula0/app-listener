@@ -303,6 +303,9 @@ local edits to the installed one (an `install --allow-metadata-output` unit, an 
 are not carried over, so re-run `install --allow-metadata-output` after updating to keep metadata
 denials logged.
 
+`sudo app-listener update catalog` updates only the [app catalog](catalog.md#updating-the-catalog), without
+a new binary or a restart.
+
 ## Uninstall
 
 ```bash

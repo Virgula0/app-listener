@@ -154,6 +154,60 @@ To add catalog directories that appeared after you installed (a newly installed 
 `sudo app-listener install catalog diff`. To stop guarding some, run
 `sudo app-listener install catalog delete` ([installation](installation.md#install-subcommands-and-flags)).
 
+## Updating the catalog
+
+The catalog has its own releases, so a new app path or launch rule doesn't have to wait for a new
+app-listener:
+
+```bash
+sudo app-listener update catalog            # shows what gains access here, then asks
+sudo app-listener update catalog status     # the catalogs on this host and the last check
+sudo app-listener update catalog rollback   # return to the one used before
+```
+
+`update schema` is the same command. `--yes` (`-y`) answers the question for a script.
+
+The command downloads the release from GitHub, checks its Ed25519 signature and hash, and refuses an
+index older than one it has seen. It then lists what the new catalog allows on this host that the one in
+use doesn't: a program that may read more, a rule that is gone. It compares the catalogs, so a program
+that isn't installed yet is listed too. A catalog that needs a newer app-listener is named and
+skipped for the newest one that doesn't.
+
+**Applying it.** A running daemon applies the update at once, in this order:
+
+1. both catalogs' restrictions are put in force, on the configuration that is running
+2. the new catalog becomes the stored one
+3. `daemon.conf` is refreshed and reloaded, which is when new programs gain access
+4. restrictions only the old catalog had are dropped
+
+If a step fails, the ones before it are undone and the old catalog stays. The command says why, and so
+does `status`. While an `edit-protected` session is open the update waits for it to end. With the
+daemon stopped, the update takes effect at the next start.
+
+**Programs already running.** The daemon judges how a program was started only when it starts. A program
+that was running before an update gave it access, or more of it, is therefore refused every protected file
+until you restart it. The journal names it. A program that only gets a new launch rule keeps running as it
+is, and the rule applies from its next start. In a container with its own process
+namespace the daemon can't single it out, so the update waits until you stop that program.
+
+**When an update waits.** `status` shows it as `approved`, with the reason. `sudo systemctl reload
+app-listener-daemon` tries again. It happens when `daemon.conf` has an edit you haven't reloaded, or when
+the old and new launch rules of one program don't fit the kernel's 16 slots together: then a restart
+applies it.
+
+**Where it is kept.** The signed files are in `/etc/app-listener/binaries.db`, which the daemon guards, and
+are checked again at every load. An app-listener release carries the catalog it was built with, and a
+stored one is used only while it is newer. The daemon always starts: if the stored catalog is damaged it
+logs `CRITICAL` and uses the one before it, or the built-in one. Those may lack launch rules for programs
+the damaged one had whitelisted, so run `update catalog` again.
+
+**Rolling back** also takes the lines only the newer catalog admitted out of `daemon.conf`, one you wrote
+by hand for the same path too. The version you left is marked `rejected`, and `update catalog` says so
+before offering it again.
+
+`app-listener update catalog verify FILE` checks a compiled `catalog.json` against this version's rules,
+without root.
+
 ## Catalog refresh
 
 The daemon keeps the catalog whitelists current by itself. It watches the catalog's directories

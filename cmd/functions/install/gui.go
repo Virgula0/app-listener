@@ -8,6 +8,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/Virgula0/app-listener/internal/catalogstore"
 	"github.com/Virgula0/app-listener/internal/headless"
 	"github.com/Virgula0/app-listener/internal/systemd"
 	"github.com/Virgula0/app-listener/internal/wizard"
@@ -89,6 +90,9 @@ func RunWith(ui wizard.UI, req Request) error {
 }
 
 func runMode(req Request) error {
+	if req.Mode != ModeWizard {
+		catalogstore.UseActive()
+	}
 	switch req.Mode {
 	case ModeWizard:
 		if err := runWizard(); err != nil {

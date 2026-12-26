@@ -8,3 +8,12 @@ import _ "embed"
 //
 //go:embed catalog.json
 var Catalog []byte
+
+// Index and Signature are the signed index pinning Catalog (`make catalog-sync`). After
+// `make catalog-dev` they pin the release before it instead.
+var (
+	//go:embed index.json
+	Index []byte
+	//go:embed index.json.sig
+	Signature []byte
+)

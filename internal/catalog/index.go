@@ -68,8 +68,8 @@ func (r Requires) Check() error {
 }
 
 // readIndex checks data's signature, then decodes it: nothing unsigned is parsed.
-func readIndex(data, sig []byte, pub ed25519.PublicKey) (*Index, error) {
-	if !ed25519.Verify(pub, data, sig) {
+func readIndex(data, sig []byte, keys ...ed25519.PublicKey) (*Index, error) {
+	if !slices.ContainsFunc(keys, func(pub ed25519.PublicKey) bool { return ed25519.Verify(pub, data, sig) }) {
 		return nil, errors.New("catalog index: the signature does not match the catalog public key")
 	}
 	var ix Index

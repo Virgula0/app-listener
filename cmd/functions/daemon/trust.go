@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -302,9 +303,61 @@ func trustStartupError(err error) error {
 		"whitelisted process could read the guarded secrets", constants.ErrCriticalStartup, err)
 }
 
+// startTrustGuardFallingBack is startTrustGuard that a downloaded catalog can't make fail: with one
+// the guard refuses, it starts with the embedded catalog instead, and says which it used.
+func startTrustGuardFallingBack(cat *install.Catalog, cfg *daemonconfig.Config) (*install.Catalog, *trustManager, error) {
+	m, err := startTrustGuard(cat, cfg)
+	own := install.Embedded()
+	if err == nil || cat == own || refuseUnfitLaunchRules(own, cfg) != nil {
+		return cat, m, err
+	}
+	m, ownErr := startTrustGuard(own, cfg)
+	if ownErr != nil {
+		return cat, nil, err
+	}
+	log.Errorf("daemon: CRITICAL: the trust guard refused catalog %s (%v): using the built-in %s, whose rules may not "+
+		"cover programs the newer one whitelisted", cat.Version(), err, own.Version())
+	if rejectErr := m.vet.ledger.RejectCatalog(cat.Version(), "", err.Error()); rejectErr != nil {
+		log.Errorf("daemon: marking catalog %s rejected: %v", cat.Version(), rejectErr)
+	}
+	install.Use(own)
+	return own, m, nil
+}
+
+// tighten applies cat (install.Catalog.Tightened) ahead of a reload: the launch rules and library
+// allowlist of every binary of both, the running config and the planned one, and the reserved names of
+// running's apps. Every process already running one of gained is then refused until it restarts, as no
+// rule judged its launch. running's libraries and guarded dirs stay: planned's would be trusted before
+// their guard is attached.
+func (m *trustManager) tighten(cat *install.Catalog, running, both *daemonconfig.Config, gained []string) error {
+	prior := m.tg.PriorLaunches(gained)
+	binaries, libs, _, _ := buildTrustedSet(running)
+	for i := range both.Resources {
+		for _, b := range slices.Concat(both.Resources[i].Binaries, both.Resources[i].PendingBinaries) {
+			binaries = append(binaries, b.Path)
+		}
+	}
+	slices.Sort(binaries)
+	m.tg.SetLaunchRules(launchRulesByPath(cat, both), cat.LaunchRules, allowedEnv(cat, running))
+	if err := m.tg.SetTrusted(slices.Compact(binaries), libs); err != nil {
+		return fmt.Errorf("loading the trusted set: %w", err)
+	}
+	if err := m.tg.RefusePrior(prior); err != nil {
+		return err
+	}
+	users, err := install.ListUsers()
+	if err != nil {
+		return fmt.Errorf("listing users for reserved glob names: %w", err)
+	}
+	if err := m.reserveGlobs(buildGlobReservations(cat, running, users)); err != nil {
+		return fmt.Errorf("reserving glob names: %w", err)
+	}
+	return nil
+}
+
 // reload re-applies the trusted set from the new config (SetTrusted / SetGuardedDirs clear-then-fill,
-// so it is a true replace). On failure the previous set stays.
-func (m *trustManager) reload(cat *install.Catalog, cfg *daemonconfig.Config) {
+// so it is a true replace). On failure, logged, the previous set stays.
+func (m *trustManager) reload(cat *install.Catalog, cfg *daemonconfig.Config) error {
 	defer m.vet.cache.flush(false) // the reload's new hashes
 	if err := m.tg.SyncMounts(); err != nil {
 		log.Errorf("trust guard: CRITICAL: mount re-sync on reload failed (%v) — system libraries are "+
@@ -313,18 +366,21 @@ func (m *trustManager) reload(cat *install.Catalog, cfg *daemonconfig.Config) {
 	if err := m.apply(cat, cfg); err != nil {
 		log.Errorf("trust guard: CRITICAL: reload could not re-apply the trusted set (%v) — keeping the previous "+
 			"set; binaries added by this reload have no library allowlist until this is fixed", err)
-		return
+		return err
 	}
 	log.Infof("trust guard: trusted set rebuilt after reload (%d whitelisted binary(ies))", m.binaries)
 	install.WarnWhitelistLines(cfg)
-	if err := m.applyInspectors(cfg); err != nil {
+	inspectErr := m.applyInspectors(cfg)
+	if inspectErr != nil {
 		log.Errorf("daemon: CRITICAL: reload could not apply [inspectors] (%v) — inspector grants may be "+
-			"stale until this is fixed", err)
+			"stale until this is fixed", inspectErr)
 	}
-	if err := m.tg.SetElectronApps(cfg.ElectronApps); err != nil {
+	appsErr := m.tg.SetElectronApps(cfg.ElectronApps)
+	if appsErr != nil {
 		log.Errorf("daemon: CRITICAL: reload could not apply [electron_apps] (%v) — a removed app may still "+
-			"be admitted until this is fixed", err)
+			"be admitted until this is fixed", appsErr)
 	}
+	return errors.Join(inspectErr, appsErr)
 }
 
 func (m *trustManager) apply(cat *install.Catalog, cfg *daemonconfig.Config) error {

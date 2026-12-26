@@ -47,12 +47,8 @@ func NewCatalog(entries []CandidateDir) (*Catalog, error) {
 }
 
 var current = func() *atomic.Pointer[Catalog] {
-	c, err := embeddedCatalog()
-	if err != nil {
-		panic(err) // compiled in, so a build bug: every test of the package fails
-	}
 	var p atomic.Pointer[Catalog]
-	p.Store(c)
+	p.Store(embedded)
 	return &p
 }()
 
@@ -80,6 +76,9 @@ func (c *Catalog) Entry(id string) *CandidateDir {
 	}
 	return nil
 }
+
+// RuledNames lists the binary names with launch rules.
+func (c *Catalog) RuledNames() []string { return slices.Sorted(maps.Keys(c.launchRules)) }
 
 // LaunchRules returns a copy of the launch rules for a whitelisted binary named name.
 func (c *Catalog) LaunchRules(name string) []daemonconfig.LaunchRule {

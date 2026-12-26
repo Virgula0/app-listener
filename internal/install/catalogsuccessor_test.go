@@ -66,6 +66,13 @@ func TestCheckSuccessor(t *testing.T) {
 	}
 }
 
+func TestCheckSuccessorKeepsServices(t *testing.T) {
+	next := decode(t, changed(t, "nordvpn", obj{"services": nil}))
+	if err := CheckSuccessor(Current(), next); err == nil || !strings.Contains(err.Error(), "services") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestRemovedNeedsAnEntryCodeDoesNotUse(t *testing.T) {
 	if _, err := DecodeCatalog(changed(t, idFirefox, obj{"removed": "x"})); err == nil {
 		t.Error("removed an entry the browser policy finds by id")

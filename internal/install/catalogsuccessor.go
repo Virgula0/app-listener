@@ -34,6 +34,10 @@ func CheckSuccessor(prev, next *Catalog) error {
 		if cur.Name != old.Name {
 			errs = append(errs, fmt.Errorf("%s was named %q: a name never changes", old.ID, old.Name))
 		}
+		if old.Services != "" && cur.Services != old.Services {
+			// systemd.ServicePause finds what to stop by it before a vault is encrypted or decrypted.
+			errs = append(errs, fmt.Errorf("%s no longer names the services %s: they would keep running over its vault", old.ID, old.Services))
+		}
 		for _, k := range old.locationKeys() {
 			if !known[k] {
 				errs = append(errs, fmt.Errorf("%s no longer has %s: hosts that guard it would lose its rules", old.ID, k))

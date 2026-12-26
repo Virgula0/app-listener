@@ -41,6 +41,11 @@ type binaryVetter struct {
 	mu        sync.Mutex
 	bootstrap bool
 	trust     *guard.TrustGuard
+	vetGeneration
+}
+
+// vetGeneration is the verdicts of one start or reload.
+type vetGeneration struct {
 	// decided/approved: this generation's verdicts, by resolved path and by every path naming the
 	// approved inode (the config's Path and the resolved one).
 	decided  map[string]vetDecision
@@ -84,11 +89,20 @@ func (v *binaryVetter) begin(cfg *daemonconfig.Config) {
 			}
 		}
 	}
+	v.resume(vetGeneration{decided: map[string]vetDecision{}, approved: map[string]guard.GuardInodeKey{},
+		scripts: map[string]vetDecision{}, linksByTarget: links})
+}
+
+// generation returns the current verdicts, for resume once a reload that began others has failed.
+func (v *binaryVetter) generation() vetGeneration {
 	v.mu.Lock()
-	v.decided = map[string]vetDecision{}
-	v.approved = map[string]guard.GuardInodeKey{}
-	v.scripts = map[string]vetDecision{}
-	v.linksByTarget = links
+	defer v.mu.Unlock()
+	return v.vetGeneration
+}
+
+func (v *binaryVetter) resume(g vetGeneration) {
+	v.mu.Lock()
+	v.vetGeneration = g
 	v.mu.Unlock()
 }
 

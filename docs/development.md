@@ -51,6 +51,12 @@ leave hosts with access the catalog took away (`internal/install/catalogsuccesso
 - an entry is never deleted or renamed, and keeps its locations. `removed: <reason>` stops the
   installer offering it, while hosts that guard it keep their section, launch rules and vault
 - a whitelist or `lib_dir_writers` line that goes away is listed in `retired`, and stays there
+- an entry keeps its `services`: `install` and `uninstall` stop them by the catalog in use
+
+`update catalog` enforces the same rules before it applies a release over the one in use.
+
+A new `CandidateDir` field needs a line in `accessRules` (`internal/install/access.go`), which says what a
+change of it allows on a host. `TestAccessRulesCoverEveryField` fails until it has one.
 
 When a change needs both repositories, app-listener goes first. The catalog release then names it in
 `min_app` and `min_prerelease`.

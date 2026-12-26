@@ -11,7 +11,7 @@ import (
 )
 
 // discordRefreshFixture: a Discord section naming version 0.0.1 while only 0.0.2 is installed.
-func discordRefreshFixture(t *testing.T) (r *catalogRefresher, confPath, oldBin, newBin string, reloads *int) {
+func discordRefreshFixture(t *testing.T) (r *catalogRefresher, confPath, oldBin, newBin string, engine *fakeEngine) {
 	t.Helper()
 	home := t.TempDir()
 	root := filepath.Join(home, ".config", "discord")
@@ -30,25 +30,17 @@ func discordRefreshFixture(t *testing.T) (r *catalogRefresher, confPath, oldBin,
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloads = new(int)
+	engine = &fakeEngine{t: t, confPath: confPath}
 	r = &catalogRefresher{
-		configPath: confPath,
-		cfg:        cfg,
-		listUsers:  func() ([]install.User, error) { return []install.User{{Name: "u", Home: home}}, nil },
-		reload: func() *daemonconfig.Config {
-			*reloads++
-			next, err := daemonconfig.Load(confPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return next
-		},
+		configPath: confPath, cfg: cfg, cat: install.Current(), engine: engine, ledger: &fakeCatalogs{}, settled: true,
+		editActive: func() bool { return false }, done: make(chan struct{}),
+		listUsers: func() ([]install.User, error) { return []install.User{{Name: "u", Home: home}}, nil },
 	}
-	return r, confPath, oldBin, newBin, reloads
+	return r, confPath, oldBin, newBin, engine
 }
 
 func TestRefreshOnceAppliesAndReloads(t *testing.T) {
-	r, confPath, oldBin, newBin, reloads := discordRefreshFixture(t)
+	r, confPath, oldBin, newBin, engine := discordRefreshFixture(t)
 	if err := r.refreshOnce(install.Current(), r.cfg, "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -56,13 +48,13 @@ func TestRefreshOnceAppliesAndReloads(t *testing.T) {
 	if !strings.Contains(string(got), newBin) || strings.Contains(string(got), oldBin) {
 		t.Fatalf("daemon.conf must name the installed version only:\n%s", got)
 	}
-	if *reloads != 1 {
-		t.Fatalf("%d reloads, want 1", *reloads)
+	if engine.reloads != 1 {
+		t.Fatalf("%d reloads, want 1", engine.reloads)
 	}
 }
 
 func TestRefreshOnceSkipsAConfigChangedSinceLoad(t *testing.T) {
-	r, confPath, _, _, reloads := discordRefreshFixture(t)
+	r, confPath, _, _, engine := discordRefreshFixture(t)
 	edited := append(append([]byte(nil), r.cfg.Raw...), []byte("# operator edit\n")...)
 	if err := os.WriteFile(confPath, edited, 0o600); err != nil {
 		t.Fatal(err)
@@ -70,15 +62,15 @@ func TestRefreshOnceSkipsAConfigChangedSinceLoad(t *testing.T) {
 	if err := r.refreshOnce(install.Current(), r.cfg, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(confPath); string(got) != string(edited) || *reloads != 0 {
-		t.Fatalf("an unreloaded operator edit must be left alone: reloads=%d file=\n%s", *reloads, got)
+	if got, _ := os.ReadFile(confPath); string(got) != string(edited) || engine.reloads != 0 {
+		t.Fatalf("an unreloaded operator edit must be left alone: reloads=%d file=\n%s", engine.reloads, got)
 	}
 }
 
 func TestRefreshOnceRestoresTheFileWhenTheReloadFails(t *testing.T) {
-	r, confPath, _, _, _ := discordRefreshFixture(t)
+	r, confPath, _, _, engine := discordRefreshFixture(t)
 	before := append([]byte(nil), r.cfg.Raw...)
-	r.reload = func() *daemonconfig.Config { return nil }
+	engine.failReload = 1
 	if err := r.refreshOnce(install.Current(), r.cfg, "test"); err == nil {
 		t.Fatal("a failed reload must be reported")
 	}
@@ -88,7 +80,7 @@ func TestRefreshOnceRestoresTheFileWhenTheReloadFails(t *testing.T) {
 }
 
 func TestRefreshOnceKeepsOperatorLinesAndSkipsNoOps(t *testing.T) {
-	r, confPath, oldBin, newBin, reloads := discordRefreshFixture(t)
+	r, confPath, oldBin, newBin, engine := discordRefreshFixture(t)
 	// An operator's own line the catalog doesn't produce, and the installed version already listed:
 	// nothing the refresh would change.
 	conf := strings.Replace(string(r.cfg.Raw), oldBin, `"`+newBin+`"`+"\n/usr/bin/true", 1)
@@ -103,9 +95,9 @@ func TestRefreshOnceKeepsOperatorLinesAndSkipsNoOps(t *testing.T) {
 	if err := r.refreshOnce(install.Current(), cfg, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(confPath); string(got) != conf || *reloads != 0 {
+	if got, _ := os.ReadFile(confPath); string(got) != conf || engine.reloads != 0 {
 		t.Fatalf("a refresh with nothing to admit or drop must not touch the file nor reload: reloads=%d\n%s",
-			*reloads, got)
+			engine.reloads, got)
 	}
 }
 

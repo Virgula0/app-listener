@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/binledger"
+	"github.com/Virgula0/app-listener/internal/catalogstore"
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
@@ -150,6 +151,7 @@ func asRoot(run func() error) error {
 	if os.Geteuid() != 0 {
 		return errors.New("install must be run as root: sudo app-listener install")
 	}
+	catalogstore.UseActive()
 	return run()
 }
 
@@ -399,6 +401,8 @@ func offerPolicies(cfg *daemonconfig.Config) error {
 // prepareInstallation deploys the binary if missing (copying the running executable, never
 // recompiling) and ensures the master key exists.
 func prepareInstallation() error {
+	// Only now for the GUI's installer: the daemon, stopped just before, guards the database it reads.
+	catalogstore.UseActive()
 	if err := ensureInstalledBinary(); err != nil {
 		return err
 	}

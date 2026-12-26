@@ -126,7 +126,8 @@ func (d *debouncer) stop() {
 // the in-process reload); system files through the guards' re-sync, no reload.
 type catalogRefresher struct {
 	configPath string
-	reload     func() *daemonconfig.Config // the serialized SIGHUP path; nil when it failed
+	engine     catalogEngine
+	ledger     catalogLedger
 	resync     func()
 	editActive func() bool
 	listUsers  func() ([]install.User, error)
@@ -136,6 +137,10 @@ type catalogRefresher struct {
 	cat        *install.Catalog     // the catalog cfg runs with
 	plan       []*watchPattern
 	configured func(path string) bool // watchSet.configured for cfg
+	// settled: cat's grants are in daemon.conf. Until then a refresh is a catalog change (applyChange).
+	// Under the engine's lock.
+	settled  bool
+	leftover sync.Once // applyApproved after the first refresh
 	// cause and causes: what asked for the next refresh run (watchSet.takeCause), for its log line.
 	cause  string
 	causes int
@@ -148,16 +153,17 @@ type catalogRefresher struct {
 	stopOnce  sync.Once
 }
 
-func newCatalogRefresher(configPath string, cat *install.Catalog, cfg *daemonconfig.Config, reload func() *daemonconfig.Config,
-	resync func(), editActive func() bool) (*catalogRefresher, error) {
+func newCatalogRefresher(configPath string, cat *install.Catalog, cfg *daemonconfig.Config, engine catalogEngine,
+	ledger catalogLedger, resync func(), editActive func() bool) (*catalogRefresher, error) {
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
 		return nil, fmt.Errorf("catalog watch: %w", err)
 	}
-	r := &catalogRefresher{configPath: configPath, reload: reload, resync: resync, editActive: editActive,
+	r := &catalogRefresher{configPath: configPath, engine: engine, ledger: ledger, resync: resync, editActive: editActive,
 		listUsers: install.ListUsers, wake: wake, done: make(chan struct{})}
 	r.refreshes = &debouncer{quiet: refreshQuiet, maxWait: refreshMaxWait, minGap: refreshMinGap, fire: r.refresh}
 	r.resyncs = &debouncer{quiet: resyncQuiet, maxWait: resyncMaxWait, minGap: resyncMinGap, fire: resync}
+	r.settled = catalogSettled(ledger, cat)
 	r.setConfig(cat, cfg)
 	return r, nil
 }
@@ -357,80 +363,141 @@ func readEvents(fd int, buf []byte, handle func(wd int32, mask uint32, name stri
 // the in-process reload. Admission is exactly `install catalog refresh`'s (Catalog.Refresh).
 // Any failure leaves the running config, and daemon.conf, as they were.
 func (r *catalogRefresher) refresh() {
+	if !r.exclusive("catalog refresh", func(cat *install.Catalog, cfg *daemonconfig.Config) {
+		cause := r.takeCause()
+		if err := r.refreshOnce(cat, cfg, cause); err != nil {
+			log.Errorf("daemon: catalog refresh (%s): %v — keeping the running configuration", cause, err)
+		}
+	}) {
+		return
+	}
+	// What was approved while the daemon was stopped and AtStart left to it (a rollback).
+	r.leftover.Do(r.applyApproved)
+}
+
+// exclusive runs fn with the catalog and config in use, no reload in between. False once stopped.
+func (r *catalogRefresher) exclusive(what string, fn func(*install.Catalog, *daemonconfig.Config)) bool {
 	defer func() {
 		if p := recover(); p != nil {
-			log.Errorf("daemon: catalog refresh failed (%v) — keeping the running configuration", p)
+			log.Errorf("daemon: %s failed (%v) — keeping the running configuration", what, p)
 		}
 	}()
 	// A reload revokes a live edit-protected grant: wait for the session to end instead.
 	for r.editActive() {
 		select {
 		case <-r.done:
-			return
+			return false
 		case <-time.After(time.Second):
 		}
 	}
+	r.engine.Lock()
+	defer r.engine.Unlock()
 	r.mu.Lock()
 	cat, cfg := r.cat, r.cfg
 	r.mu.Unlock()
-	cause := r.takeCause()
-	if err := r.refreshOnce(cat, cfg, cause); err != nil {
-		log.Errorf("daemon: catalog refresh (%s): %v — keeping the running configuration", cause, err)
-	}
+	fn(cat, cfg)
+	return true
 }
 
-func (r *catalogRefresher) refreshOnce(cat *install.Catalog, cfg *daemonconfig.Config, cause string) error {
+// refreshPlan is what a refresh makes of daemon.conf.
+type refreshPlan struct {
+	cur, text []byte
+	cfg       *daemonconfig.Config // text parsed; the running config when nothing changes
+	changes   []install.SectionChange
+}
+
+func (p *refreshPlan) changed() bool { return !bytes.Equal(p.cur, p.text) }
+
+// errUnloadedEdit: an operator's edit not yet reloaded is theirs to apply.
+var errUnloadedEdit = errors.New("changed since the daemon loaded it — reload " +
+	"(systemctl reload app-listener-daemon) to apply it")
+
+// expand re-expands cfg's catalog sections with cat, writing nothing. leaving: RefreshOptions.Leaving.
+func (r *catalogRefresher) expand(cat, leaving *install.Catalog, cfg *daemonconfig.Config) (*refreshPlan, error) {
 	cur, err := os.ReadFile(r.configPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// Compare-and-swap: only a file that is still the running config is rewritten. An operator's
-	// edit not yet reloaded is theirs to apply.
+	// Compare-and-swap: only a file that is still the running config is rewritten.
 	if !bytes.Equal(cur, cfg.Raw) {
-		log.Warnf("daemon: catalog refresh skipped: %s changed since the daemon loaded it — reload "+
-			"(systemctl reload app-listener-daemon) to apply it", r.configPath)
-		return nil
+		return nil, fmt.Errorf("%s %w", r.configPath, errUnloadedEdit)
 	}
 	users, err := r.listUsers()
 	if err != nil {
-		return fmt.Errorf("listing users: %w", err)
+		return nil, fmt.Errorf("listing users: %w", err)
 	}
 	live := func(res *daemonconfig.Resource, expand func() []install.BinaryRule) ([]install.BinaryRule, bool, error) {
 		return expand(), res.NeedEncryption, nil
 	}
+	same := &refreshPlan{cur: cur, text: cur, cfg: cfg}
 	// A line the operator added that the catalog doesn't produce stays while its file exists.
 	text, changes, err := cat.Refresh(string(cur), cfg, users,
-		install.RefreshOptions{Live: true, KeepExisting: true, Scan: live, Admit: refreshAdmits})
-	if errors.Is(err, install.ErrNoCatalogMatch) || (err == nil && text == string(cur)) {
-		log.Infof("daemon: catalog refresh (%s): no change", cause)
+		install.RefreshOptions{Live: true, KeepExisting: true, Scan: live, Admit: refreshAdmits, Leaving: leaving})
+	if errors.Is(err, install.ErrNoCatalogMatch) {
+		return same, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	next, err := daemonconfig.Parse([]byte(text))
+	if err != nil {
+		return nil, fmt.Errorf("the refreshed configuration does not parse: %w", err)
+	}
+	if sameConfig(next, cfg) {
+		return same, nil // only formatting moved: no reload for nothing
+	}
+	return &refreshPlan{cur: cur, text: []byte(text), cfg: next, changes: changes}, nil
+}
+
+func (r *catalogRefresher) refreshOnce(cat *install.Catalog, cfg *daemonconfig.Config, cause string) error {
+	if !r.settled {
+		return r.settle(cat, cfg, cause)
+	}
+	p, err := r.expand(cat, nil, cfg)
+	if errors.Is(err, errUnloadedEdit) {
+		log.Warnf("daemon: catalog refresh skipped: %v", err)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	next, err := daemonconfig.Parse([]byte(text))
-	if err != nil {
-		return fmt.Errorf("the refreshed configuration does not parse: %w", err)
-	}
-	if sameConfig(next, cfg) {
+	if !p.changed() {
 		log.Infof("daemon: catalog refresh (%s): no change", cause)
-		return nil // only formatting moved: no reload for nothing
+		return nil
 	}
-	log.Infof("daemon: catalog refresh (%s): applying %d changed section(s)", cause, len(changes))
-	if err := r.swap(cur, []byte(text)); err != nil {
+	log.Infof("daemon: catalog refresh (%s): applying %d changed section(s)", cause, len(p.changes))
+	if err := r.write(p); err != nil {
 		return err
 	}
-	for _, c := range changes {
-		logRefreshChange(os.Stderr, c)
-	}
-	if r.reload() == nil {
-		// The running config stays: put the file back so it keeps describing it.
-		if err := r.swap([]byte(text), cur); err != nil {
-			log.Errorf("daemon: catalog refresh: restoring %s after a failed reload: %v", r.configPath, err)
-		}
-		return errors.New("the reload of the refreshed configuration failed")
+	if next, err := r.engine.reload(cat); next == nil {
+		r.unwrite(p)
+		return fmt.Errorf("the reload of the refreshed configuration failed: %w", err)
 	}
 	return nil
+}
+
+// write puts p's text in daemon.conf, while it still holds what p was made from.
+func (r *catalogRefresher) write(p *refreshPlan) error {
+	if !p.changed() {
+		return nil
+	}
+	if err := swapFile(r.configPath, p.cur, p.text); err != nil {
+		return err
+	}
+	for _, c := range p.changes {
+		logRefreshChange(os.Stderr, c)
+	}
+	return nil
+}
+
+// unwrite puts the running config's text back after a failed reload, so the file keeps describing it.
+func (r *catalogRefresher) unwrite(p *refreshPlan) {
+	if !p.changed() {
+		return
+	}
+	if err := swapFile(r.configPath, p.text, p.cur); err != nil {
+		log.Errorf("daemon: catalog refresh: restoring %s after a failed reload: %v", r.configPath, err)
+	}
 }
 
 // refreshAdmits vets a match the refresh would add. One in the section user's home passes the
@@ -475,11 +542,6 @@ func sameConfig(a, b *daemonconfig.Config) bool {
 	x, y := *a, *b
 	x.Raw, y.Raw = nil, nil
 	return reflect.DeepEqual(x, y)
-}
-
-// swap writes next over the config only while it still holds want.
-func (r *catalogRefresher) swap(want, next []byte) error {
-	return swapFile(r.configPath, want, next)
 }
 
 // swapFile writes next over path, in place, only while it still holds want.

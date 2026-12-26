@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/backups"
+	"github.com/Virgula0/app-listener/internal/catalogstore"
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	"github.com/Virgula0/app-listener/internal/guard"
@@ -86,6 +87,7 @@ func run(req Request) error {
 	if os.Geteuid() != 0 {
 		return errors.New("uninstall must be run as root: sudo app-listener uninstall")
 	}
+	catalogstore.UseActive()
 	if req.Facultatives {
 		return removeFacultatives()
 	}

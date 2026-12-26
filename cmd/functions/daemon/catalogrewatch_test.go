@@ -14,7 +14,7 @@ import (
 // A version installed while a reload rebuilds the watches must still ask for a refresh.
 func TestCatalogWatchRebuildLosesNoVersion(t *testing.T) {
 	root := t.TempDir()
-	r, err := newCatalogRefresher("", install.Current(), &daemonconfig.Config{}, nil, func() {}, func() bool { return false })
+	r, err := newCatalogRefresher("", install.Current(), &daemonconfig.Config{}, nil, &fakeCatalogs{}, func() {}, func() bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}

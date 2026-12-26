@@ -157,7 +157,8 @@ A risky launch still runs, but the process (and its forks; an exec is judged afr
 - gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr.
 
 Fix: start the app without that variable or flag. A process that mapped untrusted code before its
-binary was whitelisted is refused the same way (`op=PRELOADED`).
+binary was whitelisted is refused the same way (`op=PRELOADED`), and so is one started before a
+[catalog update](catalog.md#updating-the-catalog) gave its binary access.
 
 A Bun app compiled with the default `bun build --compile` (and the `bun` CLI itself) also runs the
 `preload` of a `bunfig.toml` in the directory it starts in. The daemon reads each Bun binary's

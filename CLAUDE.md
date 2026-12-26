@@ -414,6 +414,12 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
   `internal/catalog` checks the index, `tools/catalogrelease` + `CheckSuccessor` run in the catalog's CI
   (which builds them from here). A `removed` entry is hidden only by `Offers`, never by `Discover*`:
   the orphan cleanup would drop its vaults' policies.
+- `internal/catalogstore` — which catalog a process works with: a newer signed release from `binaries.db`
+  (`update catalog`), else the embedded one; verified at every load, never fatal at a daemon start. The
+  daemon applies one in `catalogapply.go` under the `reloader` lock: tighten (both versions' rules, then
+  mark the processes no rule judged, `guard.RefusePrior`) → store → `daemon.conf` + reload → settle, undone
+  last first. Never grant before tighten, nor write `daemon.conf` before the DB. A refresh with a catalog
+  not yet settled takes the same path. A new `CandidateDir` field needs its `accessRules` line.
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the
   master key" checks that gate `install`, `uninstall`, `edit-protected`.

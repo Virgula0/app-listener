@@ -11,8 +11,8 @@ import (
 	"github.com/Virgula0/app-listener/internal/install/embeds"
 )
 
-// catalogMajor is the catalog format this binary reads: the MAJOR of a catalog's version.
-const catalogMajor = "1"
+// CatalogMajor is the catalog format this binary reads: the MAJOR of a catalog's version.
+const CatalogMajor = "1"
 
 // everyEvent, alone in a catalog event list, grants every event. An empty or missing list is
 // refused, so a slip can't grant them.
@@ -34,8 +34,8 @@ func DecodeCatalog(data []byte) (*Catalog, error) {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
 	v := catalogVersion.FindStringSubmatch(f.Version)
-	if len(v) != 4 || v[1] != catalogMajor {
-		return nil, fmt.Errorf("catalog: version %q: this app-listener reads format %s only", f.Version, catalogMajor)
+	if len(v) != 4 || v[1] != CatalogMajor {
+		return nil, fmt.Errorf("catalog: version %q: this app-listener reads format %s only", f.Version, CatalogMajor)
 	}
 	if err := f.Check(); err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
@@ -81,4 +81,20 @@ func (c *CandidateDir) readEvents() error {
 	return nil
 }
 
-func embeddedCatalog() (*Catalog, error) { return DecodeCatalog(embeds.Catalog) }
+// embedded is the catalog in the binary: the oldest one a process ever works with.
+var embedded = func() *Catalog {
+	c, err := DecodeCatalog(embeds.Catalog)
+	if err != nil {
+		panic(err) // compiled in, so a build bug: every test of the package fails
+	}
+	return c
+}()
+
+// Embedded is the catalog compiled into this binary.
+func Embedded() *Catalog { return embedded }
+
+// EmbeddedBundle is Embedded as the signed release it came from; its Verify fails for a
+// `make catalog-dev` build.
+func EmbeddedBundle() *catalog.Bundle {
+	return &catalog.Bundle{Version: embedded.version, Index: embeds.Index, Signature: embeds.Signature, Catalog: embeds.Catalog}
+}
