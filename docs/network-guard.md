@@ -49,9 +49,10 @@ memory, or opening its `/proc/<pid>/mem` (`ptrace`, `process_vm_writev`, `pidfd_
 to every process the whitelist doesn't admit (`NETGUARD|PTRACE|...`), and so is exec'ing a
 whitelisted binary under such a tracer (`NETGUARD|TRACED_EXEC|...`).
 
-Processes already running when the guard starts are judged once from `/proc` (environment,
-tracer, mapped libraries), but code written into their memory earlier can't be seen. **Restart
-whitelisted apps after starting the guard.**
+Processes already running when the guard starts are judged once from `/proc` (environment, a tracer
+on any thread, mapped libraries), also when their main thread has exited. One that can't be judged is
+refused until it restarts, and so is one running a library whose directory was deleted. Code written
+into their memory earlier can't be seen. **Restart whitelisted apps after starting the guard.**
 
 ### What code integrity cannot stop
 

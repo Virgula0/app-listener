@@ -24,7 +24,7 @@ const (
 // loop image a failed reuse test left mounted.
 func (s *IntegrationSuite) netIntegrityContainer() testcontainers.Container {
 	c := s.acquirePool("netintegrity")
-	s.exec(c, []string{"sh", "-c", "pkill -f '" + netIntDir + "/[p]robe' ; pkill -f '/mnt/img/[b]in' ; " +
+	s.exec(c, []string{"sh", "-c", "pkill -x probe ; pkill -x inject ; pkill -f '/mnt/img/[b]in' ; " +
 		"mountpoint -q /mnt/img && umount /mnt/img ; losetup -D 2>/dev/null ; " +
 		"rm -rf " + netIntDir + " /mnt/img /tmp/img /tmp/go /tmp/pre-*.out " + netIntEvil + " ; true"})
 	s.exec(c, []string{"sh", "-c", "mkdir -p " + netIntDir + " && chmod 755 " + netIntDir})
@@ -164,6 +164,52 @@ func (s *IntegrationSuite) TestNetworkGuard_Integrity_PreexistingProcesses() {
 			}
 		}
 		s.Require().Containsf(got, want, "%s", out)
+	}
+}
+
+// TestNetworkGuard_Integrity_PreexistingThreads: what the main thread doesn't show about a process
+// started before the guard still counts: it exited alone (no exe, environ or maps under
+// /proc/<pid>), or only another thread is traced. So does a library whose directory is gone.
+func (s *IntegrationSuite) TestNetworkGuard_Integrity_PreexistingThreads() {
+	c := s.netIntegrityContainer()
+	out := func(name string) string { return "/tmp/pre-" + name + ".out" }
+	start := func(env, mainThread, name string) {
+		s.exec(c, []string{"sh", "-c", fmt.Sprintf("%s nohup %s waitthread %s /tmp/go%s > %s 2>&1 &",
+			env, netIntProbe, mainThread, netIntDst, out(name))})
+	}
+	start("LD_PRELOAD="+netIntEvil, "exit", "preload")
+	start("", "exit", "clean")
+	start("", "stay", "traced")
+	s.exec(c, []string{"sh", "-c", fmt.Sprintf("mkdir -p /tmp/gone && cp %s /tmp/gone/ && (nohup %s wait /tmp/go%s "+
+		"/tmp/gone/evil.so > %s 2>&1 &) ; for i in $(seq 100); do grep -q LIB_PROBE_LOADED %[4]s && break; sleep 0.1; "+
+		"done; rm -rf /tmp/gone", netIntEvil, netIntProbe, netIntDst, out("gonedir"))})
+	s.exec(c, []string{"sh", "-c", "for i in $(seq 100); do p=$(pgrep -f '" + netIntDir + "/[p]robe waitthread stay'); " +
+		"[ -n \"$p\" ] && [ \"$(ls /proc/$p/task | wc -l)\" = 2 ] && break; sleep 0.1; done; " +
+		"nohup " + netIntInj + " seizethread $p > " + out("seize") + " 2>&1 &"})
+
+	// comm, as an exited main thread leaves no command line to match.
+	code, got := 1, ""
+	for dl := time.Now().Add(15 * time.Second); code != 0 && time.Now().Before(dl); time.Sleep(100 * time.Millisecond) {
+		code, got = s.exec(c, []string{"sh", "-c", "cat /tmp/pre-*.out; grep -q LIB_PROBE_LOADED " + out("preload") +
+			" && grep -q LIB_PROBE_LOADED " + out("gonedir") +
+			" && grep -q seize=OK " + out("seize") + " && [ \"$(grep -l '^State:.Z' $(pgrep -x probe | " +
+			"sed 's|.*|/proc/&/status|') | wc -l)\" = 2 ]"})
+	}
+	s.Require().Zerof(code, "the pre-existing probes did not start: %s", got)
+
+	s.startNetworkGuardStd(c, "-w", guardBinaryFlag(netIntProbe))
+	defer s.stopNetGuard(c)
+
+	s.exec(c, []string{"touch", "/tmp/go"})
+	for name, want := range map[string]string{"preload": "rc=EPERM", "clean": "rc=ECONNREFUSED", "traced": "rc=EPERM",
+		"gonedir": "rc=EPERM"} {
+		got := ""
+		for dl := time.Now().Add(10 * time.Second); time.Now().Before(dl); time.Sleep(200 * time.Millisecond) {
+			if _, got = s.exec(c, []string{"cat", out(name)}); strings.Contains(got, "rc=") {
+				break
+			}
+		}
+		s.Assert().Containsf(got, want, "%s", name)
 	}
 }
 
