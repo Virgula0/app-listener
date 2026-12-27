@@ -52,6 +52,7 @@ const (
 	trustProfile     uint32 = 9
 	trustProfileMark uint32 = 10
 	trustAnchored    uint32 = 11
+	trustUnjudged    uint32 = 12
 )
 
 // TrustGuard owns guard_trusted_files and the daemon-wide trusted-binary/library protections
@@ -625,6 +626,8 @@ var trustDenials = map[uint32][2]string{
 	trustProfile: {"PROFILE", "this browser runs on a profile outside its guarded tree (--profile, " +
 		"--user-data-dir, HOME), whose settings or extensions are its caller's; it and what it starts never " +
 		"read a secret"},
+	trustUnjudged: {"UNJUDGED", "the kernel skipped the check of this launch's arguments and env (many programs " +
+		"started at once); start it again"},
 	trustAnchored: {"ANCHORED", "the app reads this file only below its own directory: a symlink or mount on " +
 		"the way leads to another file"},
 	trustLibload: {"LIBLOAD", "a whitelisted binary tried to exec-map an untrusted file " +

@@ -76,6 +76,7 @@
 #define TRUST_PROFILE 9    // the same, marked for running on a profile its caller made
 #define TRUST_PROFILE_MARK 10 // a browser locked or opened a profile anchor outside every secret root
 #define TRUST_ANCHORED 11  // an app opened its anchored input outside every root reserving it
+#define TRUST_UNJUDGED 12  // a code-suspect process whose launch was never judged opened a guarded file
 
 struct inode_key {
 	__u64 dev;
@@ -1070,7 +1071,7 @@ static __always_inline int own_mounts(struct inode_key *exe)
 __noinline int trust_suspect(void)
 {
 	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	if (bpf_map_lookup_elem(&trust_code_suspect, &tgid))
+	if (code_suspect())
 		return 1;
 	if (!foreign_mounts())
 		return 0;
@@ -1303,7 +1304,7 @@ static __always_inline int mark_code_suspect(void)
 {
 	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
 	__u8 *cur = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (cur)
+	if (cur && *cur != SUSPECT_UNJUDGED)
 		return 0; // already marked; a launch mark keeps its reason
 	__u8 v = SUSPECT_PRELOAD;
 	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
@@ -1361,7 +1362,8 @@ __noinline int trust_suspect_denied(__u64 dir, int change)
 	__u8 *mark = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
 	__u8 why = mark ? *mark : SUSPECT_ARGV; // trust_suspect's own mark, not recorded
 	__u32 kind = why == SUSPECT_LAUNCH ? TRUST_LAUNCH : why == SUSPECT_ARGV ? TRUST_ARGV :
-		     why == SUSPECT_BUNFIG ? TRUST_BUNFIG : why == SUSPECT_PROFILE ? TRUST_PROFILE : TRUST_SUSPECT;
+		     why == SUSPECT_BUNFIG ? TRUST_BUNFIG : why == SUSPECT_PROFILE ? TRUST_PROFILE :
+		     why == SUSPECT_UNJUDGED ? TRUST_UNJUDGED : TRUST_SUSPECT;
 	int root = guarded_root_kind(dentry);
 	if (root != ROOT_SECRET && !(root == ROOT_CODE && change))
 		return 0;
@@ -2269,12 +2271,20 @@ static long launch_step(__u64 i, void *ctx)
 	return 0;
 }
 
+static __always_inline void launch_clean(__u32 tgid)
+{
+	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	if (why && *why == SUSPECT_UNJUDGED) // not a mark trust_mmap made while the image loaded
+		bpf_map_delete_elem(&trust_code_suspect, &tgid);
+}
+
 // trust_exec_launch judges a whitelisted Node/Electron, Chromium, JVM or Bun runtime's launch: an env var or argv
 // flag that makes it run code its caller chose (trust_launch) marks the process code-suspect
 // (SUSPECT_LAUNCH), so it never reads a secret nor changes an app's code tree. sched_process_exec
 // fires after the new stack holds argv/env and before any user code runs, so nothing in the image
-// can rewrite them first (unlike /proc/<pid>/environ). bprm_committed_creds cleared the previous
-// image's mark just before. An unmarkable process is killed: the hook cannot refuse the exec.
+// can rewrite them first (unlike /proc/<pid>/environ). bprm_committed_creds marked the process
+// SUSPECT_UNJUDGED just before; only a clean verdict here clears that. An unmarkable process is
+// killed: the hook cannot refuse the exec.
 // The launch is never judged again: an updater-made exe not admitted yet (updater_origin) is
 // judged by every runtime's rules, as its classes are unknown, bar the generic-Electron app check
 // (any other exe's positional argv, `steam steam://...`, would mark it). A whitelisted binary with
@@ -2323,8 +2333,12 @@ int trust_exec_launch(unsigned long long *ctx)
 	}
 	if (unadmitted)
 		classes = TRUSTED_RUNTIMES;
-	if (!p || (!classes && !set))
+	if (!p)
 		return 0;
+	if (!classes && !set) {
+		launch_clean(tgid);
+		return 0;
+	}
 	__u32 z = 0;
 	struct launch_scan *s = bpf_map_lookup_elem(&trust_launch_scan, &z);
 	if (!s)
@@ -2377,8 +2391,10 @@ int trust_exec_launch(unsigned long long *ctx)
 	long ret = bpf_loop(LAUNCH_STEPS, launch_step, NULL, 0);
 	s = bpf_map_lookup_elem(&trust_launch_scan, &z);
 	int clean = s && ret >= 0 && s->done && !s->risky;
-	if (clean && !s->argv_hit)
+	if (clean && !s->argv_hit) {
+		launch_clean(tgid);
 		return 0;
+	}
 	__u8 v = clean ? SUSPECT_ARGV : SUSPECT_LAUNCH;
 	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
 		bpf_send_signal(9); // SIGKILL
@@ -2388,6 +2404,9 @@ int trust_exec_launch(unsigned long long *ctx)
 // Exec replaces every mapping; runs before the new image's segments and libraries are mapped, so
 // those are judged afresh by trust_mmap. A SUSPECT_PROFILE mark stays: Firefox execs its fork
 // server, which forks every content process, after it reads the profile's prefs.
+// A launch trust_exec_launch has to judge starts out SUSPECT_UNJUDGED: the kernel skips a tracepoint
+// program still running on that CPU, and since 7.0 an exec can be preempted inside it, so any other exec
+// there would go unjudged. LSM programs are never skipped.
 SEC("lsm/bprm_committed_creds")
 int trust_bprm_committed(unsigned long long *ctx)
 {
@@ -2396,6 +2415,14 @@ int trust_bprm_committed(unsigned long long *ctx)
 	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
 	if (why && *why == SUSPECT_PROFILE)
 		return 0;
+	struct inode_key k = {};
+	__u8 *f = current_exe_key(&k) ? bpf_map_lookup_elem(&guard_trusted_files, &k) : NULL;
+	if ((f && (*f & ~TRUSTED_LIB)) || updater_origin()) {
+		__u8 v = SUSPECT_UNJUDGED;
+		if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+			bpf_send_signal(9); // SIGKILL
+		return 0;
+	}
 	bpf_map_delete_elem(&trust_code_suspect, &tgid);
 	return 0;
 }

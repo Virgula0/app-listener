@@ -1143,12 +1143,6 @@ static __always_inline int is_allow_action(const __u8 *action)
 	return 0;
 }
 
-static __always_inline __u8 *code_suspect(void)
-{
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	return bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-}
-
 // guard_unix_roles: exe inodes (userspace's ConnectConfinedNames and AgentNames, held open so the
 // number is never reused). A UNIX_CONFINED exe (ssh-add hands the key it read to whatever agent
 // SSH_AUTH_SOCK names) may unix-connect only to a socket bound inside a guarded tree, and only a
@@ -3156,8 +3150,7 @@ static __always_inline int current_is_inspector(void)
 	struct inode_key ik = {};
 	if (!get_current_exe_inode(&ik) || !is_inspector(&ik))
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	if (bpf_map_lookup_elem(&trust_code_suspect, &tgid))
+	if (code_suspect())
 		return 0;
 	return !exe_refused((struct task_struct *)bpf_get_current_task(), &ik);
 }

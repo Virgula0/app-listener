@@ -123,6 +123,7 @@ const (
 	suspectArgv             = 3
 	suspectBunfig           = 4
 	suspectProfile          = 5
+	suspectUnjudged         = 6
 )
 
 // suspectLabel maps a reason's SUSPECT_* mark to its logged op label; "" when unmarked.
@@ -138,6 +139,8 @@ func suspectLabel(reason uint32) string {
 		return "BUNFIG"
 	case suspectProfile:
 		return "PROFILE"
+	case suspectUnjudged:
+		return "UNJUDGED"
 	default:
 		return ""
 	}

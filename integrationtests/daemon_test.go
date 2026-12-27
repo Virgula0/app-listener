@@ -50,7 +50,9 @@ func parseDaemonEvents(logContent string) []daemonEvent {
 			case "op":
 				ev.Op = value
 			case "comm":
-				ev.Comm = value
+				if ev.Comm == "" { // a PTRACE line's path= names the target's comm too
+					ev.Comm = value
+				}
 			case "uid":
 				ev.UID = value
 			case "path":

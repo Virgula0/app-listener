@@ -68,6 +68,7 @@ struct {
 // where its caller decides what root's paths hold (foreign_mounts, foreign_root).
 // SUSPECT_PROFILE: a browser that locked or opened a profile outside every secret root
 // (trust_profile_anchor). Kept across exec: the profile, not the image, is the caller's.
+// SUSPECT_UNJUDGED: exec'd, its launch not judged clean yet (trust_bprm_committed).
 // Either is refused every regular file below a secret root, any change below a code tree, its exe's
 // writer and updater rights (trust_suspect), guard_ptrace_access_check's inspector grant and, by the
 // guard's whitelist decision, any access below a secret (stat, readdir, xattrs).
@@ -88,6 +89,19 @@ struct {
 #define SUSPECT_ARGV 3
 #define SUSPECT_BUNFIG 4 // a TRUSTED_BUNFIG image: from exec, before ./bunfig.toml's preload runs
 #define SUSPECT_PROFILE 5
+#define SUSPECT_UNJUDGED 6
+
+// code_suspect: the current process's mark, NULL for none. SUSPECT_UNJUDGED counts once the exec is
+// over: until then only the kernel's loader acts, mapping the image and its interpreter.
+static __always_inline __u8 *code_suspect(void)
+{
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	if (!why || *why != SUSPECT_UNJUDGED)
+		return why;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	return BPF_CORE_READ_BITFIELD_PROBED(task, in_execve) ? NULL : why;
+}
 
 static __always_inline __u64 leader_start(struct task_struct *task)
 {

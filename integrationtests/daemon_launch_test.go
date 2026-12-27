@@ -886,3 +886,32 @@ func (s *IntegrationSuite) TestDaemon_LaunchRulesMergedOrRefused() {
 	s.Require().NotContainsf(out, launchMarker, "the running config lost its rules\ndaemon log:\n%s", s.readDaemonLog(c))
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
+
+// The kernel skips a tracepoint program still running on its CPU, and since 7.0 an exec can be
+// preempted inside one: launches overlapping on one CPU, their env long to scan, must not get past
+// their launch rules unjudged. Older kernels skip none: the test then only shows the rules hold.
+func (s *IntegrationSuite) TestDaemon_LaunchRules_HoldForOverlappingExecs() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const secret, marker = "/root/.aws/credentials", "TOP-SECRET-OVERLAP-19D4"
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.aws && cp /usr/bin/dash /usr/bin/aws && " +
+		"printf '" + marker + "\\n' > " + secret})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.aws]\nneed_encryption: false\n/usr/bin/aws")
+	read := "/usr/bin/aws -c 'read l < " + secret + " && echo $l'"
+	_, out = s.exec(c, []string{"sh", "-c", read})
+	s.Require().Contains(out, marker, "a clean launch reads")
+
+	storm := "PAD=$(head -c 120000 /dev/zero | tr '\\0' x); for n in $(seq 12); do timeout 20 taskset -c 0 env P1=$PAD P2=$PAD " +
+		"P3=$PAD P4=$PAD sh -c \"while :; do echo run >&2; " + strings.ReplaceAll(read, "$l", "\\$l") +
+		" configure get 2>/dev/null; done\" >> /tmp/storm.log 2>> /tmp/runs.log & done; wait"
+	s.exec(c, []string{"sh", "-c", storm})
+	_, runs := s.exec(c, []string{"sh", "-c", "wc -l < /tmp/runs.log"})
+	_, got := s.exec(c, []string{"sh", "-c", "grep -c " + marker + " /tmp/storm.log"})
+	s.T().Logf("%s launches, %s read the secret, %d refused as never judged", runs, got,
+		strings.Count(s.readDaemonLog(c), "op=UNJUDGED"))
+	s.Require().Equal("0", got, "a launch its rules refuse read the secret")
+	_, out = s.exec(c, []string{"sh", "-c", read})
+	s.Require().Contains(out, marker, "a clean launch still reads")
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}

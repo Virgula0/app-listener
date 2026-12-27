@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"encoding/pem"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,6 +131,27 @@ func (s *IntegrationSuite) updateCatalog(c testcontainers.Container, args ...str
 	return out
 }
 
+// reloadUntilInUse reloads the daemon until it uses the approved version. Forks all over the host can
+// keep RefusePrior from a quiet look at /proc: the release then waits for the next reload, sent here.
+// Any other outcome fails.
+func (s *IntegrationSuite) reloadUntilInUse(c testcontainers.Container, version string) {
+	const tries = 8
+	wait := `for i in $(seq 300); do grep -q "catalog $0 is in use" /tmp/daemon.log && echo applied && exit; ` +
+		`[ "$(grep -c "catalog $0: .*too many processes start at once" /tmp/daemon.log)" -ge "$1" ] && echo busy && exit; ` +
+		`sleep 0.2; done; echo timeout`
+	for try := 1; try <= tries; try++ {
+		s.signalDaemon(c, "HUP")
+		_, got := s.exec(c, []string{"sh", "-c", wait, version, strconv.Itoa(try)})
+		if got == "applied" {
+			return
+		}
+		s.Require().Equalf("busy", got, "catalog %s not applied; status:\n%s\nlog:\n%s", version,
+			s.updateCatalog(c, "status"), s.readDaemonLog(c))
+		s.T().Logf("catalog %s postponed: the host starts too many processes (try %d)", version, try)
+	}
+	s.Require().Failf("the host never settled", "catalog %s was postponed %d times", version, tries)
+}
+
 func (s *IntegrationSuite) killPIDs(c testcontainers.Container, pids ...int) {
 	for _, pid := range pids {
 		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill -9 %d 2>/dev/null || true", pid)})
@@ -159,9 +181,7 @@ func (s *IntegrationSuite) TestDaemon_CatalogUpdate_RulesBeforeAccess() {
 
 	out := s.updateCatalog(c, "--yes")
 	s.Require().Contains(out, updateNewBin+" may do everything", "the new access must be shown")
-	s.signalDaemon(c, "HUP")
-	s.Require().Truef(s.awaitLog(c, "catalog "+updateVersion+" is in use", 60*time.Second), "not applied; status:\n%s\nlog:\n%s",
-		s.updateCatalog(c, "status"), s.readDaemonLog(c))
+	s.reloadUntilInUse(c, updateVersion)
 	s.Require().Contains(s.updateRead(c, "", updateNewBin), updateMarker, "a clean launch must read now")
 	time.Sleep(3 * time.Second)
 	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
@@ -187,9 +207,8 @@ func (s *IntegrationSuite) TestDaemon_CatalogUpdate_RulesBeforeAccess() {
 	s.Require().NotContains(s.readDaemonLog(c), "CRITICAL", "offline start")
 
 	s.updateCatalog(c, "rollback", "--yes")
-	s.signalDaemon(c, "HUP")
 	base := install.Embedded().Version()
-	s.Require().Truef(s.awaitLog(c, "catalog "+base+" is in use", 60*time.Second), "not rolled back; log:\n%s", s.readDaemonLog(c))
+	s.reloadUntilInUse(c, base)
 	s.Require().NotContains(s.updateRead(c, "", updateNewBin), updateMarker, "a rollback must take the access back")
 	s.Require().Contains(s.updateRead(c, "", "/usr/bin/aws"), updateMarker, "aws keeps it")
 	s.Require().Contains(s.updateCatalog(c, "status"), "rolled back to "+base)
@@ -222,7 +241,9 @@ func (s *IntegrationSuite) TestDaemon_CatalogUpdate_WaitsForARunningProgram() {
 }
 
 // checksItself makes the daemon look for a release soon after its start, not only once a day.
-func checksItself(req *testcontainers.ContainerRequest) { req.Env["APPLISTENER_TEST_CATALOG_CHECK_AFTER"] = "2s" }
+func checksItself(req *testcontainers.ContainerRequest) {
+	req.Env["APPLISTENER_TEST_CATALOG_CHECK_AFTER"] = "2s"
+}
 
 // The daemon's own check, through its unprivileged worker: a release that gives a program access is only
 // staged, over a reload and a restart too, until the operator (here the window's backend) says yes.

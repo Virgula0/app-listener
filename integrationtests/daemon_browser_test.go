@@ -200,10 +200,9 @@ func (s *IntegrationSuite) TestDaemon_RealBrowserProfiles() {
 	s.Require().NotContainsf(log, "PROFILE comm=", "a profile inside the tree marked a browser:\n%s", s.browserDaemonLog(c))
 	// Only a whitelisted binary may look inside /protected: that the browsers used their profiles
 	// there unhindered shows as no denial of theirs so far.
-	for line := range strings.SplitSeq(log, "\n") {
-		s.Require().Falsef(strings.Contains(line, "DENIED") && strings.Contains(line, "comm=chrome") ||
-			strings.Contains(line, "DENIED") && strings.Contains(line, "comm=firefox"),
-			"a browser was refused its own profile: %s", line)
+	for _, ev := range parseDaemonEvents(log) {
+		s.Require().Falsef(ev.Denied && (strings.HasPrefix(ev.Comm, "chrome") || strings.HasPrefix(ev.Comm, "firefox")),
+			"a browser was refused its own profile: %+v", ev)
 	}
 
 	s.requireBrowserDenied(c, "ff-out", s.browse(c, "ff-out", noSandbox, firefox+"/tmp/ff-out"), "PROFILE")

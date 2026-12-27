@@ -337,6 +337,10 @@ nothing, so the process refuses to start instead.
   (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused
   inode number (`exe_supersede.h`, shared by the guard and trust objects).
+- **A tracing program (tp_btf, fexit, kprobe) can be skipped**: the kernel drops a run while the same program is
+  active on that CPU, and since 7.0 tracepoints are preemptible, so overlapping execs do it (`recursion_misses`).
+  An LSM program never is. A decision made in one needs an LSM hook to set the refusing state first
+  (`SUSPECT_UNJUDGED`: `trust_bprm_committed` sets it, `trust_exec_launch` clears it).
 - **tracepoints / kretprobes, and fexit (else kprobe) on `inet[6]_sendmsg`** (`network monitor`) — TCP/UDP/DNS.
 
 **Identity is the executable's inode, never its name or comm** — renaming or comm-spoofing

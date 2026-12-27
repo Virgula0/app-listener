@@ -160,6 +160,10 @@ Fix: start the app without that variable or flag. A process that mapped untruste
 binary was whitelisted is refused the same way (`op=PRELOADED`), and so is one started before a
 [catalog update](catalog.md#updating-the-catalog) gave its binary access.
 
+A launch counts as risky until it has been judged. When many programs start at once, the kernel can
+skip the check of one of them (seen since Linux 7.0). That process is refused the same way
+(`TRUST DENIED  op=UNJUDGED`), and starting the program again fixes it.
+
 A Bun app compiled with the default `bun build --compile` (and the `bun` CLI itself) also runs the
 `preload` of a `bunfig.toml` in the directory it starts in. The daemon reads each Bun binary's
 embedded flags; one that loads `bunfig.toml` never reads a secret (`TRUST DENIED  op=BUNFIG`),
