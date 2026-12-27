@@ -239,8 +239,13 @@ would run unrestricted.
 
 ### Rolling back
 
-A rollback also takes the lines only the newer catalog admitted out of `daemon.conf`, one you wrote
-by hand for the same path too. The version you left is marked `rejected`, and `update catalog` says so
+A rollback also takes the lines only the newer catalog admitted out of `daemon.conf`, in every section
+an app of the newer catalog decides: a line you wrote there by hand for the same path goes too, and so do
+the lines of a section whose folder is missing now. A section for an app only the newer catalog has stays
+guarded, without the app's programs: add them by hand, or remove the section with
+`install catalog delete`. Sections of your own are left alone. The lines go before the older catalog is
+stored, so an interrupted rollback never leaves a program listed without its launch rules: the next start
+finishes it. The version you left is marked `rejected`, and `update catalog` says so
 before offering it again.
 
 `app-listener update catalog verify FILE` checks a compiled `catalog.json` against this version's rules,

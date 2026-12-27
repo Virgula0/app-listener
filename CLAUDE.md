@@ -427,7 +427,8 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
   release; `stagedUnasked` applies one with no `AccessChanges` under the lock that applies it, and it is never
   recorded as approved: a section added in between can turn it into a grant. It downloads through
   `internal/catalogfetch` (jail role `fetch`: nobody, network, no filter), never from the daemon's own process.
-  Never grant before tighten, nor write `daemon.conf` before the DB. A refresh with a catalog
+  Never grant before tighten, nor write a grant to `daemon.conf` before the DB. A rollback is the other way
+  round: `Catalog.Withdraw` takes the newer catalog's programs out of `daemon.conf` before the DB changes. A refresh with a catalog
   not yet settled takes the same path. A new `CandidateDir` field needs its `accessRules` line.
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the

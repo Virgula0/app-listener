@@ -408,9 +408,11 @@ func (r *catalogRefresher) exclusive(what string, fn func(*install.Catalog, *dae
 // refreshPlan is what a refresh makes of daemon.conf.
 type refreshPlan struct {
 	cur, text []byte
-	cfg       *daemonconfig.Config // text parsed; the running config when nothing changes
-	changes   []install.SectionChange
-	written   bool
+	// bare is cur without the lines a rollback withdraws, on disk before the older catalog is stored.
+	bare    []byte
+	cfg     *daemonconfig.Config // text parsed; the running config when nothing changes
+	changes []install.SectionChange
+	onDisk  []byte // what daemon.conf holds now: cur, bare or text
 }
 
 func (p *refreshPlan) changed() bool { return !bytes.Equal(p.cur, p.text) }
@@ -419,7 +421,8 @@ func (p *refreshPlan) changed() bool { return !bytes.Equal(p.cur, p.text) }
 var errUnloadedEdit = errors.New("changed since the daemon loaded it — reload " +
 	"(systemctl reload app-listener-daemon) to apply it")
 
-// expand re-expands cfg's catalog sections with cat, writing nothing. leaving: RefreshOptions.Leaving.
+// expand re-expands cfg's catalog sections with cat, writing nothing. leaving, set for a rollback, is
+// the newer catalog: what only it admits goes first (Catalog.Withdraw).
 func (r *catalogRefresher) expand(cat, leaving *install.Catalog, cfg *daemonconfig.Config) (*refreshPlan, error) {
 	cur, err := os.ReadFile(r.configPath)
 	if err != nil {
@@ -436,12 +439,17 @@ func (r *catalogRefresher) expand(cat, leaving *install.Catalog, cfg *daemonconf
 	live := func(res *daemonconfig.Resource, expand func() []install.BinaryRule) ([]install.BinaryRule, bool, error) {
 		return expand(), res.NeedEncryption, nil
 	}
-	same := &refreshPlan{cur: cur, text: cur, cfg: cfg}
+	base := &refreshPlan{cur: cur, bare: cur, text: cur, cfg: cfg, onDisk: cur}
+	if leaving != nil {
+		if withdrawErr := r.withdraw(base, cat, leaving); withdrawErr != nil {
+			return nil, withdrawErr
+		}
+	}
 	// A line the operator added that the catalog doesn't produce stays while its file exists.
-	text, changes, err := cat.Refresh(string(cur), cfg, users,
-		install.RefreshOptions{Live: true, KeepExisting: true, Scan: live, Admit: refreshAdmits, Leaving: leaving})
+	text, changes, err := cat.Refresh(string(base.bare), base.cfg, users,
+		install.RefreshOptions{Live: true, KeepExisting: true, Scan: live, Admit: refreshAdmits})
 	if errors.Is(err, install.ErrNoCatalogMatch) {
-		return same, nil
+		return base, nil
 	}
 	if err != nil {
 		return nil, err
@@ -450,10 +458,26 @@ func (r *catalogRefresher) expand(cat, leaving *install.Catalog, cfg *daemonconf
 	if err != nil {
 		return nil, fmt.Errorf("the refreshed configuration does not parse: %w", err)
 	}
-	if sameConfig(next, cfg) {
-		return same, nil // only formatting moved: no reload for nothing
+	if sameConfig(next, base.cfg) {
+		return base, nil // only formatting moved: no reload for nothing
 	}
-	return &refreshPlan{cur: cur, text: []byte(text), cfg: next, changes: changes}, nil
+	base.text, base.cfg, base.changes = []byte(text), next, append(base.changes, changes...)
+	return base, nil
+}
+
+// withdraw makes p's text and config the ones without the lines only leaving admits.
+func (r *catalogRefresher) withdraw(p *refreshPlan, cat, leaving *install.Catalog) error {
+	accounts, err := r.listAccounts()
+	if err != nil {
+		return fmt.Errorf("listing users: %w", err)
+	}
+	text, changes := cat.Withdraw(string(p.cur), leaving, accounts)
+	cfg, err := daemonconfig.Parse([]byte(text))
+	if err != nil {
+		return fmt.Errorf("the configuration without what catalog %s gave does not parse: %w", leaving.Version(), err)
+	}
+	p.bare, p.text, p.cfg, p.changes = []byte(text), []byte(text), cfg, changes
+	return nil
 }
 
 func (r *catalogRefresher) refreshOnce(cat *install.Catalog, cfg *daemonconfig.Config, cause string) error {
@@ -477,33 +501,38 @@ func (r *catalogRefresher) refreshOnce(cat *install.Catalog, cfg *daemonconfig.C
 		return err
 	}
 	if next, err := r.engine.reload(cat); next == nil {
-		_ = r.unwrite(p) // logged
+		_ = r.unwrite(p, p.cur) // logged
 		return fmt.Errorf("the reload of the refreshed configuration failed: %w", err)
 	}
 	return nil
 }
 
-// write puts p's text in daemon.conf, while it still holds what p was made from.
-func (r *catalogRefresher) write(p *refreshPlan) error {
-	if !p.changed() {
+// put makes daemon.conf hold text, while it still holds what p last left there.
+func (r *catalogRefresher) put(p *refreshPlan, text []byte) error {
+	if bytes.Equal(p.onDisk, text) {
 		return nil
 	}
-	if err := swapFile(r.configPath, p.cur, p.text); err != nil {
+	if err := swapFile(r.configPath, p.onDisk, text); err != nil {
 		return err
 	}
-	p.written = true
+	p.onDisk = text
+	return nil
+}
+
+// write puts p's text in daemon.conf.
+func (r *catalogRefresher) write(p *refreshPlan) error {
+	if err := r.put(p, p.text); err != nil {
+		return err
+	}
 	for _, c := range p.changes {
 		logRefreshChange(os.Stderr, c)
 	}
 	return nil
 }
 
-// unwrite puts the running config's text back after a failed reload, so the file keeps describing it.
-func (r *catalogRefresher) unwrite(p *refreshPlan) error {
-	if !p.changed() || !p.written {
-		return nil
-	}
-	err := swapFile(r.configPath, p.text, p.cur)
+// unwrite puts text, p's cur or bare, back after a failure, so the file keeps describing the running config.
+func (r *catalogRefresher) unwrite(p *refreshPlan, text []byte) error {
+	err := r.put(p, text)
 	if err != nil {
 		log.Errorf("daemon: CRITICAL: catalog refresh: restoring %s after a failed reload: %v", r.configPath, err)
 	}
@@ -554,7 +583,8 @@ func sameConfig(a, b *daemonconfig.Config) bool {
 	return reflect.DeepEqual(x, y)
 }
 
-// swapFile writes next over path, in place, only while it still holds want.
+// swapFile writes next over path, in place, only while it still holds want. On disk before it returns: a
+// catalog stored after it must not survive a power loss that this write doesn't.
 func swapFile(path string, want, next []byte) error {
 	cur, err := os.ReadFile(path)
 	if err != nil {
@@ -563,7 +593,22 @@ func swapFile(path string, want, next []byte) error {
 	if !bytes.Equal(cur, want) {
 		return fmt.Errorf("%s changed meanwhile — not overwriting it", path)
 	}
-	return os.WriteFile(path, next, 0o600) //nolint:gosec // G703: the daemon's own config path
+	if err := writeSynced(path, next); err != nil {
+		return errors.Join(err, writeSynced(path, want)) // the caller takes a failure for no change
+	}
+	return nil
+}
+
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
 
 // logRefreshChange prints one refreshed section as a journal line.

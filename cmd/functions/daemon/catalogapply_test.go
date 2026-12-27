@@ -20,6 +20,7 @@ type fakeEngine struct {
 	t           *testing.T
 	confPath    string
 	onStep      func(step string)
+	onReload    func(*install.Catalog, *daemonconfig.Config) // committed
 	steps       []string
 	reloads     int
 	failReload  int // this many reloads fail, without a change
@@ -48,6 +49,9 @@ func (e *fakeEngine) reload(cat *install.Catalog) (*daemonconfig.Config, error) 
 	cfg, err := daemonconfig.Load(e.confPath)
 	if err != nil {
 		e.t.Fatal(err)
+	}
+	if e.onReload != nil {
+		e.onReload(cat, cfg)
 	}
 	if e.failTrust > 0 {
 		e.failTrust--

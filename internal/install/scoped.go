@@ -140,8 +140,7 @@ func refreshScoped(fresh, old []ScopedRule, sectionPath string, watchPaths []str
 		}
 	}
 	return slices.DeleteFunc(out, func(r ScopedRule) bool {
-		return !scopeFits(r.Watch, sectionPath, watchPaths) || entry.retiredScoped(u, r) ||
-			entry.withdrawn(opts.Leaving, u, r.Path, scopedPatterns(u, r.Watch))
+		return !scopeFits(r.Watch, sectionPath, watchPaths) || entry.retiredScoped(u, r)
 	})
 }
 

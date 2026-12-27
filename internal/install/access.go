@@ -286,27 +286,6 @@ func (cat *Catalog) Tightened(next *Catalog) *Catalog {
 	return out
 }
 
-// withdrawn reports whether only leaving, not c, admits path through the patterns pick selects. A
-// refresh keeps every line whose file exists, so going back from a newer catalog would otherwise leave
-// its programs whitelisted without the rules it had for them.
-func (c *CandidateDir) withdrawn(leaving *Catalog, u User, path string, pick func(*CandidateDir) []string) bool {
-	if leaving == nil {
-		return false
-	}
-	matches := func(e *CandidateDir) bool {
-		return slices.ContainsFunc(pick(e), func(p string) bool {
-			ok, err := filepath.Match(expandPlaceholders(p, u.Name, u.Home), path)
-			return err == nil && ok
-		})
-	}
-	newer := leaving.Entry(c.ID)
-	return newer != nil && matches(newer) && !matches(c)
-}
-
-func whitelistPatterns(c *CandidateDir) []string { return slices.Collect(maps.Keys(c.Whitelist)) }
-
-func writerPatterns(c *CandidateDir) []string { return c.LibDirWriters }
-
 // scopedPatterns selects the scoped_binary patterns of the tree watch.
 func scopedPatterns(u User, watch string) func(*CandidateDir) []string {
 	return func(c *CandidateDir) []string {

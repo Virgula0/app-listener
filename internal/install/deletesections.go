@@ -62,13 +62,15 @@ func topLevelSection(line string) (ConfigSection, bool) {
 		return ConfigSection{Kind: SectionWatch, Key: p}, true
 	}
 	if port, ok, err := daemonconfig.ParsePortSection(t); ok && err == nil {
-		return ConfigSection{Kind: SectionPort, Key: "tcp/" + strconv.Itoa(int(port))}, true
+		return ConfigSection{Kind: SectionPort, Key: portKey(port)}, true
 	}
 	if name, ok, err := daemonconfig.ParseSecretSection(t); ok && err == nil {
 		return ConfigSection{Kind: SectionSecret, Key: name}, true
 	}
 	return ConfigSection{}, false
 }
+
+func portKey(port uint16) string { return "tcp/" + strconv.Itoa(int(port)) }
 
 func sectionWatchPaths(body []string) []string {
 	var out []string

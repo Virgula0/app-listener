@@ -400,15 +400,18 @@ func (c *CandidateDir) ExpandLibDirWriters(user, home string) []string {
 	return out
 }
 
+func (c *CandidateDir) libraryBlockName(user string) string {
+	if user == "" {
+		return c.Name
+	}
+	return c.Name + " (" + user + ")"
+}
+
 // LibraryBlockFor builds this entry's `[libraries "<name> (<user>)"]` block for one user. The user
 // is in the name because library trees are per-user (own runtime, own writers) and the installer
 // finds the block by name on refresh.
 func (c *CandidateDir) LibraryBlockFor(user, home string) LibraryBlock {
-	name := c.Name
-	if user != "" {
-		name += " (" + user + ")"
-	}
-	b := LibraryBlock{Name: name, Libs: c.ExpandLibs(user, home), LibDirs: c.ExpandLibDirs(user, home)}
+	b := LibraryBlock{Name: c.libraryBlockName(user), Libs: c.ExpandLibs(user, home), LibDirs: c.ExpandLibDirs(user, home)}
 	if len(b.LibDirs) > 0 {
 		b.LibWriters = c.ExpandLibDirWriters(user, home) // a writer of no lib_dir grants nothing
 	}

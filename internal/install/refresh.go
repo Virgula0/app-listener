@@ -42,9 +42,6 @@ type RefreshOptions struct {
 	Scan         SectionScan
 	// Admit, when set, vets each line the refresh would add to a section (one it doesn't list yet).
 	Admit func(u User, b BinaryRule) bool
-	// Leaving, set for a catalog rollback, is the newer catalog: KeepExisting drops the lines only its
-	// patterns admit.
-	Leaving *Catalog
 }
 
 // Refresh re-expands the whitelist of every catalog section of confText (the text cfg was
@@ -130,7 +127,7 @@ func (cat *Catalog) RefreshSection(confText string, r *daemonconfig.Resource, us
 		fresh = keepExisting(fresh, r)
 	}
 	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool {
-		return entry.retired(*user, b.Path) || entry.withdrawn(opts.Leaving, *user, b.Path, whitelistPatterns)
+		return entry.retired(*user, b.Path)
 	})
 	fresh = SortWhitelist(fresh) // keepExisting appends unsorted
 	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
@@ -160,7 +157,7 @@ func (cat *Catalog) RefreshSection(confText string, r *daemonconfig.Resource, us
 	// live one would leave that code tree writable. No lib_dir found in an encrypted section looks
 	// locked. Script writers go in every mode: an unreadable line is never taken for one.
 	vanished := opts.KeepExisting && (!encrypted || len(block.LibDirs) > 0)
-	text, gone := PruneLibraryBlock(text, block.Name, staleLibLine(entry, *user, vanished, opts.Leaving))
+	text, gone := PruneLibraryBlock(text, block.Name, staleLibLine(entry, *user, vanished))
 	change.Dropped = append(change.Dropped, gone...)
 	// Every refresh re-scans every section: only one whose text moved is worth a line.
 	logf := log.Debugf
@@ -175,9 +172,9 @@ func (cat *Catalog) RefreshSection(confText string, r *daemonconfig.Resource, us
 // can't serve: a lib_binary that is a "#!" script (never matches), or, when vanished, a path that
 // is gone (an app version its updater removed; the refresh re-adds it if it returns), and, always,
 // a Retired lib_binary. A hand-written line, or any error but ENOENT, keeps it.
-func staleLibLine(entry *CandidateDir, u User, vanished bool, leaving *Catalog) func(keyword, path string) bool {
+func staleLibLine(entry *CandidateDir, u User, vanished bool) func(keyword, path string) bool {
 	return func(keyword, path string) bool {
-		if keyword == daemonconfig.DirectiveLibBinary && (entry.retired(u, path) || entry.withdrawn(leaving, u, path, writerPatterns)) {
+		if keyword == daemonconfig.DirectiveLibBinary && entry.retired(u, path) {
 			return true
 		}
 		var patterns []string

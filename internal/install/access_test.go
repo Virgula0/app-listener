@@ -152,41 +152,6 @@ func TestTightenedOnlyRestricts(t *testing.T) {
 	}
 }
 
-func TestRollbackDropsWhatOnlyTheNewerCatalogAdmits(t *testing.T) {
-	bin, home := t.TempDir(), t.TempDir()
-	section := filepath.Join(home, ".aws")
-	if err := os.Mkdir(section, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"aws", "aws2", "mine"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("x"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	at := func(name string) string { return filepath.Join(bin, name) }
-	older := decode(t, changed(t, "aws", obj{"whitelist": all(at("aws")), "launch_rules": nil}))
-	newer := decode(t, changed(t, "aws", obj{"whitelist": all(at("aws"), at("aws2")), "launch_rules": nil}))
-	text := "[watch " + section + "]\nneed_encryption: false\n" + at("aws") + "\n" + at("aws2") + "\n" + at("mine") + "\n"
-	cfg, err := daemonconfig.Parse([]byte(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for leaving, want := range map[*Catalog][]string{nil: {"aws", "aws2", "mine"}, newer: {"aws", "mine"}} {
-		got, _, err := older.Refresh(text, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Live: true, KeepExisting: true, Leaving: leaving,
-			Scan: func(_ *daemonconfig.Resource, expand func() []BinaryRule) ([]BinaryRule, bool, error) {
-				return expand(), false, nil
-			}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range []string{"aws", "aws2", "mine"} {
-			if has := strings.Contains(got, `"`+at(name)+`"`); has != slices.Contains(want, name) {
-				t.Errorf("rollback %v: %s listed: %v\n%s", leaving != nil, name, has, got)
-			}
-		}
-	}
-}
-
 // A catalog names a harmless path; what is there decides.
 func TestCatalogMatchThatResolvesToARunnerIsRefused(t *testing.T) {
 	dir := t.TempDir()

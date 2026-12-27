@@ -107,6 +107,9 @@ var errPostponed = errors.New("not applied yet")
 //	grant    daemon.conf, then the reload that admits p's programs
 //	relax    the reload's own last step: only next's restrictions stay
 //
+// A rollback writes daemon.conf without the lines only prev admits (p.bare) before it stores next: next has
+// no rules for those programs, so it must never be the stored catalog while they are listed.
+//
 // A failure undoes the steps done, last first. prev == next settles the catalog a start took from the
 // database: it is stored already.
 func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *daemonconfig.Config, p *refreshPlan) error {
@@ -115,7 +118,12 @@ func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *dae
 		return fmt.Errorf("%w: %w", errPostponed, err)
 	}
 	if prev != next {
-		if err := r.ledger.ActivateCatalog(next.Version()); err != nil {
+		err := r.put(p, p.bare)
+		if err == nil {
+			err = r.ledger.ActivateCatalog(next.Version())
+		}
+		if err != nil {
+			_ = r.unwrite(p, p.cur) // logged; prev, still the stored one, has rules for more than bare lists
 			r.engine.restore(prev, running, false)
 			return fmt.Errorf("%w: %w", errPostponed, err)
 		}
@@ -128,7 +136,7 @@ func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *dae
 		committed = cfg != nil
 	}
 	if err != nil {
-		if undoErr := r.unwrite(p); undoErr != nil {
+		if undoErr := r.unwrite(p, p.bare); undoErr != nil {
 			// daemon.conf keeps next's grants: so must every later reload and start keep its rules.
 			install.Use(next)
 			r.settled = false
@@ -137,6 +145,8 @@ func (r *catalogRefresher) applyChange(prev, next *install.Catalog, running *dae
 		if prev != next {
 			if rejectErr := r.ledger.RejectCatalog(next.Version(), prev.Version(), err.Error()); rejectErr != nil {
 				log.Errorf("daemon: CRITICAL: catalog %s failed but stays the stored one (%v): the next start uses it", next.Version(), rejectErr)
+			} else {
+				_ = r.unwrite(p, p.cur) // logged
 			}
 		}
 		r.engine.restore(prev, running, committed)
