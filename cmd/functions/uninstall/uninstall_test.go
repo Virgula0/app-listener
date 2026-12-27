@@ -232,3 +232,19 @@ func TestRestoreCompetingAgentsRefusesSymlinkedUnitDir(t *testing.T) {
 		t.Fatalf("the admin's mask was removed: %q, %v", target, err)
 	}
 }
+
+func TestLoadVaults(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "daemon.conf")
+	if cfg, err := loadVaults(conf); cfg != nil || err != nil {
+		t.Errorf("no daemon.conf: %v, %v", cfg, err)
+	}
+	for text, ok := range map[string]bool{"[watch " + dir + "]\n/usr/bin/true\n": true, "[narrow " + dir + "]\n/usr/bin/true\n": false} {
+		if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := loadVaults(conf); (err == nil) != ok || (cfg != nil) != ok {
+			t.Errorf("%q: %v, %v", text, cfg, err)
+		}
+	}
+}

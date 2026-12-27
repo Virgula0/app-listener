@@ -13,7 +13,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/systemdbus"
 )
 
@@ -97,35 +96,6 @@ func RequireDaemonStopped() error {
 	}
 	log.Info("daemon is not running")
 	return nil
-}
-
-// ScanEncryptedCatalogDirs re-scans the catalog for every local user (plus system entries) and
-// returns the directories currently fscrypt-encrypted, mirroring what the installer would have
-// picked.
-func ScanEncryptedCatalogDirs(vault interface {
-	IsEncrypted(path string) (bool, error)
-}) ([]string, error) {
-	users, err := install.ListUsers()
-	if err != nil {
-		return nil, err
-	}
-	candidates := install.Current().DiscoverForUsers(users)
-	if len(candidates) == 0 {
-		log.Warn("no catalog directories found for any user")
-		return nil, nil
-	}
-	paths := make([]string, 0, len(candidates))
-	for i := range candidates {
-		paths = append(paths, candidates[i].Path)
-	}
-	encrypted, err := ExistingEncryptedDirs(vault, paths)
-	if err != nil {
-		return nil, err
-	}
-	if len(encrypted) == 0 {
-		log.Info("no catalog directory is encrypted")
-	}
-	return encrypted, nil
 }
 
 // ExistingEncryptedDirs returns the paths in the set that are currently encrypted: a kernel fscrypt
