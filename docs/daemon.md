@@ -210,7 +210,10 @@ holder named `the app-listener daemon itself` is a bug to report; killing the da
 below).
 
 A hard `SIGKILL` can't be caught, but the guards' LSM links are pinned under `/sys/fs/bpf`, so the
-trees stay enforced until `ExecStopPost` (`daemon lockdown`) locks the vaults.
+trees stay enforced until `ExecStopPost` (`daemon lockdown`) locks the vaults. The same goes for a
+crash. The pins outlive the lockdown: they last until the next start replaces them or the host
+reboots, and until then the folders can't be moved, replaced or decrypted. If the daemon can't start
+again, see [The daemon crashes at every start](troubleshooting.md#the-daemon-crashes-at-every-start).
 
 A clean stop (`systemctl stop` or `restart`, `update`, the GUI's Daemon page) keeps the
 [runtime sections](#runtime-sections-at-login) guarded: their pins stay, while every other tree's guard

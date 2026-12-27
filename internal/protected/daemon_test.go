@@ -81,3 +81,11 @@ func TestIsDaemonCmdline(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartPending(t *testing.T) {
+	for sub, want := range map[string]bool{"auto-restart": true, "auto-restart-queued": true, "dead": false, "failed": false, "running": false} {
+		if got := restartPending(sub); got != want {
+			t.Errorf("restartPending(%q) = %v, want %v", sub, got, want)
+		}
+	}
+}

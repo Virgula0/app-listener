@@ -1,6 +1,8 @@
 package protected
 
 import (
+	"errors"
+	"os"
 	"slices"
 	"strings"
 
@@ -16,7 +18,8 @@ type encryptionCheck interface {
 
 // LivePolicyPaths lists the paths whose fscrypt policies an orphan cleanup must keep: every catalog
 // location and every vault of cfg. A policy left out is deleted, and its folder never unlocks again: cfg
-// names what the catalog in use doesn't (a folder added by hand, an app a catalog rollback took away).
+// names what the catalog in use doesn't (a folder added by hand, an app a catalog rollback took away),
+// its turned-off sections included.
 func LivePolicyPaths(cfg *daemonconfig.Config, users []install.User) []string {
 	paths := catalogPaths(users)
 	for i := range cfg.Resources {
@@ -25,7 +28,18 @@ func LivePolicyPaths(cfg *daemonconfig.Config, users []install.User) []string {
 			paths = append(paths, r.Path, r.EncryptionRootOrPath())
 		}
 	}
-	return paths
+	return append(paths, turnedOffRoots(cfg)...)
+}
+
+// turnedOffRoots are the vaults of the sections cfg's text has turned off (install.TurnOffSections).
+func turnedOffRoots(cfg *daemonconfig.Config) []string {
+	var out []string
+	for _, s := range install.ListTurnedOff(string(cfg.Raw)) {
+		if s.Kind == install.SectionWatch {
+			out = append(out, s.Key)
+		}
+	}
+	return out
 }
 
 func catalogPaths(users []install.User) []string {
@@ -62,6 +76,12 @@ func scanEncrypted(vault encryptionCheck, cfg *daemonconfig.Config, users []inst
 	for i := range cfg.Resources {
 		r := &cfg.Resources[i]
 		if root := r.EncryptionRootOrPath(); r.NeedEncryption && !r.NoVault() && !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	for _, root := range turnedOffRoots(cfg) {
+		// A folder deleted since then is no vault any more.
+		if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) && !slices.Contains(roots, root) {
 			roots = append(roots, root)
 		}
 	}

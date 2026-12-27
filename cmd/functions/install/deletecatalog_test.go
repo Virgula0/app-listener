@@ -12,6 +12,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	inst "github.com/Virgula0/app-listener/internal/install"
+	"github.com/Virgula0/app-listener/internal/protected"
 	"github.com/Virgula0/app-listener/internal/wizard"
 )
 
@@ -20,8 +21,11 @@ type fakeDeleteVault struct {
 	fail      map[string]bool
 	// denied paths fail like a root a stopped daemon still guards.
 	denied    map[string]bool
+	unlocked  map[string]bool
 	decrypted []string
 }
+
+func notGuarded(string) (bool, error) { return false, nil }
 
 func (v *fakeDeleteVault) IsEncrypted(path string) (bool, error) {
 	if v.denied[path] {
@@ -29,7 +33,8 @@ func (v *fakeDeleteVault) IsEncrypted(path string) (bool, error) {
 	}
 	return v.encrypted[path], nil
 }
-func (v *fakeDeleteVault) VerifyKey(string) error { return nil }
+func (v *fakeDeleteVault) VerifyKey(string) error                { return nil }
+func (v *fakeDeleteVault) FullyLocked(path string) (bool, error) { return !v.unlocked[path], nil }
 func (v *fakeDeleteVault) DecryptWithProgress(path string, _ func(int64, int64)) error {
 	if v.fail[path] {
 		return errors.New("copy failed")
@@ -92,7 +97,7 @@ func TestDeleteCatalogStopsAtFirstFailedDecryption(t *testing.T) {
 		fail: map[string]bool{dirs[1]: true}}
 	defer wizard.Use(&deleteUI{pick: []int{0, 1, 2}})()
 
-	plan, ok, err := collectDeletePlan(vault, conf)
+	plan, ok, err := collectDeletePlan(vault, conf, notGuarded)
 	if err != nil || !ok {
 		t.Fatalf("plan: ok=%v err=%v", ok, err)
 	}
@@ -113,7 +118,7 @@ func TestDeleteCatalogRefusesChangedConfig(t *testing.T) {
 	vault := &fakeDeleteVault{encrypted: map[string]bool{dirs[0]: true}}
 	defer wizard.Use(&deleteUI{pick: []int{0}})()
 
-	plan, ok, err := collectDeletePlan(vault, conf)
+	plan, ok, err := collectDeletePlan(vault, conf, notGuarded)
 	if err != nil || !ok {
 		t.Fatalf("plan: ok=%v err=%v", ok, err)
 	}
@@ -132,7 +137,7 @@ func TestDeleteCatalogRefusesEmptyResult(t *testing.T) {
 	conf, _ := deleteFixture(t, 2)
 	defer wizard.Use(&deleteUI{pick: []int{0, 1}})()
 
-	_, _, err := collectDeletePlan(&fakeDeleteVault{encrypted: map[string]bool{}}, conf)
+	_, _, err := collectDeletePlan(&fakeDeleteVault{encrypted: map[string]bool{}}, conf, notGuarded)
 	if err == nil || !strings.Contains(err.Error(), "uninstall") {
 		t.Fatalf("got %v, want a refusal pointing at uninstall", err)
 	}
@@ -206,5 +211,50 @@ func TestVerifyEncryptionStateSkipsNoVaultRoots(t *testing.T) {
 	vault.denied["/home/u/.gnupg"] = true
 	if err := verifyEncryptionState(vault, cfg); err == nil {
 		t.Fatal("an unreadable tree root must still fail the check")
+	}
+}
+
+// A crashed daemon's pinned guards refuse the decryption, and its section keeps the daemon from
+// starting: it is commented out, and a later run (guards gone) decrypts it.
+func TestDeleteCatalogTurnsOffWhatACrashedRunGuards(t *testing.T) {
+	conf, dirs := deleteFixture(t, 3)
+	vault := &fakeDeleteVault{encrypted: map[string]bool{dirs[0]: true, dirs[1]: true}}
+	crashed := func(path string) (bool, error) { return path == dirs[0], nil }
+	defer wizard.Use(&deleteUI{pick: []int{0}})()
+
+	plan, ok, err := collectDeletePlan(vault, conf, crashed)
+	if err != nil || !ok {
+		t.Fatalf("plan: ok=%v err=%v", ok, err)
+	}
+	vault.unlocked = map[string]bool{dirs[0]: true}
+	if _, applyErr := applyCatalogDelete(vault, plan); applyErr == nil || !slices.Equal(keysOf(t, conf), dirs) {
+		t.Fatalf("got %v, want an unlocked vault kept in daemon.conf: the next start would drop its guard", applyErr)
+	}
+	vault.unlocked = nil
+	next, err := applyCatalogDelete(vault, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keysOf(t, conf); !slices.Equal(got, dirs[1:]) || len(vault.decrypted) != 0 {
+		t.Fatalf("sections %v, decrypted %v; want only %s turned off and nothing decrypted", got, vault.decrypted, dirs[0])
+	}
+	if live := protected.LivePolicyPaths(next, nil); !slices.Contains(live, dirs[0]) {
+		t.Fatalf("live policies %v miss %s: the orphan cleanup would delete its policy", live, dirs[0])
+	}
+
+	// The turned-off section comes after the two live ones.
+	defer wizard.Use(&deleteUI{pick: []int{2}})()
+	if plan, ok, err = collectDeletePlan(vault, conf, notGuarded); err != nil || !ok {
+		t.Fatalf("second plan: ok=%v err=%v", ok, err)
+	}
+	if _, err := applyCatalogDelete(vault, plan); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(vault.decrypted, dirs[:1]) || strings.Contains(string(raw), dirs[0]) {
+		t.Errorf("decrypted %v, daemon.conf:\n%s\nwant %s decrypted and gone", vault.decrypted, raw, dirs[0])
 	}
 }

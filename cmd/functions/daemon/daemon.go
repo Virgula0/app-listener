@@ -712,7 +712,7 @@ func unlockPendingGroupRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin
 			guard.WithSelfAllowBinary(self, groupUnlockSelfEvents),
 			// Pin the ephemeral guard too: a SIGKILL during the unlock window must still leave the
 			// root enforced.
-			guard.WithPinning(pin.prefix("ephemeral:"+root)))
+			guard.WithPinning(pin.prefix(guard.EphemeralPinPath(root))))
 		if guardErr != nil {
 			p.lockRoots(vault)
 			p.stop()

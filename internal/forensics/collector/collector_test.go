@@ -548,3 +548,36 @@ func TestNetWatch_TouchTaintsFileMonitor(t *testing.T) {
 		t.Fatalf("tainted %v, want the touching pid", files.tainted)
 	}
 }
+
+// earlyTouchEngines sends a guard event on the resource while the network probes still attach.
+type earlyTouchEngines struct {
+	*fakeEngines
+	guard *tapGuard
+}
+
+func (e *earlyTouchEngines) Network() (NetSource, error) {
+	ev := statEvent(77)
+	ev.Exe = guard.GuardInodeKey{Dev: 3, Ino: 9}
+	e.guard.tap()(ev)
+	time.Sleep(50 * time.Millisecond) // the tap pump handles it before Network returns
+	return e.fakeEngines.Network()
+}
+
+func TestCollector_TouchWhileProbesAttach(t *testing.T) {
+	files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent), stopped: make(chan struct{})}
+	eng := &earlyTouchEngines{fakeEngines: &fakeEngines{files: files}}
+	c, _, g := newTestCollector(t, eng.fakeEngines, nil)
+	eng.guard = g
+	c.cfg.Engines = eng
+	if _, _, err := c.Start(context.Background(), store.DatasetConfig{Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.net.watched(); !slices.Equal(got, []forensics.InodeKey{{Dev: 3, Ino: 9}}) {
+		t.Errorf("watched %v, want the exe that touched the resource during the attach", got)
+	}
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	if !slices.Contains(files.tainted, 77) {
+		t.Errorf("tainted %v, want pid 77: its later writes outside the resources would be missed", files.tainted)
+	}
+}

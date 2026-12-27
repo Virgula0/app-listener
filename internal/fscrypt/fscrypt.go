@@ -19,6 +19,7 @@ import (
 	"github.com/google/fscrypt/actions"
 	"github.com/google/fscrypt/crypto"
 	"github.com/google/fscrypt/filesystem"
+	"github.com/google/fscrypt/keyring"
 	"github.com/google/fscrypt/metadata"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -311,6 +312,23 @@ func (v *Vault) IsProvisioned(path string) (bool, error) {
 		return false, fmt.Errorf("get policy for %s: %w", path, err)
 	}
 	return policy.IsProvisionedByTargetUser(), nil
+}
+
+// FullyLocked reports whether nothing in path can be read without its key. Unlike !IsProvisioned, a key
+// removed while files were still open (they stay readable by path) and an unknown status are not locked.
+func (v *Vault) FullyLocked(path string) (bool, error) {
+	if isRegularFileTarget(path) {
+		return isFileVaultCiphertext(path)
+	}
+	fsctx, err := actions.NewContextFromPath(path, nil)
+	if err != nil {
+		return false, fmt.Errorf("fscrypt context for %s: %w", path, err)
+	}
+	policy, err := actions.GetPolicyFromPath(fsctx, path)
+	if err != nil {
+		return false, fmt.Errorf("get policy for %s: %w", path, err)
+	}
+	return policy.GetProvisioningStatus() == keyring.KeyAbsent, nil
 }
 
 // CheckFilesystemReady is a non-destructive pre-check that path's filesystem is initialized for

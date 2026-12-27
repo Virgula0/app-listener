@@ -81,9 +81,18 @@ func isDaemonCmdline(cmdline string) bool {
 	return i+2 >= len(args) || args[i+2] != "logs"
 }
 
-// RequireDaemonStopped fatally refuses while a daemon runs: an active systemd unit or a daemon
-// process outside systemd; the operator must stop them manually.
+// restartPending: the daemon died and systemd starts it again within RestartSec. No process runs
+// meanwhile, so the /proc scan sees nothing.
+func restartPending(sub string) bool { return strings.HasPrefix(sub, "auto-restart") }
+
+// RequireDaemonStopped fatally refuses while a daemon runs or is about to: an active systemd unit, one
+// waiting for its restart after a crash, or a daemon process outside systemd; the operator must stop
+// them manually.
 func RequireDaemonStopped() error {
+	if _, sub, err := systemdbus.UnitState(daemonServiceName); err == nil && restartPending(sub) {
+		return fmt.Errorf("fatal: the daemon crashed and systemd is about to start it again — stop it first: systemctl stop %s",
+			daemonServiceName)
+	}
 	if DaemonRunning() {
 		return fmt.Errorf("fatal: the daemon is running — stop it first: systemctl stop %s", daemonServiceName)
 	}

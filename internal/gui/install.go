@@ -86,7 +86,7 @@ var installActions = []installAction{
 	{InstallDeleteCatalog, "shield-slash", theme.ColorNameError, "Stop protecting folders", "install catalog delete",
 		"Pick guarded sections of daemon.conf to remove, and permanently decrypt their encrypted folders (a vault " +
 			"another section still uses stays encrypted). Needs the daemon stopped; asks at the end whether to " +
-			"start it.", false},
+			"start it. After a daemon crash, run it from a terminal: the guards still up refuse this window.", false},
 	{InstallRestoreBackups, "lock-simple-open", theme.ColorNameWarning, "Restore backups", "install backups restore",
 		"Undo a migration: delete the encrypted folders and move their .app_listener.backup copies back. " +
 			"Refused while the daemon runs; asks before touching anything.", false},

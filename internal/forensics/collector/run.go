@@ -39,7 +39,8 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 	}
 	r.selfPID.Store(self)
 	r.tap = c.cfg.Taps.Subscribe(tapBuffer, nil, nil)
-	// The writer reads r.tap (flushDrops): start it only once that is set.
+	// The pumps and the writer use r.net and r.tap: set both before starting them.
+	r.net = newNetWatch(r)
 	go r.write()
 	r.pumps.Go(r.pumpTap)
 
@@ -53,7 +54,7 @@ func (c *Collector) begin(ds string, seg *store.Segment) *run {
 		r.kernel.add(dropNetRing, ns.Drops)
 		r.pumps.Go(func() { r.pumpNet(ns) })
 	}
-	r.net = newNetWatch(r, ns)
+	r.net.setSource(ns)
 	if fs, err := c.cfg.Engines.Monitor(resources); err != nil {
 		r.degrade(ProbeMonitor, err)
 	} else {

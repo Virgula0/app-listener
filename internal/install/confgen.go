@@ -355,7 +355,8 @@ func findSectionEnd(lines []string, start int) int {
 		// ANY header ends the body, [libraries] blocks too: stopping only at "[watch " let the last
 		// watch section swallow a trailing library block, so a whitelist refresh would rewrite its
 		// lines.
-		if strings.HasPrefix(strings.TrimSpace(lines[i]), "[") {
+		// A turned-off section is its own too: removing the one before it must not drop it.
+		if t := strings.TrimSpace(lines[i]); strings.HasPrefix(t, "[") || isTurnedOffStart(t) {
 			return i
 		}
 	}
