@@ -157,7 +157,8 @@ A risky launch still runs, but the process (and its forks; an exec is judged afr
 - gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr.
 
 Fix: start the app without that variable or flag. A process that mapped untrusted code before its
-binary was whitelisted is refused the same way (`op=PRELOADED`).
+binary was whitelisted is refused the same way (`op=PRELOADED`), and so is one started before a
+[catalog update](catalog.md#updating-the-catalog) gave its binary access.
 
 A Bun app compiled with the default `bun build --compile` (and the `bun` CLI itself) also runs the
 `preload` of a `bunfig.toml` in the directory it starts in. The daemon reads each Bun binary's
@@ -210,7 +211,7 @@ Some whitelisted CLIs print or spend their secret when asked. The launch scan al
 whitelisted binary with launch rules, and a match marks the process the same way. Its denials
 name the binary, who ran it and the word that matched:
 `TRUST DENIED  op=ARGV  comm=... commFullPath=<its exe>  parentFullPath=<who ran it> ... path=<the secret>  word=<the word>`.
-From the catalog (each entry's `LaunchRules` in `internal/install/catalog.go`), by the whitelisted
+From the catalog (each entry's `launch_rules`, see [Catalog](development.md#catalog)), by the whitelisted
 file's name, in every section that whitelists a file of that name, and on a new install the daemon
 admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
 

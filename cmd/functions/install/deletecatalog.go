@@ -61,7 +61,7 @@ func runDeleteCatalog() error {
 		return err
 	}
 	// The daemon may not be started again below: a service it no longer guards must not wait for it.
-	if err := systemd.SyncServices(next); err != nil {
+	if err := systemd.SyncServices(inst.Current(), next); err != nil {
 		log.Warnf("%v (the daemon retries at its start)", err)
 	}
 	// daemon.conf is written: a failed cleanup only leaves metadata behind, never a reason to skip
@@ -156,7 +156,7 @@ func sectionLabel(s *inst.ConfigSection, prev *daemonconfig.Config, users []inst
 	if s.Kind != inst.SectionWatch {
 		return label
 	}
-	if entry, user := inst.ResolveCatalogEntry(s.Key, users); entry != nil {
+	if entry, user := inst.Current().ResolveEntry(s.Key, users); entry != nil {
 		label += " — " + entry.Name
 		if user != nil && user.Name != "" {
 			label += " (" + user.Name + ")"
@@ -204,7 +204,7 @@ func libraryBlockName(s inst.ConfigSection, users []inst.User) string {
 	if s.Kind != inst.SectionWatch {
 		return ""
 	}
-	entry, user := inst.ResolveCatalogEntry(s.Key, users)
+	entry, user := inst.Current().ResolveEntry(s.Key, users)
 	if entry == nil {
 		return ""
 	}

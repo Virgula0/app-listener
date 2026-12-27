@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
@@ -163,5 +165,88 @@ func TestJudgePasses(t *testing.T) {
 	if !errors.Is(judgePasses(func() ([]procRec, error) { return nil, os.ErrPermission },
 		func(procRec) (bool, error) { return false, nil }), os.ErrPermission) {
 		t.Fatal("a failed listing must fail the scan")
+	}
+}
+
+// fakeProc is a /proc of one process, pid 10: each thread's TracerPid, "" for one that has exited.
+func fakeProc(t *testing.T, threads map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for tid, tracer := range threads {
+		dir := filepath.Join(root, "10", "task", tid)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		status := "Name:\tx\nTracerPid:\t" + tracer + "\n"
+		if tracer == "" {
+			status = "Name:\tx\nTracerPid:\t0\n"
+		} else if err := os.WriteFile(filepath.Join(dir, "exe"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "status"), []byte(status), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestJudgeByThread(t *testing.T) {
+	suspect := func(string) (uint32, error) { return reasonEnv, nil }
+	missing := func(string) (uint32, error) { return 0, unix.ENOENT }
+	flaky := func() func(string) (uint32, error) {
+		calls := 0
+		return func(string) (uint32, error) {
+			if calls++; calls == 1 {
+				return 0, unix.ENOENT
+			}
+			return reasonCode, nil
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		threads map[string]string
+		judge   func(string) (uint32, error)
+		want    uint32
+		wantErr error
+	}{
+		{"running", map[string]string{"10": "0"}, suspect, reasonEnv, nil},
+		{"main thread exited", map[string]string{"10": "", "11": "0"}, suspect, reasonEnv, nil},
+		{"every thread exited", map[string]string{"10": "", "11": ""}, suspect, 0, nil},
+		{"no such process", nil, suspect, 0, nil},
+		{"a file missing once", map[string]string{"10": "0"}, flaky(), reasonCode, nil},
+		{"a file missing while it runs", map[string]string{"10": "0"}, missing, 0, unix.ENOENT},
+		{"unreadable", map[string]string{"10": "0"}, func(string) (uint32, error) { return 0, unix.EACCES }, 0, unix.EACCES},
+	} {
+		got, err := judgeByThread(fakeProc(t, tc.threads), 10, tc.judge)
+		if got != tc.want || !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s: got %d, %v; want %d, %v", tc.name, got, err, tc.want, tc.wantErr)
+		}
+	}
+
+	root := fakeProc(t, map[string]string{"10": "", "11": "0"})
+	if _, err := judgeByThread(root, 10, func(proc string) (uint32, error) {
+		if want := filepath.Join(root, "11"); proc != want {
+			t.Errorf("judged %s, want the running thread's %s", proc, want)
+		}
+		return 0, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIsTraced(t *testing.T) {
+	for name, tc := range map[string]struct {
+		threads map[string]string
+		want    bool
+	}{
+		"none":              {map[string]string{"10": "0", "11": "0"}, false},
+		"main thread":       {map[string]string{"10": "77", "11": "0"}, true},
+		"only a later one":  {map[string]string{"10": "0", "11": "0", "12": "77"}, true},
+		"main thread ended": {map[string]string{"10": "", "11": "77"}, true},
+	} {
+		got, err := isTraced(filepath.Join(fakeProc(t, tc.threads), "10"))
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %v, %v; want %v", name, got, err, tc.want)
+		}
 	}
 }

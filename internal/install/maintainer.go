@@ -17,11 +17,11 @@ type Maintainer struct {
 
 // Maintainers lists, per user, every catalog Maintainer with at least one lib_dir of its entry
 // configured in cfg below the script's directory.
-func Maintainers(cfg *daemonconfig.Config, users []User) []Maintainer {
+func (cat *Catalog) Maintainers(cfg *daemonconfig.Config, users []User) []Maintainer {
 	var out []Maintainer
 	for _, u := range users {
-		for i := range Catalog {
-			e := &Catalog[i]
+		for i := range cat.entries {
+			e := &cat.entries[i]
 			script := e.ExpandMaintainer(u.Name, u.Home)
 			if script == "" {
 				continue

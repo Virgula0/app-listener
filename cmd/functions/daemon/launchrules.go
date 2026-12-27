@@ -17,7 +17,7 @@ import (
 
 // launchRulesByPath maps each whitelisted binary's resolved path to its launch rules: the catalog's
 // for every config line's and its target's basenames, and the [launch_rules] naming any of them.
-func launchRulesByPath(cfg *daemonconfig.Config) map[string][]daemonconfig.LaunchRule {
+func launchRulesByPath(cat *install.Catalog, cfg *daemonconfig.Config) map[string][]daemonconfig.LaunchRule {
 	out := make(map[string][]daemonconfig.LaunchRule)
 	used := make([]bool, len(cfg.LaunchRules))
 	seen := make(map[[2]string]bool)
@@ -26,7 +26,7 @@ func launchRulesByPath(cfg *daemonconfig.Config) map[string][]daemonconfig.Launc
 			for _, b := range list {
 				if spelling := [2]string{b.Path, b.Link}; !seen[spelling] && !b.LibBinary {
 					seen[spelling] = true
-					out[b.Path] = append(out[b.Path], binaryLaunchRules(cfg, b, used)...)
+					out[b.Path] = append(out[b.Path], binaryLaunchRules(cat, cfg, b, used)...)
 				}
 			}
 		}
@@ -47,8 +47,8 @@ func launchRulesByPath(cfg *daemonconfig.Config) map[string][]daemonconfig.Launc
 
 // refuseUnfitLaunchRules refuses cfg when a binary's merged rules don't fit the kernel's slots: the
 // trust guard would otherwise run that binary with none of them.
-func refuseUnfitLaunchRules(cfg *daemonconfig.Config) error {
-	for p, rules := range launchRulesByPath(cfg) {
+func refuseUnfitLaunchRules(cat *install.Catalog, cfg *daemonconfig.Config) error {
+	for p, rules := range launchRulesByPath(cat, cfg) {
 		if err := guard.CheckLaunchRules(rules); err != nil {
 			return fmt.Errorf("launch rules of %s (the catalog's plus [launch_rules]): %w", p, err)
 		}
@@ -57,10 +57,10 @@ func refuseUnfitLaunchRules(cfg *daemonconfig.Config) error {
 }
 
 // binaryLaunchRules lists b's rules, marking in used the [launch_rules] lines it takes.
-func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used []bool) []daemonconfig.LaunchRule {
-	rules := install.CatalogLaunchRules(filepath.Base(b.Path))
+func binaryLaunchRules(cat *install.Catalog, cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used []bool) []daemonconfig.LaunchRule {
+	rules := cat.LaunchRules(filepath.Base(b.Path))
 	if b.Link != "" && filepath.Base(b.Link) != filepath.Base(b.Path) {
-		rules = append(rules, install.CatalogLaunchRules(filepath.Base(b.Link))...)
+		rules = append(rules, cat.LaunchRules(filepath.Base(b.Link))...)
 	}
 	for i := range cfg.LaunchRules {
 		if r := &cfg.LaunchRules[i]; r.Path == b.Path || (b.Link != "" && r.Path == b.Link) {
@@ -75,11 +75,11 @@ func binaryLaunchRules(cfg *daemonconfig.Config, b daemonconfig.BinaryRule, used
 // (ebpf.RootPlacedName): a value a user can fill would let a caller pick the CA bundle again. Also
 // SSH_AUTH_SOCK naming no agent or a guarded section's agent socket (agentSocketEnv), and each login
 // user's own HOME and XDG dirs (homeEnv).
-func allowedEnv(cfg *daemonconfig.Config) []string {
+func allowedEnv(cat *install.Catalog, cfg *daemonconfig.Config) []string {
 	// Firefox clears XUL_APP_FILE (sets it empty) for every non-tab child; empty, it loads no app.
 	// NODE_TLS_REJECT_UNAUTHORIZED=1 is Node's default, verification on, and claude hands it to every
 	// command it runs (install.ClaudePolicy); any other value stays refused.
-	out := append(agentSocketEnv(cfg), "XUL_APP_FILE=", "NODE_TLS_REJECT_UNAUTHORIZED=1")
+	out := append(agentSocketEnv(cat, cfg), "XUL_APP_FILE=", "NODE_TLS_REJECT_UNAUTHORIZED=1")
 	users, err := install.ListUsers()
 	if err != nil {
 		log.Warnf("daemon: [launch_rules] no login users (%v): apps that load code from HOME or an XDG "+
@@ -104,7 +104,7 @@ func allowedEnv(cfg *daemonconfig.Config) []string {
 }
 
 // homeEnv returns HOME and the XDG config, data and cache dirs at each user's passwd home and its
-// defaults below it: install.CatalogLaunchRules refuses any other value to an app that loads code
+// defaults below it: install.Catalog.LaunchRules refuses any other value to an app that loads code
 // from there (VS Code, JetBrains, Discord), so a caller can't point it at a dir of its own.
 func homeEnv(users []install.User) []string {
 	var out []string
@@ -124,13 +124,13 @@ func homeEnv(users []install.User) []string {
 }
 
 // agentSocketEnv returns SSH_AUTH_SOCK= (no agent) and SSH_AUTH_SOCK=<socket> for each agent
-// socket in a guarded section (install.AgentSocketsIn): ssh hands a key it loads to that agent
+// socket in a guarded section (install.Catalog.AgentSocketsIn): ssh hands a key it loads to that agent
 // (AddKeysToAgent), and only an agent may serve those sections' sockets (guard.WithAgentSockets).
 // A socket too long for an allowed value is left out: ssh's dial to an unlisted value is judged the
 // same way (the catalog's Dial rule).
-func agentSocketEnv(cfg *daemonconfig.Config) []string {
+func agentSocketEnv(cat *install.Catalog, cfg *daemonconfig.Config) []string {
 	out := []string{sshAuthSock + "="}
-	for _, sock := range agentSocketPaths(cfg) {
+	for _, sock := range agentSocketPaths(cat, cfg) {
 		if a := sshAuthSock + "=" + sock; len(a) <= daemonconfig.MaxAllowEnvLen {
 			out = append(out, a)
 		}
@@ -140,10 +140,10 @@ func agentSocketEnv(cfg *daemonconfig.Config) []string {
 
 // agentSocketPaths are the agent sockets SSH_AUTH_SOCK may name (agentSocketEnv). The guard also
 // refuses ssh a listener at one of them outside every guarded tree (guard.AddAgentSocketPaths).
-func agentSocketPaths(cfg *daemonconfig.Config) []string {
+func agentSocketPaths(cat *install.Catalog, cfg *daemonconfig.Config) []string {
 	var out []string
 	for _, root := range sectionRoots(cfg) {
-		for _, sock := range install.AgentSocketsIn(root) {
+		for _, sock := range cat.AgentSocketsIn(root) {
 			if len(sock) > daemonconfig.MaxAllowEnvLen {
 				log.Warnf("daemon: agent socket %s: longer than %d bytes, ssh naming it in SSH_AUTH_SOCK "+
 					"is refused its keys: name it in ~/.ssh/config's IdentityAgent", logging.SanitizeText(sock),

@@ -30,7 +30,7 @@ type SectionChange struct {
 	Dropped  []string
 }
 
-// RefreshOptions tune RefreshCatalog.
+// RefreshOptions tune Catalog.Refresh.
 type RefreshOptions struct {
 	// Live: the vaults are unlocked and guarded (the running daemon's view).
 	Live bool
@@ -44,17 +44,17 @@ type RefreshOptions struct {
 	Admit func(u User, b BinaryRule) bool
 }
 
-// RefreshCatalog re-expands the whitelist of every catalog section of confText (the text cfg was
+// Refresh re-expands the whitelist of every catalog section of confText (the text cfg was
 // parsed from). What it admits is what `install catalog refresh` admits: catalog globs,
 // confSafeMatch, homeMatchConfined, and library directives added (see KeepExisting), less what the
 // user's reviews took away (applyReviews). User sections are kept verbatim.
-func RefreshCatalog(confText string, cfg *daemonconfig.Config, users []User, opts RefreshOptions) (string, []SectionChange, error) {
+func (cat *Catalog) Refresh(confText string, cfg *daemonconfig.Config, users []User, opts RefreshOptions) (string, []SectionChange, error) {
 	patched := 0
 	var changes []SectionChange
 	// Encryption groups, not resources: a grouped section is one [watch <root>] header shared by its
 	// watch paths, so its whitelist is re-expanded once.
 	for _, r := range cfg.EncryptionGroups() {
-		text, change, ok, err := RefreshSection(confText, r, users, opts)
+		text, change, ok, err := cat.RefreshSection(confText, r, users, opts)
 		if err != nil {
 			return "", nil, err
 		}
@@ -75,8 +75,8 @@ func RefreshCatalog(confText string, cfg *daemonconfig.Config, users []User, opt
 
 // refreshEntry is the catalog entry and user of a section (nil for a user section, kept as is), its
 // config inputs vetted.
-func refreshEntry(sectionPath string, users []User, opts RefreshOptions) (*CandidateDir, *User) {
-	entry, user := ResolveCatalogEntry(sectionPath, users)
+func (cat *Catalog) refreshEntry(sectionPath string, users []User, opts RefreshOptions) (*CandidateDir, *User) {
+	entry, user := cat.ResolveEntry(sectionPath, users)
 	if entry == nil {
 		log.Infof("keeping user section as-is: %s", sectionPath)
 		return nil, nil
@@ -105,12 +105,12 @@ func refreshConfigInputs(entry *CandidateDir, user *User, sectionPath string, op
 // user-added section. A live re-scan that comes back EMPTY for an encrypted section that listed
 // binaries is refused (vault locked, or this binary isn't the running daemon's): persisting it
 // would silently shrink the whitelist.
-func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
+func (cat *Catalog) RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	opts RefreshOptions) (text string, change SectionChange, patched bool, err error) {
 	// The SECTION path is what the text helpers address: the group root for grouped sections.
 	sectionPath := r.EncryptionRootOrPath()
 	change = SectionChange{Section: sectionPath}
-	entry, user := refreshEntry(sectionPath, users, opts)
+	entry, user := cat.refreshEntry(sectionPath, users, opts)
 	if entry == nil {
 		return confText, change, false, nil
 	}
@@ -126,7 +126,9 @@ func RefreshSection(confText string, r *daemonconfig.Resource, users []User,
 	if opts.KeepExisting {
 		fresh = keepExisting(fresh, r)
 	}
-	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool { return entry.retired(*user, b.Path) })
+	fresh = slices.DeleteFunc(fresh, func(b BinaryRule) bool {
+		return entry.retired(*user, b.Path)
+	})
 	fresh = SortWhitelist(fresh) // keepExisting appends unsorted
 	if LiveEmptyWhitelistRejected(encrypted, opts.Live, len(fresh), matchableLines(old)) {
 		return "", change, false, fmt.Errorf("live re-scan of %s produced an empty whitelist while the config "+

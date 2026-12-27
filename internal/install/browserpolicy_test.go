@@ -45,10 +45,10 @@ func policyDoc(t *testing.T, p string) map[string]any {
 
 func TestBrowserPoliciesCoverCatalogBrowsers(t *testing.T) {
 	want := map[string]string{
-		"Firefox profile":       "/etc/firefox/policies/policies.json",
-		"Google Chrome profile": "/etc/opt/chrome/policies/managed/app-listener.json",
-		"Chromium profile":      "/etc/chromium/policies/managed/app-listener.json",
-		"Brave profile":         "/etc/brave/policies/managed/app-listener.json",
+		"firefox":  "/etc/firefox/policies/policies.json",
+		"chrome":   "/etc/opt/chrome/policies/managed/app-listener.json",
+		"chromium": "/etc/chromium/policies/managed/app-listener.json",
+		"brave":    "/etc/brave/policies/managed/app-listener.json",
 	}
 	got := map[string]string{}
 	for i := range BrowserPolicies {
@@ -58,7 +58,7 @@ func TestBrowserPoliciesCoverCatalogBrowsers(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	for entry := range want {
-		if !slices.ContainsFunc(Catalog, func(e CandidateDir) bool { return e.Name == entry }) {
+		if !slices.ContainsFunc(Current().Entries(), func(e CandidateDir) bool { return e.ID == entry }) {
 			t.Errorf("%s is no catalog entry", entry)
 		}
 	}

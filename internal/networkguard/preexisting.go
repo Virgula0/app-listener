@@ -194,10 +194,7 @@ func (g *NetGuard) markProcess(p procRec, protected map[GuardNetInodeKey]bool) (
 	if pid <= 0 || pid == os.Getpid() {
 		return false, nil
 	}
-	why, jerr := g.judgeProcess(pid, protected)
-	if errors.Is(jerr, os.ErrNotExist) || errors.Is(jerr, unix.ESRCH) {
-		return false, nil // exited meanwhile
-	}
+	why, jerr := judgeByThread("/proc", pid, func(proc string) (uint32, error) { return g.judgeImage(proc, protected) })
 	if jerr != nil {
 		why = reasonCode // unreadable: fail closed
 	}
@@ -214,14 +211,88 @@ func (g *NetGuard) markProcess(p procRec, protected map[GuardNetInodeKey]bool) (
 	return true, nil
 }
 
-// judgeProcess returns pid's code-suspect reason, 0 if it is clean or not protected.
-func (g *NetGuard) judgeProcess(pid int, protected map[GuardNetInodeKey]bool) (uint32, error) {
-	proc := fmt.Sprintf("/proc/%d", pid)
+// judgeAttempts bounds judgeByThread and eachThread; more is an error.
+const judgeAttempts = 8
+
+// judgeByThread calls judge with the /proc directory of a running thread of pid: once the main thread
+// has exited, /proc/<pid> itself shows no exe, environ or maps while the others run on. A file missing
+// while a thread runs is not an exit (an unmapped range, a deleted library directory): judge is asked
+// again, and one that stays missing is an error. 0 if pid has no thread left, or is a kernel thread.
+func judgeByThread(root string, pid int, judge func(proc string) (uint32, error)) (uint32, error) {
+	tasks := fmt.Sprintf("%s/%d/task", root, pid)
+	var last error
+	for range judgeAttempts {
+		tid, err := runningThread(tasks)
+		if err != nil || tid == "" {
+			return 0, err
+		}
+		why, err := judge(root + "/" + tid)
+		if err == nil && why == 0 {
+			// Still pid's thread: a reused tid had another process judged.
+			err = statExe(tasks + "/" + tid)
+		}
+		if !gone(err) {
+			return why, err
+		}
+		last = err
+	}
+	return 0, last
+}
+
+func gone(err error) bool { return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) }
+
+func statExe(proc string) error {
+	var st unix.Stat_t
+	return unix.Stat(proc+"/exe", &st)
+}
+
+// runningThread returns a thread of tasks that has an exe, "" if none is left.
+func runningThread(tasks string) (string, error) {
+	var running string
+	err := eachThread(tasks, func(tid string) (bool, error) {
+		err := statExe(tasks + "/" + tid)
+		if err == nil {
+			running = tid
+		}
+		return err == nil, err
+	})
+	return running, err
+}
+
+// eachThread calls look for the threads in tasks until it returns true, or a listing shows no new
+// one: a thread can start another and exit between the listing and its look. A thread, or a whole
+// process, that is gone is no error.
+func eachThread(tasks string, look func(tid string) (bool, error)) error {
+	seen := make(map[string]bool)
+	for range judgeAttempts {
+		threads, err := os.ReadDir(tasks)
+		if gone(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		added := false
+		for _, t := range threads {
+			if seen[t.Name()] {
+				continue
+			}
+			seen[t.Name()], added = true, true
+			if done, err := look(t.Name()); done || (err != nil && !gone(err)) {
+				return err
+			}
+		}
+		if !added {
+			return nil
+		}
+	}
+	return errors.New("its threads kept changing")
+}
+
+// judgeImage judges the process of the running thread at proc.
+func (g *NetGuard) judgeImage(proc string, protected map[GuardNetInodeKey]bool) (uint32, error) {
 	var st unix.Stat_t
 	if err := unix.Stat(proc+"/exe", &st); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return 0, nil // a kernel thread, or gone
-		}
 		return 0, err
 	}
 	exeKey := GuardNetInodeKey{Dev: ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)), Ino: st.Ino}
@@ -249,17 +320,24 @@ func (g *NetGuard) judgeProcess(pid int, protected map[GuardNetInodeKey]bool) (u
 	return g.judgeMaps(proc, exeKey, exe, mounts)
 }
 
+// isTraced reports whether any thread of the process at proc has a tracer: it is attached to one
+// thread, and reaches the memory of all.
 func isTraced(proc string) (bool, error) {
-	b, err := os.ReadFile(proc + "/status")
-	if err != nil {
-		return false, err
-	}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "TracerPid:"); ok {
-			return strings.TrimSpace(v) != "0", nil
+	traced := false
+	err := eachThread(proc+"/task", func(tid string) (bool, error) {
+		b, readErr := os.ReadFile(proc + "/task/" + tid + "/status")
+		if readErr != nil {
+			return false, readErr
 		}
-	}
-	return false, errors.New("no TracerPid in status")
+		for line := range strings.SplitSeq(string(b), "\n") {
+			if v, ok := strings.CutPrefix(line, "TracerPid:"); ok {
+				traced = strings.TrimSpace(v) != "0"
+				return traced, nil
+			}
+		}
+		return false, errors.New("no TracerPid in status")
+	})
+	return traced, err
 }
 
 // loaderEnv mirrors env_loader: LD_PRELOAD or LD_AUDIT set to a non-empty value.

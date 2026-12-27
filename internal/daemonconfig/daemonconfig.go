@@ -46,11 +46,17 @@ type Config struct {
 	// RuntimePaths are the `runtime: true` section roots, present or not: the daemon creates a
 	// missing one at its user's login (`daemon login`), before any of the user's processes run.
 	RuntimePaths []string
+	// Absent are the paths of [watch] sections, roots and `watch:` lines, that don't exist now: no
+	// Resource guards them until a reload finds them, but what the catalog allows there is judged now.
+	Absent []string
 	// SecretService is the [secret_service] block (secrets.go).
 	SecretService SecretService
 	// MaxInodes is [settings] max_inodes: the guard_inodes capacity, applied at daemon start. 0 =
 	// the compiled default (1<<18).
 	MaxInodes uint32
+	// CatalogUpdates is [settings] catalog_updates, one of the CatalogUpdates constants; "" = the
+	// default (CatalogUpdateMode).
+	CatalogUpdates string
 	// Raw is the file's content as parsed: the daemon's catalog refresh writes only over the
 	// version it runs (compare-and-swap).
 	Raw []byte
@@ -221,6 +227,7 @@ type watchGroup struct {
 	libs           []string
 	pendingLibs    []string
 	watchPaths     []string
+	absent         []string // `watch:` paths of a skipped group (Config.Absent)
 	libDirs        []string
 	// libBinaries/libPending are writers of this group's lib_dirs ONLY, never of its own (secret,
 	// whitelist-mode) resources: a runtime tree is maintained by vendor tools (Steam's
@@ -410,7 +417,7 @@ func applyBlockLine(cfg *Config, g *watchGroup, line string, lineNo int) (bool, 
 	case g.narrow:
 		return true, applyNarrowLine(g, line, lineNo)
 	case g.secret != "":
-		m, ok, err := parseSecretMatch(line)
+		m, ok, err := ParseSecretMatch(line)
 		if ok && err == nil {
 			g.secretMatches = append(g.secretMatches, m)
 		} else if err != nil {
@@ -475,6 +482,9 @@ func applyAnyGroupDirective(g *watchGroup, line string, lineNo int) (bool, error
 	if value, ok := parseNeedEncryption(line); ok {
 		g.encryptionSet, g.needEncryption = true, value != "false"
 		return true, nil
+	}
+	if value, ok := CutDirective(line, "watch"); ok {
+		g.absent = append(g.absent, value)
 	}
 	if !g.runtime { // a runtime dir is missing whenever its user is logged out
 		log.Warnf("daemon config line %d: skipped section: ignoring directive %q", lineNo, line)
@@ -542,6 +552,7 @@ func finalizeGroup(cfg *Config, group *watchGroup) error {
 		}
 	}
 	if group.skipped {
+		listAbsentGroup(cfg, group)
 		return nil
 	}
 	if group.libraryBlock {
@@ -552,6 +563,12 @@ func finalizeGroup(cfg *Config, group *watchGroup) error {
 	}
 	materializeWatchGroup(cfg, group)
 	return nil
+}
+
+func listAbsentGroup(cfg *Config, group *watchGroup) {
+	if !group.runtime { // else in RuntimePaths
+		cfg.Absent = append(append(cfg.Absent, group.root), group.absent...)
+	}
 }
 
 // listRuntimeGroup validates a runtime group and lists it in RuntimePaths, present or not.
@@ -703,6 +720,7 @@ func materializeWatchGroup(cfg *Config, g *watchGroup) {
 				res = deferPendingWatchPath(cfg, g, watchPath)
 			}
 			if res == nil {
+				cfg.Absent = append(cfg.Absent, watchPath)
 				continue
 			}
 		}

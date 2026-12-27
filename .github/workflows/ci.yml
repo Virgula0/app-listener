@@ -113,6 +113,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: The embedded catalog is a signed release
+        run: make catalog-verify
+
       # Generated eBPF bindings are no longer committed (issue #45: a stale
       # object shipped in a release and crashed a newer kernel). Regenerate
       # them inside the pinned builder image against the runner's BTF.

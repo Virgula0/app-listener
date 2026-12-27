@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
@@ -16,6 +17,14 @@ func loaderName(name string) bool {
 	return (strings.HasPrefix(name, "ld-") && strings.Contains(name, ".so")) ||
 		strings.HasPrefix(name, "ld.so") || strings.HasPrefix(name, "ld64.so") ||
 		strings.HasPrefix(name, "libc.musl-")
+}
+
+// IsLoaderPattern reports whether a file name or pattern names the dynamic loader, or matches one of
+// its usual names.
+func IsLoaderPattern(name string) bool {
+	return loaderName(name) || slices.ContainsFunc([]string{"ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-linux.so.2",
+		"ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1", "libc.musl-x86_64.so.1", "ld-2.31.so", "ld64.so.2", "ld.so"},
+		func(l string) bool { ok, _ := filepath.Match(name, l); return ok })
 }
 
 // LoaderRefusal errors when path is the dynamic loader, by its name, the name it resolves to, or

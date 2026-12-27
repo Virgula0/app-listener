@@ -39,11 +39,15 @@ struct role {
 	const char *name;
 	rlim_t data, cpu;
 	int nice;
+	// net: downloads (catalogfetch). It keeps the host's network and files, as uid nobody: resolving
+	// a name and checking a certificate read /etc. No mounts, Landlock or seccomp step.
+	int net;
 };
 
 static const struct role roles[] = {
-	{"score", 1ULL << 30, 300, 0},
-	{"train", 3ULL << 30, 3600, 19},
+	{"score", 1ULL << 30, 300, 0, 0},
+	{"train", 3ULL << 30, 3600, 19, 0},
+	{"fetch", 1ULL << 29, 60, 0, 1},
 };
 
 #ifdef AL_JAIL_CI
@@ -292,11 +296,14 @@ __attribute__((constructor)) static void al_jail(int argc, char **argv)
 	run("priority", priority, r);
 	run("rlimits", rlimits, r);
 	run("fds", fds, r);
-	run("mounts", mounts, r);
+	if (!r->net)
+		run("mounts", mounts, r);
 	run("identity", identity, r);
 	run("capabilities", capabilities, r);
 	run("no_new_privs", no_new_privs, r);
-	run("landlock", landlock, r);
-	run("seccomp", seccomp, r);
+	if (!r->net) {
+		run("landlock", landlock, r);
+		run("seccomp", seccomp, r);
+	}
 	al_jail_role = r->name;
 }

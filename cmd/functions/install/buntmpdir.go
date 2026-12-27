@@ -126,8 +126,9 @@ func bunLaunchersFor(cfg *daemonconfig.Config, u inst.User) []string {
 func bunLaunchers(want func(*inst.CandidateDir) bool) []string {
 	seen := map[string]bool{}
 	var out []string
-	for i := range inst.Catalog {
-		e := &inst.Catalog[i]
+	entries := inst.Current().Entries()
+	for i := range entries {
+		e := &entries[i]
 		if !e.IsBun() || !want(e) {
 			continue
 		}

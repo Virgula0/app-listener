@@ -122,6 +122,8 @@ every change to enforcement paths as security-sensitive:
   `trust` (`backendtrust.go`, core `internal/bintrust`): `trust_list`/`trust_confirm` run pre-AUTH
   because they open only ledger-named lines; `trust_inspect`/`trust_add` take caller-named paths, so
   only after AUTH or with the daemon stopped, and record only inspected lines whose hash still matches.
+  The Update page's catalog card uses `catalog_*` ops (`backend_catalog.go`), pre-AUTH like `update catalog`
+  itself: they take no path, and `catalog_use` only the version this session offered.
   The Forensics page relays an allowlist of frames after AUTH (`backend_forensics.go`: never a dataset
   write). A review or training is `forensics_job`: a second connection with the password the session
   proved, beside the request loop, dropped (the daemon then stops the work) on cancel and on EOF.
@@ -365,7 +367,7 @@ inotify hints schedule the guards' re-sync (system binaries, admitted live by
 `AllowReplacement`'s system-file rule — only at names root placed, `ebpf.OpenSystemPlaced`:
 every directory and symlink hop root's, outside user homes; a section's `# reviewed:` comments cap what
 it and the refresh may add, `guard.CapReviewed`) or the shared
-`install.RefreshCatalog` plus an in-process reload (home apps; a new match outside the
+`Catalog.Refresh` plus an in-process reload (home apps; a new match outside the
 user's home must be root-placed too, `refreshAdmits`), compare-and-swapped against the config it runs. `selfguards.go` makes the daemon guard its own `/etc/app-listener` config + key +
 `binaries.db` (ledger + password hash). When `edit-protected` has a password configured, `control.go` opens the
 live-edit control socket and `DaemonUseCase.GrantEditAccess` / the guard's
@@ -386,7 +388,8 @@ Models never run in the root daemon: `sandbox.Start` re-execs `/proc/self/exe` w
 the Go runtime starts (single thread; `AllThreadsSyscall` is ENOTSUP in cgo builds). Keep the order
 namespaces check → priority → rlimits → mounts → uid drop → caps → no_new_privs → Landlock → seccomp; any failing
 step `_exit`s, and only a complete jail sets `sandbox.Role()`, which `main.go` dispatches on. Never
-allow a syscall that takes a path or an address. The worker shares the daemon's cgroup with OOM
+allow a syscall that takes a path or an address (role `fetch`, the catalog download, is the exception: it skips
+mounts, Landlock and seccomp, keeps the host's network, and is given nothing but a path below the fixed URL). The worker shares the daemon's cgroup with OOM
 score 1000, so `Start` refuses unless the unit's effective `OOMPolicy` is `continue` (drop-in,
 `internal/systemd/oomdropin.go`): with the default, losing a worker stops the daemon. The worker
 gets no key and no `Sample.Names`; `scorer.parseReply` and `trainer`'s client treat its answers as
@@ -403,9 +406,30 @@ finding. The position is saved only after a batch's findings are. No cgo-free bi
 
 ### Install / lifecycle packages
 
-- `internal/install` — the TUI install wizard and the built-in **catalog** (`catalog.go`)
+- `internal/install` — the TUI install wizard and the built-in **catalog**
   of sensitive directories (SSH, GPG, AI agents, browsers, password stores). The catalog
   narrows watches to the sensitive subtrees so self-updating apps' vault roots stay writable.
+  Its data is YAML in the `catalog/` submodule (`Virgula0/app-listener-catalog`), compiled by
+  `make catalog-dev` to the embedded `embeds/catalog.json`: never edit the JSON, never link a YAML
+  parser here. `DecodeCatalog` refuses the whole catalog on any `catalogcheck.go` failure: what a
+  catalog key must not be able to do belongs there, not in a test. Find entries by id, never by name.
+  What ships is a signed release (`make catalog-sync`; CI's `make catalog-verify` refuses dev output):
+  `internal/catalog` checks the index, `tools/catalogrelease` + `CheckSuccessor` run in the catalog's CI
+  (which builds them from here). A `removed` entry is hidden only by `Offers`, never by `Discover*`:
+  the orphan cleanup would drop its vaults' policies.
+- `internal/catalogstore` — which catalog a process works with: a newer signed release from `binaries.db`
+  (`update catalog`), else the embedded one; verified at every load. A start falls back to an older one only
+  when the stored one is damaged or its grants never reached `daemon.conf`, else the grants outlive their
+  rules. The
+  daemon applies one in `catalogapply.go` under the `reloader` lock: tighten (both versions' rules, then
+  mark the processes no rule judged, `guard.RefusePrior`) → store → `daemon.conf` + reload → settle, undone
+  last first. The daemon's daily check (`catalogcheck.go`, `[settings] catalog_updates`) only ever *stages* a
+  release; `stagedUnasked` applies one with no `AccessChanges` under the lock that applies it, and it is never
+  recorded as approved: a section added in between can turn it into a grant. It downloads through
+  `internal/catalogfetch` (jail role `fetch`: nobody, network, no filter), never from the daemon's own process.
+  Never grant before tighten, nor write a grant to `daemon.conf` before the DB. A rollback is the other way
+  round: `Catalog.Withdraw` takes the newer catalog's programs out of `daemon.conf` before the DB changes. A refresh with a catalog
+  not yet settled takes the same path. A new `CandidateDir` field needs its `accessRules` line.
 - `internal/fscrypt` — encryption lifecycle, xattr policy checks, orphan/migrate handling.
 - `internal/protected` — shared "is the daemon running / which dirs are encrypted with the
   master key" checks that gate `install`, `uninstall`, `edit-protected`.

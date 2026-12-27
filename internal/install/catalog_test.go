@@ -12,75 +12,6 @@ import (
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 )
 
-// TestCatalogSanity verifies the master list is well-formed: every entry
-// has a name, exactly one non-empty of RelPaths/AbsPaths/RuntimeDir/Ports/Secret, absolute
-// whitelist binaries, WatchRelPaths only with a single RelPaths entry, and
-// no two entries probe the same path.
-func TestCatalogSanity(t *testing.T) {
-	seen := make(map[string]string)
-	for _, entry := range Catalog {
-		if entry.Name == "" {
-			t.Errorf("entry with empty name: %+v", entry)
-		}
-		set := 0
-		for _, n := range []int{len(entry.RelPaths), len(entry.AbsPaths), len(entry.RuntimeDir), len(entry.Ports), len(entry.Secret)} {
-			if n > 0 {
-				set++
-			}
-		}
-		if set != 1 {
-			t.Errorf("entry %q must set exactly one of RelPaths, AbsPaths, RuntimeDir, Ports or Secret", entry.Name)
-		}
-		for _, p := range entry.Ports {
-			if p >= 32768 {
-				t.Errorf("entry %q: port %d is in the default ephemeral range, which the daemon refuses", entry.Name, p)
-			}
-			if prev, ok := seen[daemonconfig.PortAnchor(p)]; ok {
-				t.Errorf("duplicate catalog port %d (%s and %s)", p, prev, entry.Name)
-			}
-			seen[daemonconfig.PortAnchor(p)] = entry.Name
-		}
-		for bin, events := range entry.Whitelist {
-			for _, e := range events {
-				if len(entry.Ports) > 0 && e != "CONNECT" && e != "MKNOD" {
-					t.Errorf("entry %q: %s %s: a port entry takes CONNECT and MKNOD only", entry.Name, bin, e)
-				}
-			}
-		}
-		if entry.IsRuntime() && (entry.RuntimeIf == "" || filepath.IsAbs(entry.RuntimeIf) ||
-			strings.Contains(entry.RuntimeDir, "/")) {
-			t.Errorf("entry %q: RuntimeDir must be one name and RuntimeIf home-relative", entry.Name)
-		}
-		for _, p := range entry.RelPaths {
-			if p == "" || filepath.IsAbs(p) {
-				t.Errorf("entry %q: RelPaths entry %q must be a non-empty home-relative path", entry.Name, p)
-			}
-		}
-		for _, p := range entry.AbsPaths {
-			if !filepath.IsAbs(p) {
-				t.Errorf("entry %q: AbsPaths entry %q must be absolute", entry.Name, p)
-			}
-		}
-		if len(entry.WatchRelPaths) > 0 && len(entry.RelPaths) != 1 {
-			t.Errorf("entry %q: WatchRelPaths is only valid with exactly one RelPaths entry (has %d)", entry.Name, len(entry.RelPaths))
-		}
-		for _, key := range slices.Concat(entry.RelPaths, entry.AbsPaths) {
-			if prev, ok := seen[key]; ok {
-				t.Errorf("duplicate catalog path %q (%s and %s)", key, prev, entry.Name)
-			}
-			seen[key] = entry.Name
-		}
-		for bin := range entry.Whitelist {
-			if !isAbsoluteCandidate(bin) {
-				t.Errorf("entry %q: whitelist path %q is not absolute (use %%HOME%%/ or %%USER%%/ for home-relative paths)", entry.Name, bin)
-			}
-		}
-	}
-	if len(Catalog) < 30 {
-		t.Errorf("catalog unexpectedly small: %d entries", len(Catalog))
-	}
-}
-
 // TestCatalogMergedResources pins the multi-location entries introduced for
 // issue #51: one Name, one shared whitelist, several watch roots. The old
 // per-location names must be gone.
@@ -95,9 +26,9 @@ func TestCatalogMergedResources(t *testing.T) {
 	}
 	for name, paths := range want {
 		var e *CandidateDir
-		for i := range Catalog {
-			if Catalog[i].Name == name {
-				e = &Catalog[i]
+		for i := range Current().Entries() {
+			if Current().Entries()[i].Name == name {
+				e = &Current().Entries()[i]
 				break
 			}
 		}
@@ -114,34 +45,9 @@ func TestCatalogMergedResources(t *testing.T) {
 		"Zed editor data", "Steam (legacy home)",
 		"Steam client config (accounts/credentials)",
 	}
-	for i := range Catalog {
-		if slices.Contains(gone, Catalog[i].Name) {
-			t.Errorf("entry %q should have been merged away", Catalog[i].Name)
-		}
-	}
-}
-
-// isAbsoluteCandidate reports whether a whitelist path is system-absolute
-// or expands to an absolute path via the %HOME%/%USER% placeholders.
-func isAbsoluteCandidate(bin string) bool {
-	return strings.HasPrefix(bin, "/") ||
-		strings.HasPrefix(bin, "%HOME%/") ||
-		strings.HasPrefix(bin, "%USER%/")
-}
-
-// A maintainer must have a lib_dir of its entry below its directory (only those are committed), and
-// be a reserved name: only the app may write the script the daemon runs.
-func TestCatalogMaintainers(t *testing.T) {
-	for _, c := range Catalog {
-		if c.Maintainer == "" {
-			continue
-		}
-		root := filepath.Dir(c.Maintainer) + "/"
-		if !slices.ContainsFunc(c.LibDirRelPaths, func(d string) bool { return strings.HasPrefix(d, root) }) {
-			t.Errorf("%s: no lib_dir below the maintainer %s", c.Name, c.Maintainer)
-		}
-		if !slices.Contains(c.ReservedNames, "%HOME%/"+c.Maintainer) {
-			t.Errorf("%s: the maintainer %s is not a reserved name", c.Name, c.Maintainer)
+	for i := range Current().Entries() {
+		if slices.Contains(gone, Current().Entries()[i].Name) {
+			t.Errorf("entry %q should have been merged away", Current().Entries()[i].Name)
 		}
 	}
 }
@@ -150,7 +56,7 @@ func TestCatalogMaintainers(t *testing.T) {
 // from the original ssh-guard template config is present at system level.
 func TestCatalogHasWireGuardSystemEntry(t *testing.T) {
 	found := false
-	for _, entry := range Catalog {
+	for _, entry := range Current().Entries() {
 		if slices.Contains(entry.AbsPaths, "/etc/wireguard") {
 			found = true
 			for bin := range entry.Whitelist {
@@ -208,9 +114,9 @@ func TestExpandWhitelist(t *testing.T) {
 // guarded.
 func TestSSHWhitelistIncludesDaemon(t *testing.T) {
 	var entry *CandidateDir
-	for i := range Catalog {
-		if slices.Contains(Catalog[i].RelPaths, ".ssh") {
-			entry = &Catalog[i]
+	for i := range Current().Entries() {
+		if slices.Contains(Current().Entries()[i].RelPaths, ".ssh") {
+			entry = &Current().Entries()[i]
 			break
 		}
 	}
@@ -235,26 +141,6 @@ func TestSSHWhitelistIncludesDaemon(t *testing.T) {
 	}
 }
 
-// TestRuntimeEntriesNeverDeleteRoot: a DELETE grant to a binary a caller can steer into removing
-// the runtime root (rmdir) would let the user recreate it unguarded.
-func TestRuntimeEntriesNeverDeleteRoot(t *testing.T) {
-	for _, e := range Catalog {
-		if !e.IsRuntime() {
-			continue
-		}
-		for _, bin := range []string{"/usr/lib/systemd/systemd", "/usr/bin/gpgconf", "/usr/bin/rmdir", "/usr/bin/mkdir"} {
-			if slices.Contains(e.Whitelist[bin], "DELETE") {
-				t.Errorf("%s: %s must not get DELETE", e.Name, bin)
-			}
-		}
-		for bin, events := range e.Whitelist {
-			if events == nil {
-				t.Errorf("%s: %s needs an explicit event list", e.Name, bin)
-			}
-		}
-	}
-}
-
 // TestSSHWhitelistIncludesModularDaemon verifies the .ssh entry whitelists
 // the modular OpenSSH server helpers (OpenSSH >= 9.8 splits sshd into a
 // dispatcher plus sshd-auth/sshd-session, the processes that actually open
@@ -262,9 +148,9 @@ func TestRuntimeEntriesNeverDeleteRoot(t *testing.T) {
 // (/usr/lib/ssh) layouts must be present and READ-only, like sshd itself.
 func TestSSHWhitelistIncludesModularDaemon(t *testing.T) {
 	var entry *CandidateDir
-	for i := range Catalog {
-		if slices.Contains(Catalog[i].RelPaths, ".ssh") {
-			entry = &Catalog[i]
+	for i := range Current().Entries() {
+		if slices.Contains(Current().Entries()[i].RelPaths, ".ssh") {
+			entry = &Current().Entries()[i]
 			break
 		}
 	}
@@ -299,9 +185,9 @@ func TestSSHWhitelistIncludesModularDaemon(t *testing.T) {
 // be denied access to its own config while the directory is guarded).
 func TestGHWhitelistIncludesCommonPaths(t *testing.T) {
 	var entry *CandidateDir
-	for i := range Catalog {
-		if slices.Contains(Catalog[i].RelPaths, ".config/gh") {
-			entry = &Catalog[i]
+	for i := range Current().Entries() {
+		if slices.Contains(Current().Entries()[i].RelPaths, ".config/gh") {
+			entry = &Current().Entries()[i]
 			break
 		}
 	}
@@ -334,7 +220,7 @@ func TestDiscoverOnlyExisting(t *testing.T) {
 	}
 
 	user := User{Name: "tester", Home: home}
-	got := Discover(user)
+	got := Current().Discover(user)
 
 	paths := make(map[string]bool)
 	for _, c := range got {
@@ -365,7 +251,7 @@ func TestDiscoverPerUserHomes(t *testing.T) {
 	users := []User{{Name: "alice", Home: homeA}, {Name: "bob", Home: homeB}}
 
 	got := map[string]User{}
-	for _, c := range DiscoverForUsers(users) {
+	for _, c := range Current().DiscoverForUsers(users) {
 		if slices.Contains(c.Entry.RelPaths, ".ssh") {
 			got[c.Path] = c.User
 		}
@@ -386,7 +272,7 @@ func TestDiscoverForUsersDeduplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := User{Name: "tester", Home: home}
-	got := DiscoverForUsers([]User{user, user})
+	got := Current().DiscoverForUsers([]User{user, user})
 	seen := map[string]bool{}
 	for _, c := range got {
 		if seen[c.Path] {
@@ -405,12 +291,12 @@ func TestDiscoverSystemOnlyAbsolute(t *testing.T) {
 	home := t.TempDir()
 	user := User{Name: "tester", Home: home}
 
-	for _, c := range Discover(user) {
+	for _, c := range Current().Discover(user) {
 		if c.Entry.IsSystem() {
 			t.Errorf("per-user Discover returned system entry %s", c.Path)
 		}
 	}
-	for _, c := range DiscoverSystem() {
+	for _, c := range Current().DiscoverSystem() {
 		if !c.Entry.IsSystem() {
 			t.Errorf("DiscoverSystem returned per-user entry %s", c.Path)
 		}
@@ -508,7 +394,7 @@ func TestExpandWhitelistUsesPasswdHome(t *testing.T) {
 // /home/%USER% pattern, which breaks on systems where the login name does
 // not match the home directory basename.
 func TestCatalogWhitelistNoUsernameHomePrefix(t *testing.T) {
-	for _, entry := range Catalog {
+	for _, entry := range Current().Entries() {
 		for bin := range entry.Whitelist {
 			if strings.HasPrefix(bin, "/home/%USER%") {
 				t.Errorf("entry %q: whitelist %q must use %%HOME%%/, never /home/%%USER%%/", entry.Name, bin)
@@ -658,9 +544,9 @@ func TestFilterExistingWhitelistMixed(t *testing.T) {
 // stays out of the guarded set for the self-updating wrapper.
 func TestDiscordNarrowedWatches(t *testing.T) {
 	var discord *CandidateDir
-	for i := range Catalog {
-		if Catalog[i].Name == "Discord" {
-			discord = &Catalog[i]
+	for i := range Current().Entries() {
+		if Current().Entries()[i].Name == "Discord" {
+			discord = &Current().Entries()[i]
 			break
 		}
 	}
@@ -757,9 +643,9 @@ func TestExpandLibDirWritersGlob(t *testing.T) {
 // from starting at all.
 func TestSteamLibDirWritersCoverItsOwnBinaries(t *testing.T) {
 	var steam *CandidateDir
-	for i := range Catalog {
-		if Catalog[i].Name == "Steam" {
-			steam = &Catalog[i]
+	for i := range Current().Entries() {
+		if Current().Entries()[i].Name == "Steam" {
+			steam = &Current().Entries()[i]
 		}
 	}
 	if steam == nil {
@@ -796,9 +682,9 @@ func TestSteamLibDirWritersCoverItsOwnBinaries(t *testing.T) {
 // native scout games exit instantly; the container runtimes stay guarded.
 func TestSteamLibDirsExcludeScoutRuntime(t *testing.T) {
 	var steam *CandidateDir
-	for i := range Catalog {
-		if Catalog[i].Name == "Steam" {
-			steam = &Catalog[i]
+	for i := range Current().Entries() {
+		if Current().Entries()[i].Name == "Steam" {
+			steam = &Current().Entries()[i]
 		}
 	}
 	if steam == nil {
@@ -830,9 +716,9 @@ func TestSteamLibDirsExcludeScoutRuntime(t *testing.T) {
 // steamclient.so.
 func TestSteamLibDirsLeaveProtonOut(t *testing.T) {
 	var steam *CandidateDir
-	for i := range Catalog {
-		if Catalog[i].Name == "Steam" {
-			steam = &Catalog[i]
+	for i := range Current().Entries() {
+		if Current().Entries()[i].Name == "Steam" {
+			steam = &Current().Entries()[i]
 		}
 	}
 	home := t.TempDir()
@@ -856,21 +742,6 @@ func TestSteamLibDirsLeaveProtonOut(t *testing.T) {
 	}
 	if !got[filepath.Join(steamDir, "linux32")] {
 		t.Errorf("linux32 must be a lib_dir (the overlay loads linux32/steamclient.so)")
-	}
-}
-
-// The daemon reserves a lib dir glob's tail as exact names (reserveLibDirTail): a second wildcard
-// there could not be reserved, leaving a creatable component the refresh would adopt.
-func TestCatalogLibDirGlobsHaveOneWildcard(t *testing.T) {
-	for i := range Catalog {
-		for _, g := range Catalog[i].LibDirGlobs("u", "/home/u") {
-			for _, c := range g.Tail {
-				if strings.ContainsAny(c, "*?[") {
-					t.Errorf("%s: lib dir %s/%s/%s has a wildcard after the first", Catalog[i].Name, g.Root(),
-						g.Name, strings.Join(g.Tail, "/"))
-				}
-			}
-		}
 	}
 }
 
@@ -916,8 +787,8 @@ func TestSystemWhitelistKeepsOnlyAbsolutePatterns(t *testing.T) {
 // but the app (issue #79); npm is gone because its whitelist was node itself.
 func TestCatalogGuardsAppCodeAndUpdaterInputs(t *testing.T) {
 	byName := map[string]*CandidateDir{}
-	for i := range Catalog {
-		byName[Catalog[i].Name] = &Catalog[i]
+	for i := range Current().Entries() {
+		byName[Current().Entries()[i].Name] = &Current().Entries()[i]
 	}
 	if _, ok := byName["npm data"]; ok {
 		t.Error("the npm entry whitelists node: any `node -e` reads it")
@@ -1005,16 +876,6 @@ func TestSeedMissingRefusesSymlinkedParent(t *testing.T) {
 	}
 }
 
-func TestSeedWatchPathsAreWatched(t *testing.T) {
-	for _, e := range Catalog {
-		for rel := range e.SeedWatchPaths {
-			if !slices.Contains(e.WatchRelPaths, rel) {
-				t.Errorf("%s: seed %s is not a WatchRelPaths entry", e.Name, rel)
-			}
-		}
-	}
-}
-
 // pi runs, in its own process, every extension in these: they must be guarded with its secrets.
 func TestPiCodeLoadersGuarded(t *testing.T) {
 	pi := catalogEntry(t, "pi coding agent")
@@ -1042,11 +903,13 @@ func TestCodexConfigFilesSeeded(t *testing.T) {
 	}
 }
 
+func deny(words ...string) daemonconfig.LaunchRule { return daemonconfig.LaunchRule{Words: words} }
+
 func catalogEntry(t *testing.T, name string) CandidateDir {
 	t.Helper()
-	for i := range Catalog {
-		if Catalog[i].Name == name {
-			return Catalog[i]
+	for i := range Current().Entries() {
+		if Current().Entries()[i].Name == name {
+			return Current().Entries()[i]
 		}
 	}
 	t.Fatalf("no catalog entry %q", name)
@@ -1054,21 +917,21 @@ func catalogEntry(t *testing.T, name string) CandidateDir {
 }
 
 func TestRuntimeServersGateTheOffer(t *testing.T) {
-	i := slices.IndexFunc(Catalog, func(c CandidateDir) bool { return c.Name == "GCR SSH agent socket" })
+	i := slices.IndexFunc(Current().Entries(), func(c CandidateDir) bool { return c.Name == "GCR SSH agent socket" })
 	if i < 0 {
 		t.Fatal("no GCR SSH agent socket entry")
 	}
-	saved := Catalog[i].RuntimeServers
-	t.Cleanup(func() { Catalog[i].RuntimeServers = saved })
+	saved := Current().Entries()[i].RuntimeServers
+	t.Cleanup(func() { Current().Entries()[i].RuntimeServers = saved })
 	home := t.TempDir()
 	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	users := []User{{Name: "u", UID: 4242, Home: home}}
 	offered := func() bool {
-		return slices.ContainsFunc(DiscoverRuntime(users), func(c Candidate) bool { return c.Entry.Name == Catalog[i].Name })
+		return slices.ContainsFunc(Current().DiscoverRuntime(users), func(c Candidate) bool { return c.Entry.Name == Current().Entries()[i].Name })
 	}
-	Catalog[i].RuntimeServers = []string{filepath.Join(home, "missing")}
+	Current().Entries()[i].RuntimeServers = []string{filepath.Join(home, "missing")}
 	if offered() {
 		t.Fatal("offered without its server installed")
 	}
@@ -1076,37 +939,9 @@ func TestRuntimeServersGateTheOffer(t *testing.T) {
 	if err := os.WriteFile(server, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	Catalog[i].RuntimeServers = []string{filepath.Join(home, "missing"), server}
+	Current().Entries()[i].RuntimeServers = []string{filepath.Join(home, "missing"), server}
 	if !offered() {
 		t.Fatal("not offered with its server installed")
-	}
-}
-
-// A rule sits beside the binary it judges: its key is the basename of one of the entry's lines
-// (whitelist or scoped).
-func TestCatalogLaunchRulesKeyedByWhitelistBasename(t *testing.T) {
-	for _, entry := range Catalog {
-		lines := slices.Collect(maps.Keys(entry.Whitelist))
-		for _, scoped := range entry.ScopedWhitelist {
-			lines = slices.AppendSeq(lines, maps.Keys(scoped))
-		}
-		for name, rules := range entry.LaunchRules {
-			if len(rules) == 0 || !slices.ContainsFunc(lines, func(p string) bool { return filepath.Base(p) == name }) {
-				t.Errorf("%s: launch rules for %q, no whitelisted binary of that name (or no rule)", entry.Name, name)
-			}
-			for _, r := range rules {
-				for _, w := range r.Words {
-					if _, err := daemonconfig.LaunchWordForms(w); err != nil {
-						t.Errorf("%s: %v", entry.Name, err)
-					}
-				}
-			}
-		}
-	}
-	a := CatalogLaunchRules("aws")
-	a[0].Words = []string{"mine"}
-	if CatalogLaunchRules("aws")[0].Words[0] == "mine" {
-		t.Fatal("CatalogLaunchRules must return a copy")
 	}
 }
 
@@ -1133,8 +968,8 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 	// adb push sends any file adb reads (~/.android/adbkey) to a device the caller connected; adb stays
 	// the client of its own port.
 	fileOut := []string{"adb"}
-	for i := range Catalog {
-		c := &Catalog[i]
+	for i := range Current().Entries() {
+		c := &Current().Entries()[i]
 		for p := range c.Whitelist {
 			if slices.Contains(out, filepath.Base(p)) || len(c.Ports) == 0 && slices.Contains(fileOut, filepath.Base(p)) {
 				t.Errorf("%s whitelists %s", c.Name, p)
@@ -1143,47 +978,6 @@ func TestCatalogLeavesOutSelfDisclosingApps(t *testing.T) {
 		for _, rel := range c.RelPaths {
 			if slices.Contains(dirOut, rel) {
 				t.Errorf("%s guards %s", c.Name, rel)
-			}
-		}
-	}
-}
-
-// Every Windows program Proton runs has Wine's preloader as its exe, so trusting a Wine binary trusts
-// `wine cmd /c type` (read) and `echo >` into a lib_dir a whitelisted binary runs code from (write).
-func TestCatalogTrustsNoWineBinary(t *testing.T) {
-	wine := []string{"wine", "wine64", "wine-preloader", "wine64-preloader", "wineserver"}
-	for i := range Catalog {
-		c := &Catalog[i]
-		for p := range c.Whitelist {
-			if slices.Contains(wine, filepath.Base(p)) {
-				t.Errorf("%s whitelists %s", c.Name, p)
-			}
-		}
-		for _, p := range c.LibDirWriters {
-			if slices.Contains(wine, filepath.Base(p)) {
-				t.Errorf("%s lets %s write its lib_dirs", c.Name, p)
-			}
-		}
-	}
-}
-
-// A Retired pattern must match no line the entry still produces, or every refresh drops what it adds.
-func TestCatalogRetiredPatternsAreNotProduced(t *testing.T) {
-	for i := range Catalog {
-		c := &Catalog[i]
-		var live []string
-		for p := range c.Whitelist {
-			live = append(live, p)
-		}
-		live = append(live, c.LibDirWriters...)
-		for _, rel := range c.LibDirRelPaths {
-			live = append(live, "%HOME%/"+rel)
-		}
-		for _, r := range c.Retired {
-			for _, l := range live {
-				if ok, err := filepath.Match(r, l); err != nil || ok {
-					t.Errorf("%s: retired %s matches its own pattern %s (err %v)", c.Name, r, l, err)
-				}
 			}
 		}
 	}
@@ -1199,7 +993,7 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		deny("splitMode"), deny("rdserver-headless"), deny("cwmHost"), deny("cwmHostNoLobby"), deny("qodana"),
 		deny("duplocate"), deny("dump-shared-index")}
 	has := func(name string, want daemonconfig.LaunchRule) bool {
-		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool {
+		return slices.ContainsFunc(Current().LaunchRules(name), func(r daemonconfig.LaunchRule) bool {
 			return r.Env == want.Env && r.Argv0 == want.Argv0 && slices.Equal(r.Words, want.Words) && !r.Warn &&
 				r.FoldCase == want.FoldCase && r.EitherDash == want.EitherDash
 		})
@@ -1217,7 +1011,7 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 		"idea":   jetbrainsWant,
 		"studio": jetbrainsWant,
 		// --command runs an editor command (open_file, select_all, copy: the file on the clipboard).
-		"sublime_text": flagRules(false, "--command"),
+		"sublime_text": {{Words: []string{"--command"}, EitherDash: true}},
 		// .NET host and runtime knobs that load the caller's code into the process.
 		"wassabee": {{Env: "DOTNET_STARTUP_HOOKS"}, {Env: "DOTNET_ADDITIONAL_DEPS"}, {Env: "DOTNET_DiagnosticPorts"},
 			{Env: "COMPlus_DiagnosticPorts"}, {Env: "DOTNET_BUNDLE_EXTRACT_BASE_DIR"}},
@@ -1232,74 +1026,7 @@ func TestCatalogAgentLaunchRules(t *testing.T) {
 	} {
 		for _, want := range rules {
 			if !has(name, want) {
-				t.Errorf("%s has no deny rule %+v: %+v", name, want, CatalogLaunchRules(name))
-			}
-		}
-	}
-}
-
-// A Narrowed spec naming no whitelisted binary, or an event its line lacks, would silently grant less
-// than written (narrowAllow drops it).
-func TestCatalogNarrowedNameWhitelistedBinaries(t *testing.T) {
-	for i := range Catalog {
-		e := &Catalog[i]
-		for rel, spec := range nestedSpecs(e) {
-			if filepath.IsAbs(rel) || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
-				t.Errorf("%s: narrowed path %q is not a clean relative path", e.Name, rel)
-			}
-			for base, events := range spec {
-				found := false
-				for path, parent := range e.Whitelist {
-					if filepath.Base(path) != base {
-						continue
-					}
-					found = true
-					if _, ok := intersectEvents(parent, events); !ok || (len(parent) > 0 && len(events) == 0) {
-						t.Errorf("%s: %s in %s asks for more than %s may do", e.Name, base, rel, path)
-					}
-					for _, ev := range events {
-						if len(parent) > 0 && !slices.Contains(parent, ev) {
-							t.Errorf("%s: %s may not %s in the location", e.Name, base, ev)
-						}
-					}
-				}
-				if !found {
-					t.Errorf("%s: narrowed %s names %s, which the entry doesn't whitelist", e.Name, rel, base)
-				}
-			}
-		}
-	}
-}
-
-// nestedSpecs is e's Narrowed and Readable specs; a path in both is reported.
-func nestedSpecs(e *CandidateDir) map[string]map[string][]string {
-	out := maps.Clone(e.Narrowed)
-	if out == nil {
-		out = map[string]map[string][]string{}
-	}
-	for rel, spec := range e.Readable {
-		if _, dup := out[rel]; dup {
-			out[rel+" (narrowed and readable)"] = nil
-		}
-		out[rel] = spec
-	}
-	return out
-}
-
-// A Readable spec names whole lines: no event list, and only binaries the location gives every event.
-func TestCatalogReadableNamesUnrestrictedLines(t *testing.T) {
-	for i := range Catalog {
-		e := &Catalog[i]
-		for rel, spec := range e.Readable {
-			for base, events := range spec {
-				if len(events) > 0 {
-					t.Errorf("%s: readable %s gives %s an event list", e.Name, rel, base)
-				}
-				for path, parent := range e.Whitelist {
-					if filepath.Base(path) == base && len(parent) > 0 {
-						t.Errorf("%s: readable %s names %s, restricted to %v in the location", e.Name, rel, path, parent)
-					}
-				}
+				t.Errorf("%s has no deny rule %+v: %+v", name, want, Current().LaunchRules(name))
 			}
 		}
 	}
@@ -1329,7 +1056,7 @@ func TestCatalogSteamDebugInputs(t *testing.T) {
 			t.Errorf("%s is not reserved: %v", n, e.ReservedNames)
 		}
 	}
-	rules := CatalogLaunchRules("steam")
+	rules := Current().LaunchRules("steam")
 	for _, f := range []string{"-cef-enable-debugging", "-devtools-port", "-opendevtools", "-dev"} {
 		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
 			return slices.Equal(r.Words, []string{f}) && r.EitherDash && r.Env == "" && !r.Warn
@@ -1355,7 +1082,7 @@ func TestCatalogEpicGames(t *testing.T) {
 	if !slices.Equal(secret.SecretMatches, []string{"service=com.epicgames.eglv2.*"}) {
 		t.Errorf("keyring items: %v", secret.SecretMatches)
 	}
-	rules := CatalogLaunchRules("EpicGamesLauncher")
+	rules := Current().LaunchRules("EpicGamesLauncher")
 	for _, f := range []string{"-debugtools", "-debugtoolsaccess"} {
 		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
 			return slices.Equal(r.Words, []string{f}) && r.EitherDash && r.FoldCase && !r.Warn
@@ -1374,7 +1101,7 @@ func TestCatalogEpicGames(t *testing.T) {
 // secret may share the exemption, which goes by basename.
 func TestCatalogOwnMountsIsSteamsOnly(t *testing.T) {
 	exempt := func(name string) bool {
-		return slices.ContainsFunc(CatalogLaunchRules(name), func(r daemonconfig.LaunchRule) bool { return r.OwnMounts })
+		return slices.ContainsFunc(Current().LaunchRules(name), func(r daemonconfig.LaunchRule) bool { return r.OwnMounts })
 	}
 	for _, name := range []string{"steam", "steamwebhelper", "gameoverlayui", "lsof", "pressure-vessel-wrap", "pv-adverb",
 		"srt-bwrap", "x86_64-linux-gnu-capsule-capture-libs"} {
@@ -1383,15 +1110,15 @@ func TestCatalogOwnMountsIsSteamsOnly(t *testing.T) {
 		}
 	}
 	steam := catalogEntry(t, "Steam")
-	for i := range Catalog {
-		for p := range Catalog[i].Whitelist {
-			if _, own := steam.Whitelist[p]; !own && Catalog[i].Name != "Steam" && exempt(filepath.Base(p)) {
-				t.Errorf("%s: %s is exempt", Catalog[i].Name, p)
+	for i := range Current().Entries() {
+		for p := range Current().Entries()[i].Whitelist {
+			if _, own := steam.Whitelist[p]; !own && Current().Entries()[i].Name != "Steam" && exempt(filepath.Base(p)) {
+				t.Errorf("%s: %s is exempt", Current().Entries()[i].Name, p)
 			}
 		}
-		for name := range Catalog[i].LaunchRules {
+		for name := range Current().Entries()[i].LaunchRules {
 			if name != "steam" && exempt(name) {
-				t.Errorf("%s: %s has launch rules and is exempt", Catalog[i].Name, name)
+				t.Errorf("%s: %s has launch rules and is exempt", Current().Entries()[i].Name, name)
 			}
 		}
 	}
@@ -1406,7 +1133,7 @@ func TestCatalogOwnMountsIsSteamsOnly(t *testing.T) {
 func TestCatalogBrowserProfileAnchors(t *testing.T) {
 	for name, want := range map[string]string{"firefox": "user.js", "firefox-bin": "user.js", "chrome": "SingletonLock",
 		"chromium": "SingletonLock", "brave": "SingletonLock"} {
-		rules := CatalogLaunchRules(name)
+		rules := Current().LaunchRules(name)
 		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Profile == want }) {
 			t.Errorf("%s: no %s profile anchor", name, want)
 		}
@@ -1427,20 +1154,8 @@ func TestAgentSocketsIn(t *testing.T) {
 		"/home/u/.1password":       {"/home/u/.1password/agent.sock"},
 		"/home/u/gcr":              nil, "/home/u/.ssh": nil, "/run/user/1000/keyring": nil,
 	} {
-		if got := AgentSocketsIn(root); !slices.Equal(got, want) {
+		if got := Current().AgentSocketsIn(root); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", root, got, want)
-		}
-	}
-}
-
-// No entry whitelists a crash reporter (crashReporters): Chromium's handler copies the file
-// --attachment names into its database, Firefox's reporter uploads the "minidump" it is given.
-func TestCatalogWhitelistsNoCrashReporter(t *testing.T) {
-	for i := range Catalog {
-		for path := range Catalog[i].Whitelist {
-			if slices.Contains(crashReporters, filepath.Base(path)) {
-				t.Errorf("%s: %s whitelisted", Catalog[i].Name, path)
-			}
 		}
 	}
 }
@@ -1448,7 +1163,7 @@ func TestCatalogWhitelistsNoCrashReporter(t *testing.T) {
 // Firefox starts each content process as firefox-bin with these words: a rule on one marks every tab.
 func TestFirefoxChildArgsNotDenied(t *testing.T) {
 	for _, w := range []string{"-contentproc", "-greomni", "-appomni", "-appDir", "-childID", "-isForBrowser"} {
-		for _, r := range CatalogLaunchRules("firefox-bin") {
+		for _, r := range Current().LaunchRules("firefox-bin") {
 			if len(r.Words) > 0 && strings.EqualFold(strings.TrimLeft(r.Words[0], "-"), strings.TrimLeft(w, "-")) {
 				t.Errorf("firefox-bin denies %s, which Firefox passes to its own children", w)
 			}
@@ -1466,7 +1181,7 @@ func TestCatalogHomeRelocationRules(t *testing.T) {
 		"studio": {"XDG_CACHE_HOME"},
 		"gh":     {"GH_CONFIG_DIR", "HOME", "XDG_CONFIG_HOME"}, "Discord": {"HOME", "XDG_CONFIG_HOME"}, "gnome-keyring-daemon": {"HOME", "XDG_DATA_HOME"}, "discord-canary": {"XDG_CONFIG_HOME"}, "insomnia": {"XDG_CONFIG_HOME"},
 	} {
-		rules := CatalogLaunchRules(name)
+		rules := Current().LaunchRules(name)
 		for _, env := range envs {
 			if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool { return r.Env == env && !r.Warn }) {
 				t.Errorf("%s has no env rule on %s: %+v", name, env, rules)
@@ -1476,7 +1191,7 @@ func TestCatalogHomeRelocationRules(t *testing.T) {
 }
 
 func TestCatalogGhConfigRules(t *testing.T) {
-	rules := CatalogLaunchRules("gh")
+	rules := Current().LaunchRules("gh")
 	for _, words := range [][]string{{"config", "set"}, {"config", "get", "oauth_token"}} {
 		if !slices.ContainsFunc(rules, func(r daemonconfig.LaunchRule) bool {
 			return slices.Equal(r.Words, words) && !r.Warn
@@ -1518,27 +1233,6 @@ func TestCatalogBitwardenCLI(t *testing.T) {
 	}
 }
 
-// A scope is one of the entry's watch paths, or a subtree of one of its locations when it guards
-// them whole, and its binary no whitelist line: the daemon refuses the config otherwise.
-func TestCatalogScopedWhitelistOnOwnWatchPaths(t *testing.T) {
-	for _, entry := range Catalog {
-		for rel, bins := range entry.ScopedWhitelist {
-			grouped := len(entry.WatchRelPaths) > 0
-			inside := slices.ContainsFunc(entry.RelPaths, func(loc string) bool {
-				return strings.HasPrefix(rel, loc+"/")
-			})
-			if grouped && !slices.Contains(entry.WatchRelPaths, rel) || !grouped && !inside {
-				t.Errorf("%s: scoped to %s, not one of its WatchRelPaths or inside a location", entry.Name, rel)
-			}
-			for bin := range bins {
-				if _, dup := entry.Whitelist[bin]; dup {
-					t.Errorf("%s: %s is scoped to %s and whitelisted everywhere", entry.Name, bin, rel)
-				}
-			}
-		}
-	}
-}
-
 // Chromium-based apps abort when their crash handler can't open its --database: each entry guarding a
 // whole profile scopes its handler to that subtree alone, never its whole location.
 func TestCatalogScopesCrashpadHandler(t *testing.T) {
@@ -1552,7 +1246,7 @@ func TestCatalogScopesCrashpadHandler(t *testing.T) {
 		"Chromium profile":        {".config/chromium/Crash Reports"},
 		"Brave profile":           {".config/BraveSoftware/Brave-Browser/Crash Reports"},
 	}
-	for _, entry := range Catalog {
+	for _, entry := range Current().Entries() {
 		rels, ok := want[entry.Name]
 		if !ok {
 			continue
@@ -1582,7 +1276,7 @@ func TestCatalogScopesCrashpadHandler(t *testing.T) {
 		t.Errorf("no catalog entry %q", name)
 	}
 	// Discord's rules judge every whitelisted handler by basename.
-	if rules := CatalogLaunchRules("chrome_crashpad_handler"); len(rules) == 0 {
+	if rules := Current().LaunchRules("chrome_crashpad_handler"); len(rules) == 0 {
 		t.Error("no launch rules for chrome_crashpad_handler")
 	}
 }

@@ -21,20 +21,29 @@ import (
 // a path prefix is bypassed by a /tmp symlink, /proc/self/root or %-encoding.
 type BrowserPolicy struct {
 	Browser string
-	// Entry is the catalog entry guarding its profile.
+	// Entry is the ID of the catalog entry guarding its profile.
 	Entry string
 	rel   string
 	// firefox: rel is Firefox's one policies.json, merged into; else a Chromium managed drop-in.
 	firefox bool
 }
 
+// IDs of the catalog entries code finds (requiredEntries).
+const (
+	idClaudeCode = "claude-code"
+	idFirefox    = "firefox"
+	idChrome     = "chrome"
+	idChromium   = "chromium"
+	idBrave      = "brave"
+)
+
 // BrowserPolicies are the catalog browsers' policies. Firefox reads /etc/firefox/policies before
 // its install folder; Chromium-based browsers read every JSON of their managed folder.
 var BrowserPolicies = []BrowserPolicy{
-	{Browser: "Firefox", Entry: "Firefox profile", rel: "etc/firefox/policies/policies.json", firefox: true},
-	{Browser: "Google Chrome", Entry: "Google Chrome profile", rel: "etc/opt/chrome/policies/managed/" + browserDropIn},
-	{Browser: "Chromium", Entry: "Chromium profile", rel: "etc/chromium/policies/managed/" + browserDropIn},
-	{Browser: "Brave", Entry: "Brave profile", rel: "etc/brave/policies/managed/" + browserDropIn},
+	{Browser: "Firefox", Entry: idFirefox, rel: "etc/firefox/policies/policies.json", firefox: true},
+	{Browser: "Google Chrome", Entry: idChrome, rel: "etc/opt/chrome/policies/managed/" + browserDropIn},
+	{Browser: "Chromium", Entry: idChromium, rel: "etc/chromium/policies/managed/" + browserDropIn},
+	{Browser: "Brave", Entry: idBrave, rel: "etc/brave/policies/managed/" + browserDropIn},
 }
 
 const (

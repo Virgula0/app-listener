@@ -303,6 +303,11 @@ local edits to the installed one (an `install --allow-metadata-output` unit, an 
 are not carried over, so re-run `install --allow-metadata-output` after updating to keep metadata
 denials logged.
 
+`sudo app-listener update catalog` updates only the [app catalog](catalog.md#updating-the-catalog), without
+a new binary or a restart. The daemon looks for a new one every day and applies it by itself when it gives no
+program access on this host ([automatic updates](catalog.md#automatic-updates)). Set
+[`catalog_updates: off`](config-reference.md#catalog_updates) if this host must not contact GitHub.
+
 ## Uninstall
 
 ```bash
@@ -316,7 +321,8 @@ sudo app-listener uninstall --forensics-too
 - Retires the [runtime-section guards](daemon.md#shutdown-and-crashes) a clean stop left.
 - Removes the completed-install record first, so an interrupted uninstall can be followed by a
   fresh `install`.
-- Re-scans the catalog and asks, per encrypted directory, whether to decrypt it in place for good
+- Refuses if `daemon.conf` can't be read: it names the encrypted directories the catalog doesn't.
+- Re-scans the catalog and `daemon.conf` and asks, per encrypted directory, whether to decrypt it in place for good
   (default: keep it encrypted). The plaintext copy is swapped in before the encrypted original is
   deleted, and immutable or append-only flags in the original are cleared first. An original that
   still can't be deleted is left at `<dir>.app_listener.ciphertext` with a warning. It holds no data

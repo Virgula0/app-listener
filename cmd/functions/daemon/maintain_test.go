@@ -28,7 +28,7 @@ func TestMaintainedAppsNeedTheUsersReadOnlyLibDir(t *testing.T) {
 		}}
 	}
 
-	apps := maintainedApps(cfg(true), []install.User{user})
+	apps := maintainedApps(install.Current(), cfg(true), []install.User{user})
 	if len(apps) != 1 {
 		t.Fatalf("apps %+v", apps)
 	}
@@ -40,12 +40,12 @@ func TestMaintainedAppsNeedTheUsersReadOnlyLibDir(t *testing.T) {
 	if len(a.masks) != 1 || a.masks[0] != steam {
 		t.Fatalf("the app's binaries below the script's directory are masked: %v", a.masks)
 	}
-	if apps := maintainedApps(cfg(false), []install.User{user}); len(apps) != 0 {
+	if apps := maintainedApps(install.Current(), cfg(false), []install.User{user}); len(apps) != 0 {
 		t.Fatalf("a whitelist resource is no lib_dir: %+v", apps)
 	}
 	other := user
 	other.UID++
-	if apps := maintainedApps(cfg(true), []install.User{other}); len(apps) != 0 {
+	if apps := maintainedApps(install.Current(), cfg(true), []install.User{other}); len(apps) != 0 {
 		t.Fatalf("another user's lib_dir: %+v", apps)
 	}
 }

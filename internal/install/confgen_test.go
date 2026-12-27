@@ -278,7 +278,7 @@ func TestGenerateConfPortSection(t *testing.T) {
 
 func TestGenerateConfSecretSections(t *testing.T) {
 	var sections []Section
-	for _, e := range Catalog {
+	for _, e := range Current().Entries() {
 		if e.IsSecret() {
 			sections = append(sections, Section{Secret: e.Secret, SecretMatches: e.SecretMatches,
 				Allow: []BinaryRule{{Path: "/usr/bin/true", Events: []string{"READ"}}}})

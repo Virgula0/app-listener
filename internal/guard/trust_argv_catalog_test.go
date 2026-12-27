@@ -11,7 +11,7 @@ import (
 
 func encodeCatalog(t *testing.T, name string) (map[string]uint64, guard.GuardTrustArgvSet) {
 	t.Helper()
-	words, set, err := guard.EncodeLaunchRules(install.CatalogLaunchRules(name))
+	words, set, err := guard.EncodeLaunchRules(install.Current().LaunchRules(name))
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -20,8 +20,8 @@ func encodeCatalog(t *testing.T, name string) (map[string]uint64, guard.GuardTru
 
 func TestCatalogLaunchRulesFit(t *testing.T) {
 	var k guard.GuardTrustArgvKey
-	for i := range install.Catalog {
-		for name := range install.Catalog[i].LaunchRules {
+	for i := range install.Current().Entries() {
+		for name := range install.Current().Entries()[i].LaunchRules {
 			words, _ := encodeCatalog(t, name)
 			for w := range words {
 				if len(w) > daemonconfig.MaxLaunchWordLen || len(w) >= len(k.Name) {
@@ -67,7 +67,7 @@ func TestSSHKeygenRewritesToANameRefused(t *testing.T) {
 // ssh reads -o's value as a config line (readconf strdelim): any case, '=' or whitespace before the
 // value, padding, and one quoted part of the keyword, its closing quote ending it.
 func TestSSHKnownHostsFileRefusedInEverySpelling(t *testing.T) {
-	rules := install.CatalogLaunchRules("ssh")
+	rules := install.Current().LaunchRules("ssh")
 	for _, argv := range [][]string{
 		{"-o", "UserKnownHostsFile=/tmp/k"}, {"-oUserKnownHostsFile=/tmp/k"}, {"-4oUserKnownHostsFile /tmp/k"},
 		{"-vvo", "userknownhostsfile /tmp/k"}, {"-o", "  \t=USERKNOWNHOSTSFILE\t= /tmp/k"},
@@ -107,7 +107,7 @@ func TestShortArgsMatchShippedOptstrings(t *testing.T) {
 				}
 			}
 		}
-		for _, r := range install.CatalogLaunchRules(name) {
+		for _, r := range install.Current().LaunchRules(name) {
 			if r.Short == nil {
 				continue
 			}

@@ -241,6 +241,7 @@ func (s *IntegrationSuite) startContainer(
 	platform string,
 	privileged bool,
 	binaryPath string,
+	opts ...func(*testcontainers.ContainerRequest),
 ) testcontainers.Container {
 	req := testcontainers.ContainerRequest{
 		Image:         image,
@@ -293,6 +294,9 @@ func (s *IntegrationSuite) startContainer(
 		}
 	}
 
+	for _, opt := range opts {
+		opt(&req)
+	}
 	s.cacheApt(&req, image, platform)
 
 	c, err := testcontainers.GenericContainer(s.ctx, testcontainers.GenericContainerRequest{

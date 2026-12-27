@@ -3,6 +3,7 @@ package install
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,6 +32,12 @@ const minLoginUID = 1000
 // ListUsers returns the local login users — root plus every user with a
 // UID >= 1000 — whose home directory exists.
 func ListUsers() ([]User, error) {
+	users, err := ListAccounts()
+	return withHome(users), err
+}
+
+// ListAccounts is ListUsers with the users whose home doesn't exist now, such as one mounted at login.
+func ListAccounts() ([]User, error) {
 	data, err := os.ReadFile("/etc/passwd")
 	if err != nil {
 		return nil, fmt.Errorf("read /etc/passwd: %w", err)
@@ -38,8 +45,15 @@ func ListUsers() ([]User, error) {
 	return parsePasswd(data)
 }
 
+func withHome(users []User) []User {
+	return slices.DeleteFunc(users, func(u User) bool {
+		_, err := os.Stat(u.Home)
+		return err != nil
+	})
+}
+
 // parsePasswd parses /etc/passwd content: keeps UID 0 or >= minLoginUID entries whose home is a
-// plausible absolute path that exists.
+// plausible absolute path.
 func parsePasswd(data []byte) ([]User, error) {
 	var users []User
 	for lineno, line := range strings.Split(string(data), "\n") {
@@ -60,9 +74,6 @@ func parsePasswd(data []byte) ([]User, error) {
 		}
 		home := fields[5]
 		if (uid < minLoginUID && uid != 0) || home == "" || home == "/" || !strings.HasPrefix(home, "/") {
-			continue
-		}
-		if _, err := os.Stat(home); err != nil { //nolint:gosec // G703: a home from /etc/passwd
 			continue
 		}
 		users = append(users, User{Name: fields[0], UID: uint32(uid), GID: uint32(gid), Home: home, Shell: shell(fields)})

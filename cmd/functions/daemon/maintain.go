@@ -59,25 +59,25 @@ type maintainerKeeper struct {
 	reported map[string]string
 }
 
-func startMaintainers(uc usecase.DaemonUseCase, trust *trustManager, cfg *daemonconfig.Config) *maintainerKeeper {
+func startMaintainers(uc usecase.DaemonUseCase, trust *trustManager, cat *install.Catalog, cfg *daemonconfig.Config) *maintainerKeeper {
 	if err := maintainer.CleanStages(); err != nil {
 		log.Warnf("daemon: clearing stale maintainer stages: %v", err)
 	}
 	k := &maintainerKeeper{uc: uc, trust: trust.tg, vet: trust.vet, stop: make(chan struct{}),
 		reported: map[string]string{}}
-	k.setConfig(cfg)
+	k.setConfig(cat, cfg)
 	go k.loop()
 	return k
 }
 
 func (k *maintainerKeeper) close() { close(k.stop) }
 
-func (k *maintainerKeeper) setConfig(cfg *daemonconfig.Config) {
+func (k *maintainerKeeper) setConfig(cat *install.Catalog, cfg *daemonconfig.Config) {
 	users, err := install.ListUsers()
 	if err != nil {
 		log.Warnf("daemon: listing users for app maintainers: %v", err)
 	}
-	apps := maintainedApps(cfg, users)
+	apps := maintainedApps(cat, cfg, users)
 	var bins []string
 	for i := range cfg.Resources {
 		for _, list := range [][]daemonconfig.BinaryRule{cfg.Resources[i].Binaries, cfg.Resources[i].PendingBinaries} {
@@ -96,9 +96,9 @@ func (k *maintainerKeeper) setConfig(cfg *daemonconfig.Config) {
 
 // maintainedApps keeps each user's maintainer with the lib_dirs it may change: the user's own, on
 // the script's filesystem (the overlay sees no other mount below its root).
-func maintainedApps(cfg *daemonconfig.Config, users []install.User) []*maintainedApp {
+func maintainedApps(cat *install.Catalog, cfg *daemonconfig.Config, users []install.User) []*maintainedApp {
 	var out []*maintainedApp
-	for _, m := range install.Maintainers(cfg, users) {
+	for _, m := range cat.Maintainers(cfg, users) {
 		root := filepath.Dir(m.Script)
 		a := &maintainedApp{Maintainer: m}
 		a.LibDirs = nil

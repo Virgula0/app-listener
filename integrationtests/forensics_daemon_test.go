@@ -271,7 +271,8 @@ func (s *IntegrationSuite) TestScorer_RunsUnprivileged() {
 		"APPLISTENER_SANDBOX_HARNESS=1 /app-listener -test.v -test.timeout 60s -test.run '^TestJailHarness$' 2>&1"})
 	s.Require().Equalf(0, code, "sandbox harness: %s", out)
 	for _, sub := range []string{"TestRunsUnprivileged", "TestLayersIndependent", "TestFailedStepNeverRuns",
-		"TestModelsFitInside", "TestYieldsToTheDaemon", "TestX32CallKills", "TestRefusedOutsideNamespaces", "TestStopReportsCrash"} {
+		"TestModelsFitInside", "TestYieldsToTheDaemon", "TestX32CallKills", "TestRefusedOutsideNamespaces", "TestStopReportsCrash",
+		"TestFetchKeepsOnlyTheNetwork"} {
 		s.Require().Containsf(out, "--- PASS: TestJailHarness/"+sub, "%s did not run: %s", sub, out)
 	}
 }

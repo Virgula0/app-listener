@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
+	"github.com/Virgula0/app-listener/internal/install"
 )
 
 const (
@@ -65,7 +66,7 @@ func nordConfig(encrypted bool) *daemonconfig.Config {
 func (f *fakeManager) sync(t *testing.T, cfg *daemonconfig.Config, want ...string) {
 	t.Helper()
 	f.calls = nil
-	if err := SyncServices(cfg); err != nil {
+	if err := SyncServices(install.Current(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(f.calls, want) {
@@ -129,7 +130,7 @@ func TestSyncServicesKeepsFilesWhenSystemdIsSilent(t *testing.T) {
 	f := useFakeManager(t)
 	f.sync(t, nordConfig(true), "wants "+nordUnit, "reload")
 	f.down = errors.New("down")
-	if err := SyncServices(nordConfig(true)); err == nil {
+	if err := SyncServices(install.Current(), nordConfig(true)); err == nil {
 		t.Error("an unreachable systemd must be an error")
 	}
 	if got := ServicesStoppedWithDaemon(); len(got) != 1 {

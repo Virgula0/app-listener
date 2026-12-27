@@ -19,6 +19,8 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+
+	"github.com/Virgula0/app-listener/internal/catalogstore"
 )
 
 var (
@@ -195,6 +197,7 @@ func runLive(name, alt string, run func() error) error {
 		return errors.New("edit-protected " + name + " needs the daemon running with an edit-protected password " +
 			"configured (the control socket " + ControlSocket + " is not present)" + alt)
 	}
+	catalogstore.UseActive()
 	return run()
 }
 
@@ -202,6 +205,7 @@ func runEditProtected(cmd *cobra.Command, _ []string) error {
 	if err := requireRoot(); err != nil {
 		return err
 	}
+	catalogstore.UseActive()
 	if backendFlag {
 		if cmd.Flags().NFlag() != 1 {
 			return errors.New("--backend takes no other flag")

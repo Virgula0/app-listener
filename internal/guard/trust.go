@@ -616,7 +616,7 @@ var trustDenials = map[uint32][2]string{
 	trustWriteblock: {"WRITE", "a non-whitelisted process tried to modify a protected binary"},
 	trustPlant:      {"PLANT", "only the owning app's binaries may create or modify a file a catalog glob reserves"},
 	trustSuspect: {"PRELOADED",
-		"this process mapped untrusted code before its binary was whitelisted; restart it"},
+		"this process started before its binary was whitelisted, or mapped untrusted code then; restart it"},
 	trustLaunch: {"LAUNCH", "this process was started with an env var or flag that runs other code in it " +
 		"(NODE_OPTIONS, ELECTRON_RUN_AS_NODE, JAVA_TOOL_OPTIONS, --inspect, --remote-debugging-port, " +
 		"--load-extension); start it without"},

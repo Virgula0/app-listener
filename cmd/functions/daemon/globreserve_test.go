@@ -41,7 +41,7 @@ func TestBuildGlobReservations_Steam(t *testing.T) {
 		{Path: filepath.Join(steam, "config"), Binaries: []daemonconfig.BinaryRule{{Path: client}}},
 		{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	pv := bitOf(t, r, "pressure-vessel-*")
 	if r.Roots[common]&pv == 0 {
@@ -77,7 +77,7 @@ func TestBuildGlobReservations_UnconfiguredEntryReservesNothing(t *testing.T) {
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
 		{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	if len(r.Patterns) != 0 || len(r.Roots) != 0 || len(r.Writers) != 0 {
 		t.Fatalf("Steam is not configured, so nothing may be reserved: %+v", r)
 	}
@@ -91,7 +91,7 @@ func TestBuildGlobReservations_InTreeRootSkipped(t *testing.T) {
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
 		{Path: foundry, Binaries: []daemonconfig.BinaryRule{{Path: filepath.Join(foundry, "bin/forge")}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	if len(r.Patterns) != 0 {
 		t.Fatalf("foundry's bin/* is inside its guarded tree, nothing to reserve: %v", r.Patterns)
 	}
@@ -110,7 +110,7 @@ func TestBuildGlobReservations_DiscordLibs(t *testing.T) {
 	discord := filepath.Join(home, ".config/discord")
 	mkdirs(t, discord)
 	cfg, bin := discordLibConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	for _, name := range []string{"*.so", "lib*", "*.node"} {
 		bit := bitOf(t, r, name)
@@ -141,7 +141,7 @@ func TestBuildGlobReservations_MissingLibRootNotWidened(t *testing.T) {
 	home := t.TempDir()
 	mkdirs(t, filepath.Join(home, ".config"))
 	cfg, _ := discordLibConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	lib := bitOf(t, r, "lib*")
 	for root, bits := range r.Roots {
 		if bits&lib != 0 {
@@ -186,7 +186,7 @@ func TestBuildGlobReservations_SteamLibDirGlobs(t *testing.T) {
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
 		{Path: filepath.Join(steam, "config"), Binaries: []daemonconfig.BinaryRule{{Path: client}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	for _, name := range []string{"SteamLinuxRuntime_*"} {
 		bit := bitOf(t, r, name)
@@ -220,7 +220,7 @@ func TestBuildGlobReservations_FixedBinaryAncestorsAndSymlinkTarget(t *testing.T
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
 		{Path: filepath.Join(home, ".claude"), Binaries: []daemonconfig.BinaryRule{{Path: target}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	claude := bitOf(t, r, "claude")
 	if r.Roots[bin]&claude == 0 {
@@ -251,7 +251,7 @@ func TestBuildGlobReservations_BunTmpdir(t *testing.T) {
 		{Path: filepath.Join(home, ".config/opencode"), Binaries: []daemonconfig.BinaryRule{{Path: bin}}},
 		{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	bit := bitOf(t, r, install.BunReservedName)
 	if r.Roots[bunDir]&bit == 0 {
@@ -272,7 +272,7 @@ func TestBuildGlobReservations_BunTmpdirMissingDirReservesNoRoot(t *testing.T) {
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
 		{Path: filepath.Join(home, ".config/opencode"), Binaries: []daemonconfig.BinaryRule{{Path: bin}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	if _, ok := r.Roots[filepath.Join(home, install.BunTmpRelDir)]; ok {
 		t.Errorf("a missing Bun tmp dir must reserve no root: %v", r.Roots)
 	}
@@ -284,7 +284,7 @@ func TestBuildGlobReservations_BunTmpdirUnconfiguredReservesNothing(t *testing.T
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{
 		{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
 	}}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	if slices.Contains(r.Patterns, install.BunReservedName) {
 		t.Errorf("no configured Bun app: .bun-* must not be reserved: %v", r.Patterns)
 	}
@@ -306,7 +306,7 @@ func TestBuildGlobReservations_SteamFixedLibDirs(t *testing.T) {
 	steam := filepath.Join(home, ".local/share/Steam")
 	mkdirs(t, filepath.Join(steam, "config"), filepath.Join(steam, "ubuntu12_64"))
 	cfg, client := steamLibDirConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	bit := bitOf(t, r, "ubuntu12_32")
 	for _, c := range [][2]string{
@@ -334,7 +334,7 @@ func TestBuildGlobReservations_FixedLibDirStopsAtFirstMissing(t *testing.T) {
 	home := t.TempDir()
 	mkdirs(t, filepath.Join(home, ".local"))
 	cfg, _ := steamLibDirConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	bit := bitOf(t, r, "ubuntu12_32")
 	if !hasChild(r, filepath.Join(home, ".local"), "share", bit) {
@@ -351,8 +351,8 @@ func TestBuildGlobReservations_FixedLibDirStopsAtFirstMissing(t *testing.T) {
 func TestBuildGlobReservations_WholeCatalogFits(t *testing.T) {
 	home := t.TempDir()
 	cfg := &daemonconfig.Config{}
-	for i := range install.Catalog {
-		e := &install.Catalog[i]
+	for i := range install.Current().Entries() {
+		e := &install.Current().Entries()[i]
 		if e.IsSystem() {
 			continue
 		}
@@ -363,7 +363,7 @@ func TestBuildGlobReservations_WholeCatalogFits(t *testing.T) {
 			})
 		}
 	}
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	if len(r.Patterns) > 64 {
 		t.Errorf("%d reserved keys, SetGlobReservations accepts 64: %q", len(r.Patterns), r.Patterns)
 	}
@@ -378,7 +378,7 @@ func TestBuildGlobReservations_BunRootsListed(t *testing.T) {
 		cfg.Resources = append(cfg.Resources, daemonconfig.Resource{Path: filepath.Join(h, ".config/opencode"),
 			Binaries: []daemonconfig.BinaryRule{{Path: filepath.Join(h, ".local/bin/opencode")}}})
 	}
-	_, pin := buildGlobReservations(&cfg, []install.User{{Name: "a", Home: withDir}, {Name: "b", Home: without}})
+	_, pin := buildGlobReservations(install.Current(), &cfg, []install.User{{Name: "a", Home: withDir}, {Name: "b", Home: without}})
 	if len(pin.bun) != 1 || pin.bun[0].Home != withDir {
 		t.Errorf("only the user with a reserved Bun tmp dir must be vetted: %+v", pin.bun)
 	}
@@ -434,7 +434,7 @@ func TestBuildGlobReservations_DiscordUpdaterInputs(t *testing.T) {
 	discord := filepath.Join(home, ".config/discord")
 	mkdirs(t, discord)
 	cfg, bin := discordLibConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 
 	for _, name := range []string{"settings.json", "installer.db", "app-*"} {
 		bit := bitOf(t, r, name)
@@ -455,7 +455,7 @@ func TestBuildGlobReservations_MissingInputRootNotWidened(t *testing.T) {
 	home := t.TempDir()
 	mkdirs(t, filepath.Join(home, ".config"))
 	cfg, _ := discordLibConfig(home)
-	r, _ := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+	r, _ := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 	bit := bitOf(t, r, "settings.json")
 	for root, bits := range r.Roots {
 		if bits&bit != 0 {
@@ -479,7 +479,7 @@ func TestBuildGlobReservations_JetBrainsActionScriptAnchored(t *testing.T) {
 			{Path: filepath.Join(home, ".config/JetBrains"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/idea"}}},
 			{Path: filepath.Join(home, ".ssh"), Binaries: []daemonconfig.BinaryRule{{Path: "/usr/bin/ssh"}}},
 		}}
-		r, pin := buildGlobReservations(cfg, []install.User{{Name: "u", Home: home}})
+		r, pin := buildGlobReservations(install.Current(), cfg, []install.User{{Name: "u", Home: home}})
 		bit := bitOf(t, r, "action.script")
 		if r.Anchored&bit == 0 {
 			t.Errorf("present=%v: action.script is not anchored: %b", present, r.Anchored)

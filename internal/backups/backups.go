@@ -104,8 +104,9 @@ func candidates(systemConfigPath string, listUsers func() ([]install.User, error
 // catalogPaths expands every catalog path for users plus the system entries, unprobed.
 func catalogPaths(users []install.User) []string {
 	var out []string
-	for i := range install.Catalog {
-		entry := &install.Catalog[i]
+	entries := install.Current().Entries()
+	for i := range entries {
+		entry := &entries[i]
 		if entry.IsSystem() {
 			out = append(out, entry.PathsFor("", "")...)
 			continue

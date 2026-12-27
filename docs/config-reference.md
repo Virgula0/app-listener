@@ -23,7 +23,7 @@ install wizard writes the file for you from the [catalog](catalog.md).
   ([`deny_args`, `warn_args`](#deny_args-warn_args), [`deny_env`, `warn_env`](#deny_env-warn_env),
   [`allow_env`](#allow_env))
 - [`[inspectors]`](#inspectors): programs that may inspect protected processes
-- [`[settings]`](#settings): daemon-wide settings ([`max_inodes`](#max_inodes))
+- [`[settings]`](#settings): daemon-wide settings ([`max_inodes`](#max_inodes), [`catalog_updates`](#catalog_updates))
 - [Reloading](#reloading)
 - [A complete example](#a-complete-example)
 
@@ -68,7 +68,7 @@ need_encryption: true
 | [`[electron_apps]`](#electron_apps) | apps a generic Electron may run | app paths |
 | [`[launch_rules]`](#launch_rules) | launches of whitelisted binaries | `deny_args`, `warn_args`, `deny_env`, `warn_env`, `allow_env` |
 | [`[inspectors]`](#inspectors) | `/proc` access to protected processes | binary paths |
-| [`[settings]`](#settings) | (daemon-wide values) | `max_inodes` |
+| [`[settings]`](#settings) | (daemon-wide values) | `max_inodes`, `catalog_updates` |
 
 ## Binary lines and events
 
@@ -649,6 +649,7 @@ One absolute path per line, nothing after it.
 ```ini
 [settings]
 max_inodes: 65536
+catalog_updates: notify
 ```
 
 Daemon-wide `key: value` lines (the colon is required). An unknown or repeated key, or a value out
@@ -667,6 +668,19 @@ live map: a changed value takes effect at the next restart, and the reload logs 
   each reload and every 10 minutes. Once full, inodes it can't hold are guarded by the ancestor
   walk alone (`degraded coverage: guard_inodes map full`): raise the value.
 - It is never lowered automatically.
+
+### `catalog_updates`
+
+What the daemon does with a new release of the [app catalog](catalog.md#automatic-updates), which it
+looks for on GitHub once a day:
+
+| Value | Effect |
+|---|---|
+| `auto` (default) | applies a release that gives no program access on this host, and keeps any other until you say yes to `update catalog` |
+| `notify` | keeps every release until you say yes |
+| `off` | never looks for one: the daemon contacts nothing |
+
+A reload applies a changed value. `update catalog` works with every one of them.
 
 ## Reloading
 

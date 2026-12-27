@@ -102,9 +102,9 @@ func TestAddedResourcesKeepsSettings(t *testing.T) {
 
 func bunCatalogEntry(t *testing.T) *inst.CandidateDir {
 	t.Helper()
-	for i := range inst.Catalog {
-		if inst.Catalog[i].IsBun() {
-			return &inst.Catalog[i]
+	for i := range inst.Current().Entries() {
+		if inst.Current().Entries()[i].IsBun() {
+			return &inst.Current().Entries()[i]
 		}
 	}
 	t.Fatal("no Bun catalog entry")

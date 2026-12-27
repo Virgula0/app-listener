@@ -27,10 +27,14 @@ func TestParsePasswd(t *testing.T) {
 			"bob:x:1001:1001:Bob:/home/bob:/bin/bash\n" + // home does not exist
 			"nohome:x:1002:1002:No Home::/bin/bash\n",
 	)
-	users, err := parsePasswd(data)
+	accounts, err := parsePasswd(data)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(accounts) != 3 || accounts[2].Name != "bob" {
+		t.Errorf("accounts %+v, want root, alice and bob", accounts)
+	}
+	users := withHome(accounts)
 	if len(users) != 2 {
 		t.Fatalf("got %d users, want 2 (root and alice): %+v", len(users), users)
 	}

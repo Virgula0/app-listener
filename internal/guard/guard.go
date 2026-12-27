@@ -311,6 +311,7 @@ type Guard struct {
 	handingOver bool
 	// systemPatterns: WithSystemPatterns.
 	systemPatterns []daemonconfig.BinaryRule
+	refuseMatch    func(path string) error
 	// reviewed: WithReviewed.
 	reviewed []daemonconfig.ReviewedLine
 	// vetted: whitelist path -> the inode it was hashed from (binaryKey). Guarded by mu.
@@ -505,9 +506,10 @@ func (g *Guard) releaseHeldLocked() {
 // WithSystemPatterns lists the resource's absolute catalog whitelist patterns (fixed paths or
 // globs). ReSyncBinaries admits a new match only root could have installed with no reload
 // (admitSystemMatches).
-func WithSystemPatterns(rules []daemonconfig.BinaryRule) GuardOption {
+// refuse names what no catalog line may admit, whatever the match is called.
+func WithSystemPatterns(rules []daemonconfig.BinaryRule, refuse func(path string) error) GuardOption {
 	return func(g *Guard) {
-		g.systemPatterns = rules
+		g.systemPatterns, g.refuseMatch = rules, refuse
 	}
 }
 
@@ -1570,6 +1572,10 @@ func (g *Guard) admitSystemMatches() (int, error) {
 			}
 			events, ok := CapReviewed(g.reviewed, m, r.Events)
 			if !ok {
+				continue
+			}
+			if refusal := g.refuseMatch(m); refusal != nil {
+				log.Debugf("guard %s: not admitting a match of a catalog pattern: %v", g.path, refusal) // every re-sync
 				continue
 			}
 			ok, err := g.admitSystemMatch(m, events)

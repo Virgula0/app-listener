@@ -66,7 +66,7 @@ func (p *watchPattern) root() (dir string, next int) {
 // catalogWatchPlan lists what the daemon watches for cfg: every catalog pattern of a configured
 // resource (its user's home patterns and the absolute ones), and every whitelisted root-owned binary
 // and inspector with the file its path resolves to.
-func catalogWatchPlan(cfg *daemonconfig.Config, users []install.User) []*watchPattern {
+func catalogWatchPlan(cat *install.Catalog, cfg *daemonconfig.Config, users []install.User) []*watchPattern {
 	seen := map[string]bool{}
 	var out []*watchPattern
 	add := func(p *watchPattern) {
@@ -77,7 +77,7 @@ func catalogWatchPlan(cfg *daemonconfig.Config, users []install.User) []*watchPa
 	}
 	for i := range cfg.Resources {
 		r := &cfg.Resources[i]
-		catalogPatterns(r, users, add)
+		catalogPatterns(cat, r, users, add)
 		systemBinaryPatterns(r, add)
 	}
 	for _, p := range cfg.Inspectors {
@@ -87,8 +87,8 @@ func catalogWatchPlan(cfg *daemonconfig.Config, users []install.User) []*watchPa
 	return out
 }
 
-func catalogPatterns(r *daemonconfig.Resource, users []install.User, add func(*watchPattern)) {
-	entry, user := install.ResolveCatalogEntry(r.EncryptionRootOrPath(), users)
+func catalogPatterns(cat *install.Catalog, r *daemonconfig.Resource, users []install.User, add func(*watchPattern)) {
+	entry, user := cat.ResolveEntry(r.EncryptionRootOrPath(), users)
 	if entry == nil {
 		return
 	}

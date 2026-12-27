@@ -118,7 +118,7 @@ func TestLoadDaemonConfigMissingFileIsCriticalStartup(t *testing.T) {
 
 	configFlag = filepath.Join(t.TempDir(), "does-not-exist.conf")
 
-	_, _, err := loadDaemonConfig()
+	_, _, _, err := loadDaemonConfig()
 	if err == nil {
 		t.Fatal("expected an error for a missing --config path")
 	}
@@ -140,7 +140,7 @@ func TestLoadDaemonConfigEmptyResourcesIsCriticalStartup(t *testing.T) {
 	}
 	configFlag = empty
 
-	_, _, err := loadDaemonConfig()
+	_, _, _, err := loadDaemonConfig()
 	if err == nil {
 		t.Fatal("expected an error for a config with no [watch] sections")
 	}

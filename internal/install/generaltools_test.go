@@ -80,18 +80,6 @@ func TestWarnWhitelistLines_OneWarningPerScriptSet(t *testing.T) {
 	}
 }
 
-// A catalog line naming a general tool makes its secret readable by any script run through it
-// (scp copies the file its caller names, sftp-server serves it, git diff prints it).
-func TestCatalogWhitelistsNoGeneralTool(t *testing.T) {
-	for _, e := range Catalog {
-		for bin := range e.Whitelist {
-			if namedGeneralTool(bin) {
-				t.Errorf("%s whitelists general tool %s", e.Name, bin)
-			}
-		}
-	}
-}
-
 func TestFileTransferToolsAreGeneral(t *testing.T) {
 	for _, p := range []string{"/usr/bin/scp", "/usr/bin/sftp", "/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server"} {
 		if !namedGeneralTool(p) {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/guard"
+	"github.com/Virgula0/app-listener/internal/install"
 )
 
 func TestResolveInspectorsKeepsOnlyAdmitted(t *testing.T) {
@@ -37,7 +38,7 @@ func TestInspectorPathsOnlyRootPlaced(t *testing.T) {
 
 func TestCatalogWatchPlanWatchesInspectors(t *testing.T) {
 	cfg := &daemonconfig.Config{Inspectors: []string{"/usr/lib/xdg-desktop-portal"}}
-	for _, p := range catalogWatchPlan(cfg, nil) {
+	for _, p := range catalogWatchPlan(install.Current(), cfg, nil) {
 		if p.key() == newWatchPattern("/usr/lib/xdg-desktop-portal", false, false).key() {
 			return
 		}

@@ -117,8 +117,8 @@ func applySecretService(cfg *Config, line string, lineNo int) error {
 	return nil
 }
 
-// parseSecretMatch reads `match key=value...`; ok false for any other line.
-func parseSecretMatch(line string) (SecretMatch, bool, error) {
+// ParseSecretMatch reads `match key=value...`; ok false for any other line.
+func ParseSecretMatch(line string) (SecretMatch, bool, error) {
 	rest, ok := strings.CutPrefix(line, "match ")
 	if !ok {
 		return nil, false, nil

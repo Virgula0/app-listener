@@ -1,6 +1,7 @@
 package install
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
@@ -16,33 +17,35 @@ type ServiceUnit struct {
 	BootOnly bool
 }
 
-// AllServices are the units of every catalog entry.
+// AllServices are the units of every services hook, whatever the catalog uses: what an earlier
+// catalog had systemd order is still found and undone.
 func AllServices() []ServiceUnit {
 	var out []ServiceUnit
-	for i := range Catalog {
-		out = append(out, Catalog[i].Services...)
+	for _, hook := range slices.Sorted(maps.Keys(serviceHooks)) {
+		out = append(out, serviceHooks[hook]...)
 	}
 	return out
 }
 
 // ServicesAt are the units reading one of paths, each an entry's location.
-func ServicesAt(paths ...string) []ServiceUnit {
+func (cat *Catalog) ServicesAt(paths ...string) []ServiceUnit {
 	var out []ServiceUnit
-	for i := range Catalog {
-		if slices.ContainsFunc(Catalog[i].AbsPaths, func(p string) bool { return slices.Contains(paths, p) }) {
-			out = append(out, Catalog[i].Services...)
+	for i := range cat.entries {
+		e := &cat.entries[i]
+		if slices.ContainsFunc(e.AbsPaths, func(p string) bool { return slices.Contains(paths, p) }) {
+			out = append(out, serviceHooks[e.Services]...)
 		}
 	}
 	return out
 }
 
 // VaultServices are the units reading a vault cfg has the daemon unlock.
-func VaultServices(cfg *daemonconfig.Config) []ServiceUnit {
+func (cat *Catalog) VaultServices(cfg *daemonconfig.Config) []ServiceUnit {
 	var roots []string
 	for i := range cfg.Resources {
 		if cfg.Resources[i].NeedEncryption {
 			roots = append(roots, cfg.Resources[i].EncryptionRootOrPath())
 		}
 	}
-	return ServicesAt(roots...)
+	return cat.ServicesAt(roots...)
 }

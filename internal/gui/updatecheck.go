@@ -21,9 +21,10 @@ func boolIndex(b bool) int {
 }
 
 // checkForUpdate asks GitHub, off the UI goroutine, whether the installed daemon's channel has a
-// newer release, and badges the Update entry. A failed lookup (offline, a network whitelist in this
+// newer release, and badges the Update entry, which a waiting catalog does too. A failed lookup (offline, a network whitelist in this
 // window) leaves the badge as it was.
 func (s *shell) checkForUpdate() {
+	s.catalog.probe()
 	versionOf, latest := s.opts.Install.InstalledVersion, s.opts.Update.Latest
 	if versionOf == nil || latest == nil || s.running() {
 		return
@@ -48,7 +49,12 @@ func (s *shell) checkForUpdate() {
 
 // setUpdateAvailable badges the Update entry while newer holds for tag.
 func (s *shell) setUpdateAvailable(tag string, newer bool) {
+	s.releaseNewer = newer && tag != ""
+	s.badgeUpdate()
+}
+
+func (s *shell) badgeUpdate() {
 	if n := s.nav[pageUpdate]; n != nil {
-		n.setBadge(newer && tag != "")
+		n.setBadge(s.releaseNewer || s.catalog.waiting() != nil)
 	}
 }

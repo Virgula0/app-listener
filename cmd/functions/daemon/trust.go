@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -195,7 +196,7 @@ type trustManager struct {
 // judge a process by its exe inode alone, so without this guard code injected into a whitelisted
 // process (a preloaded library) or a whitelisted binary rewritten in place reads the secrets. Started
 // even with no whitelisted binary, so a reload that adds one has a guard to update.
-func startTrustGuard(cfg *daemonconfig.Config) (m *trustManager, err error) {
+func startTrustGuard(cat *install.Catalog, cfg *daemonconfig.Config) (m *trustManager, err error) {
 	vet, err := openBinaryVetter(cfg)
 	if err != nil {
 		return nil, err
@@ -217,7 +218,7 @@ func startTrustGuard(cfg *daemonconfig.Config) (m *trustManager, err error) {
 	// binds no reserved name.
 	tg.SetBinaryResolver(vet.resolve)
 	vet.setTrust(tg)
-	if err := m.apply(cfg); err != nil {
+	if err := m.apply(cat, cfg); err != nil {
 		tg.Stop()
 		return nil, trustStartupError(err)
 	}
@@ -237,11 +238,11 @@ func startTrustGuard(cfg *daemonconfig.Config) (m *trustManager, err error) {
 
 // afterUnlock re-applies the trusted set once vaults are unlocked: binaries and libraries inside
 // them only resolve now.
-func (m *trustManager) afterUnlock(cfg *daemonconfig.Config) error {
+func (m *trustManager) afterUnlock(cat *install.Catalog, cfg *daemonconfig.Config) error {
 	if err := injectedTrustFault("after-unlock"); err != nil {
 		return trustStartupError(err)
 	}
-	if err := m.apply(cfg); err != nil {
+	if err := m.apply(cat, cfg); err != nil {
 		return trustStartupError(err)
 	}
 	log.Infof("trust guard: enforcing write-protection + library allowlist for %d whitelisted binary(ies)",
@@ -253,19 +254,19 @@ func (m *trustManager) afterUnlock(cfg *daemonconfig.Config) error {
 	if err := m.tg.SetElectronApps(cfg.ElectronApps); err != nil {
 		return trustStartupError(err)
 	}
-	m.vetMaintainers(cfg)
+	m.vetMaintainers(cat, cfg)
 	m.vet.endBootstrap()
 	return nil
 }
 
 // vetMaintainers judges each maintainer script (maintain.go) while the ledger's one-time bootstrap
 // and the install's grants still apply, as the whitelist was.
-func (m *trustManager) vetMaintainers(cfg *daemonconfig.Config) {
+func (m *trustManager) vetMaintainers(cat *install.Catalog, cfg *daemonconfig.Config) {
 	users, err := install.ListUsers()
 	if err != nil {
 		return // the maintainer keeper reports it
 	}
-	for _, a := range maintainedApps(cfg, users) {
+	for _, a := range maintainedApps(cat, cfg, users) {
 		if f, _, err := m.vet.vetMaintainer(a.owner, a.Script); err == nil {
 			f.Close()
 		}
@@ -302,34 +303,85 @@ func trustStartupError(err error) error {
 		"whitelisted process could read the guarded secrets", constants.ErrCriticalStartup, err)
 }
 
+// startTrustGuardFallingBack is startTrustGuard, going back to the catalog used before when the trust
+// guard refuses one approved while the daemon was stopped (catalogstore.Withdraw). It says which it used.
+func startTrustGuardFallingBack(cat *install.Catalog, cfg *daemonconfig.Config) (*install.Catalog, *trustManager, error) {
+	m, err := startTrustGuard(cat, cfg)
+	if err == nil {
+		return cat, m, nil
+	}
+	before := withdrawCatalog(cat, err)
+	if before == nil || refuseUnfitLaunchRules(before, cfg) != nil {
+		return cat, nil, err
+	}
+	log.Errorf("daemon: the trust guard refused catalog %s (%v): going back to %s", cat.Version(), err, before.Version())
+	install.Use(before)
+	m, err = startTrustGuard(before, cfg)
+	return before, m, err
+}
+
+// tighten applies cat (install.Catalog.Tightened) ahead of a reload: the launch rules and library
+// allowlist of every binary of both, the running config and the planned one, and the reserved names of
+// running's apps. Every process already running one of gained is then refused until it restarts, as no
+// rule judged its launch. running's libraries and guarded dirs stay: planned's would be trusted before
+// their guard is attached.
+func (m *trustManager) tighten(cat *install.Catalog, running, both *daemonconfig.Config, gained []string) error {
+	prior := m.tg.PriorLaunches(gained)
+	binaries, libs, _, _ := buildTrustedSet(running)
+	for i := range both.Resources {
+		for _, b := range slices.Concat(both.Resources[i].Binaries, both.Resources[i].PendingBinaries) {
+			binaries = append(binaries, b.Path)
+		}
+	}
+	slices.Sort(binaries)
+	m.tg.SetLaunchRules(launchRulesByPath(cat, both), cat.LaunchRules, allowedEnv(cat, running))
+	if err := m.tg.SetTrusted(slices.Compact(binaries), libs); err != nil {
+		return fmt.Errorf("loading the trusted set: %w", err)
+	}
+	if err := m.tg.RefusePrior(prior); err != nil {
+		return err
+	}
+	users, err := install.ListUsers()
+	if err != nil {
+		return fmt.Errorf("listing users for reserved glob names: %w", err)
+	}
+	if err := m.reserveGlobs(buildGlobReservations(cat, running, users)); err != nil {
+		return fmt.Errorf("reserving glob names: %w", err)
+	}
+	return nil
+}
+
 // reload re-applies the trusted set from the new config (SetTrusted / SetGuardedDirs clear-then-fill,
-// so it is a true replace). On failure the previous set stays.
-func (m *trustManager) reload(cfg *daemonconfig.Config) {
+// so it is a true replace). On failure, logged, the previous set stays.
+func (m *trustManager) reload(cat *install.Catalog, cfg *daemonconfig.Config) error {
 	defer m.vet.cache.flush(false) // the reload's new hashes
 	if err := m.tg.SyncMounts(); err != nil {
 		log.Errorf("trust guard: CRITICAL: mount re-sync on reload failed (%v) — system libraries are "+
 			"refused to whitelisted binaries until it succeeds", err)
 	}
-	if err := m.apply(cfg); err != nil {
+	if err := m.apply(cat, cfg); err != nil {
 		log.Errorf("trust guard: CRITICAL: reload could not re-apply the trusted set (%v) — keeping the previous "+
 			"set; binaries added by this reload have no library allowlist until this is fixed", err)
-		return
+		return err
 	}
 	log.Infof("trust guard: trusted set rebuilt after reload (%d whitelisted binary(ies))", m.binaries)
 	install.WarnWhitelistLines(cfg)
-	if err := m.applyInspectors(cfg); err != nil {
+	inspectErr := m.applyInspectors(cfg)
+	if inspectErr != nil {
 		log.Errorf("daemon: CRITICAL: reload could not apply [inspectors] (%v) — inspector grants may be "+
-			"stale until this is fixed", err)
+			"stale until this is fixed", inspectErr)
 	}
-	if err := m.tg.SetElectronApps(cfg.ElectronApps); err != nil {
+	appsErr := m.tg.SetElectronApps(cfg.ElectronApps)
+	if appsErr != nil {
 		log.Errorf("daemon: CRITICAL: reload could not apply [electron_apps] (%v) — a removed app may still "+
-			"be admitted until this is fixed", err)
+			"be admitted until this is fixed", appsErr)
 	}
+	return errors.Join(inspectErr, appsErr)
 }
 
-func (m *trustManager) apply(cfg *daemonconfig.Config) error {
+func (m *trustManager) apply(cat *install.Catalog, cfg *daemonconfig.Config) error {
 	binaries, libs, dirs, rejected := buildTrustedSet(cfg)
-	if err := m.applyTrustSet(cfg, binaries, libs, dirs, rejected); err != nil {
+	if err := m.applyTrustSet(cat, cfg, binaries, libs, dirs, rejected); err != nil {
 		return err
 	}
 	m.binaries = len(binaries)
@@ -346,13 +398,13 @@ func (m *trustManager) stop() {
 	}
 }
 
-func (m *trustManager) applyTrustSet(cfg *daemonconfig.Config, binaries, libs []string,
+func (m *trustManager) applyTrustSet(cat *install.Catalog, cfg *daemonconfig.Config, binaries, libs []string,
 	dirs []guard.TrustedDir, rejected map[string]*libRejection) error {
 	tg := m.tg
 	if err := tg.SetGuardedDirs(dirs); err != nil {
 		return fmt.Errorf("recording guarded roots: %w", err)
 	}
-	tg.SetLaunchRules(launchRulesByPath(cfg), install.CatalogLaunchRules, allowedEnv(cfg))
+	tg.SetLaunchRules(launchRulesByPath(cat, cfg), cat.LaunchRules, allowedEnv(cat, cfg))
 	if err := tg.SetTrusted(binaries, libs); err != nil {
 		return fmt.Errorf("loading the trusted set: %w", err)
 	}
@@ -363,7 +415,7 @@ func (m *trustManager) applyTrustSet(cfg *daemonconfig.Config, binaries, libs []
 	if err != nil {
 		return fmt.Errorf("listing users for reserved glob names: %w", err)
 	}
-	reservations, pin := buildGlobReservations(cfg, users)
+	reservations, pin := buildGlobReservations(cat, cfg, users)
 	if err := m.reserveGlobs(reservations, pin); err != nil {
 		return fmt.Errorf("reserving glob names: %w", err)
 	}

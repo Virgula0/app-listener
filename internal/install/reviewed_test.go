@@ -36,7 +36,7 @@ func refreshWith(t *testing.T, home, root, body string, keep bool, fresh ...Bina
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, _, err := RefreshCatalog(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Live: true, KeepExisting: keep,
+	text, _, err := Current().Refresh(conf, cfg, []User{{Name: "u", Home: home}}, RefreshOptions{Live: true, KeepExisting: keep,
 		Scan: func(*daemonconfig.Resource, func() []BinaryRule) ([]BinaryRule, bool, error) {
 			return fresh, false, nil
 		}})

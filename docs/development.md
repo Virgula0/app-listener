@@ -16,12 +16,62 @@ Contributor-oriented notes (architecture, the BPF verifier budget, test conventi
 | `make test` | Unit tests |
 | `make test-integration` | Docker integration and bypass suite (rootful Docker) |
 | `make lint` | golangci-lint (default and GUI build), then `tools/codecheck`: dead code under every build tag set, unused symbols, duplicate bodies, forwarding wrappers. Accepted hits go in `tools/codecheck/allow.txt` with a reason (run `make generate` first) |
+| `make catalog-dev` | Compile the `catalog/` submodule into the embedded catalog (see [Catalog](#catalog)) |
+| `make catalog-sync` | Replace the embedded catalog with the last signed release, after checking its signature |
+| `make catalog-verify` | Check that the embedded catalog is a signed release (CI and every release build run it) |
 | `make vuln` | govulncheck over the module (`GUI=1` scans the GUI build; run `make generate` first) |
 | `make pprof` | Save CPU, heap, allocation and goroutine profiles of a daemon started with `--pprof` |
 | `make clean` | Remove build artifacts |
 
 The eBPF is compiled against the build host's BTF, so builds are native only: build arm64 on an
 arm64 host.
+
+## Catalog
+
+The [catalog](catalog.md) is data. Its YAML source, with the reason for each rule beside it, is
+[`Virgula0/app-listener-catalog`](https://github.com/Virgula0/app-listener-catalog), a git submodule
+at `catalog/`. The binary embeds the compiled copy, `internal/install/embeds/catalog.json`, so only
+changing an entry needs the submodule:
+
+1. `git submodule update --init catalog`
+2. edit `catalog/entries/*.yaml` (or `catalog/sets.yaml`, the lists several entries share)
+3. `make catalog-dev` to try it here
+4. open a pull request in the catalog's repository and, once its release is signed, `make catalog-sync`
+   here and commit the three files and the submodule
+
+What ships must be a signed release: CI and the release build refuse `make catalog-dev` output.
+
+A release has three files. `catalog.json` is the catalog. `index.json` lists every version with its
+hash, its size and the oldest app-listener it works with, plus a serial that grows at each release.
+`index.json.sig` is the index's Ed25519 signature, checked against
+`certificates/app-listener-catalog.pub` (`internal/catalog`). The catalog has its own key, which signs
+no binary. `tools/catalogrelease` builds the index in the catalog's CI and refuses a release that would
+leave hosts with access the catalog took away (`internal/install/catalogsuccessor.go`):
+
+- an entry is never deleted or renamed, and keeps its locations. `removed: <reason>` stops the
+  installer offering it, while hosts that guard it keep their section, launch rules and vault
+- a whitelist or `lib_dir_writers` line that goes away is listed in `retired`, and stays there
+- an entry keeps its `services`: `install` and `uninstall` stop them by the catalog in use
+
+`update catalog` enforces the same rules before it applies a release over the one in use.
+
+The daemon's own check (`cmd/functions/daemon/catalogcheck.go`) downloads through `internal/catalogfetch`,
+a worker of `internal/forensics/sandbox` (role `fetch`). The installed binary is mode `0700`, so the worker
+starts as root and `jail.c` drops its identity before the Go runtime runs. It keeps the network and the
+files any user may read. Its reply is untrusted: `catalog.Client` checks it in the daemon.
+
+A new `CandidateDir` field needs a line in `accessRules` (`internal/install/access.go`), which says what a
+change of it allows on a host. `TestAccessRulesCoverEveryField` fails until it has one.
+
+When a change needs both repositories, app-listener goes first. The catalog release then names it in
+`min_app` and `min_prerelease`.
+
+The root binary links no YAML parser. When it loads a catalog it checks what no catalog may do
+(`internal/install/catalogcheck.go`) and refuses all of it on any failure: a general tool, Wine, the
+dynamic loader or a crash reporter on a whitelist, a wildcard in a whitelisted name, a library outside
+`/usr`, a seeded file with content, an unknown field, event or hook, a launch rule the guard would ignore.
+On the host, a match that resolves to a general tool or the dynamic loader is not admitted either. A script or a systemd unit is never catalog data: an entry names
+a hook compiled into the binary (`internal/install/hooks.go`).
 
 ## Profiling
 

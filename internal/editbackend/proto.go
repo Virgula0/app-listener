@@ -23,7 +23,7 @@ import (
 
 // Proto is the wire version; both sides refuse a mismatch (GUI and installed binary of different
 // releases).
-const Proto = 6
+const Proto = 7
 
 // MaxLine bounds one JSON line: a write's content (base64, up to MaxWriteBytes) plus framing.
 const MaxLine = 8 << 20
@@ -72,6 +72,12 @@ const (
 	OpTrustConfirm = "trust_confirm"
 	OpTrustInspect = "trust_inspect"
 	OpTrustAdd     = "trust_add"
+	// The catalog workflow (`app-listener update catalog`): its state; look for a release, or for the one
+	// before the one in use (both answer an offer); then use the offered version.
+	OpCatalogStatus   = "catalog_status"
+	OpCatalogCheck    = "catalog_check"
+	OpCatalogRollback = "catalog_rollback"
+	OpCatalogUse      = "catalog_use"
 	// OpForensics carries one forensics wire frame (the Forensics page) on the AUTHed connection;
 	// the first one turns it into a forensics session for good.
 	OpForensics = "forensics"
@@ -117,6 +123,8 @@ type Request struct {
 	// Trust is trust_confirm / trust_add's lines, each with the content the operator reviewed.
 	Trust    []TrustItem `json:"trust,omitempty"`
 	NoReload bool        `json:"no_reload,omitempty"`
+	// Version is catalog_use's: the offered one, which the operator reviewed.
+	Version string `json:"version,omitempty"`
 	// Forensics is OpForensics' and OpForensicsJob's frame, relayed as is (the daemon decodes it strictly).
 	Forensics *wire.Request `json:"forensics,omitempty"`
 }
@@ -157,6 +165,13 @@ type Message struct {
 
 	Trust     []TrustRow `json:"trust,omitempty"`
 	TrustDone *TrustDone `json:"trust_done,omitempty"`
+
+	Catalog      *CatalogStatus `json:"catalog,omitempty"`
+	CatalogOffer *CatalogOffer  `json:"catalog_offer,omitempty"`
+	// CatalogBlocked is a newer catalog this app-listener is too old for.
+	CatalogBlocked string `json:"catalog_blocked,omitempty"`
+	// CatalogApplied: the daemon uses the version now. False: none runs, it does at its next start.
+	CatalogApplied bool `json:"catalog_applied,omitempty"`
 
 	Forensics         *wire.Response      `json:"forensics,omitempty"`
 	ForensicsProgress *forensics.Progress `json:"forensics_progress,omitempty"`
@@ -266,6 +281,38 @@ type TrustDone struct {
 	Skipped   map[string]string `json:"skipped,omitempty"`
 	Reloaded  bool              `json:"reloaded,omitempty"`
 	ReloadErr string            `json:"reload_err,omitempty"`
+}
+
+// CatalogStatus is `update catalog status`.
+type CatalogStatus struct {
+	InUse   string `json:"in_use"`
+	BuiltIn string `json:"built_in"`
+	// Damaged is why the stored catalog can't be used, InUse then being the built-in one.
+	Damaged string `json:"damaged,omitempty"`
+	// Updates is [settings] catalog_updates, "" when daemon.conf can't be read.
+	Updates string `json:"updates,omitempty"`
+	// Stored are the other catalogs on this host, the last one changed first.
+	Stored []CatalogRelease `json:"stored,omitempty"`
+	// CheckedAt is zero before the first check. CheckErr is why the last one failed.
+	CheckedAt time.Time `json:"checked_at"`
+	CheckErr  string    `json:"check_err,omitempty"`
+}
+
+// CatalogRelease is one stored catalog (binledger.StoredCatalog).
+type CatalogRelease struct {
+	Version string `json:"version"`
+	State   string `json:"state"`
+	Note    string `json:"note,omitempty"`
+}
+
+// CatalogOffer is a catalog the operator may move to (catalogstore.Offer).
+type CatalogOffer struct {
+	From     string   `json:"from"`
+	Version  string   `json:"version"`
+	Changes  int      `json:"changes"`
+	Gains    []string `json:"gains,omitempty"`
+	Rollback bool     `json:"rollback,omitempty"`
+	Dropped  string   `json:"dropped,omitempty"`
 }
 
 // Writer serializes messages as JSON lines.

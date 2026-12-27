@@ -90,22 +90,25 @@ func TestParseChecksum(t *testing.T) {
 func TestParsePublicKey(t *testing.T) {
 	_, _, pemBytes := testKeyPair(t)
 
-	if _, err := parsePublicKey(pemBytes); err != nil {
+	if _, err := certificates.ParsePublicKey(pemBytes); err != nil {
 		t.Fatalf("parsing a valid PKIX PEM public key: %v", err)
 	}
 
 	// The embedded release key must parse.
-	if _, err := parsePublicKey(certificates.ReleasePublicKeyPEM); err != nil {
+	if _, err := certificates.ParsePublicKey(certificates.ReleasePublicKeyPEM); err != nil {
 		t.Fatalf("parsing the embedded release public key: %v", err)
 	}
+	if _, err := certificates.ParsePublicKey(certificates.CatalogPublicKeyPEM); err != nil {
+		t.Fatalf("parsing the embedded catalog public key: %v", err)
+	}
 
-	if _, err := parsePublicKey([]byte("not a pem")); err == nil {
-		t.Fatal("parsePublicKey accepted garbage")
+	if _, err := certificates.ParsePublicKey([]byte("not a pem")); err == nil {
+		t.Fatal("ParsePublicKey accepted garbage")
 	}
 
 	// An RSA key must be rejected as the wrong type.
-	if _, err := parsePublicKey(rsaPublicKeyPEM(t)); err == nil {
-		t.Fatal("parsePublicKey accepted an RSA key")
+	if _, err := certificates.ParsePublicKey(rsaPublicKeyPEM(t)); err == nil {
+		t.Fatal("ParsePublicKey accepted an RSA key")
 	}
 }
 

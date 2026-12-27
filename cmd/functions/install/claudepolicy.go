@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	claudeEntry = "Claude Code"
+	claudeEntry = "claude-code" // a catalog entry ID
 	skipLabel   = "Skip"
 )
 

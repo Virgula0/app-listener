@@ -1,5 +1,5 @@
 // The `app-listener uninstall` command reverts the installer: refuses while the daemon runs,
-// re-scans the catalog (not daemon.conf) for encrypted dirs, verifies the master key, asks per dir
+// re-scans the catalog and daemon.conf for encrypted dirs, verifies the master key, asks per dir
 // to decrypt permanently (default no), removes units/hook/binary/symlink/config, reverts
 // sample-matching ssh-agent units after a separate confirmation, and deletes the key only with
 // --delete-key.
@@ -17,6 +17,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Virgula0/app-listener/internal/backups"
+	"github.com/Virgula0/app-listener/internal/catalogstore"
+	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/forensics"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	"github.com/Virgula0/app-listener/internal/guard"
@@ -49,7 +51,7 @@ var UninstallCmd = &cobra.Command{
 	Use:   "uninstall",
 	Short: "Remove the install: decrypt the directories you pick, remove the service",
 	Long: `Revert what install did. Refused while the daemon runs. It re-scans the catalog
-for encrypted directories, checks each unlocks with the master key, decrypts
+and daemon.conf for encrypted directories, checks each unlocks with the master key, decrypts
 the ones you pick, then removes the service, binaries and config, and offers
 to remove the ssh-agent setup, the forensics data and the migration backups.
 The master key is kept unless --delete-key. --forensics-too deletes the
@@ -86,6 +88,7 @@ func run(req Request) error {
 	if os.Geteuid() != 0 {
 		return errors.New("uninstall must be run as root: sudo app-listener uninstall")
 	}
+	catalogstore.UseActive()
 	if req.Facultatives {
 		return removeFacultatives()
 	}
@@ -104,9 +107,13 @@ func uninstallAll(req Request) error {
 	if err := guard.RetireHandover(guard.ResolvePinBase(guard.DefaultPinMount)); err != nil {
 		log.Warnf("retiring the stopped daemon's runtime-section guards: %v (they go at the next reboot)", err)
 	}
-	// First: an uninstall interrupted past this point leaves a system the wizard may resume.
-	if err := protected.RemoveInstallCert(); err != nil {
+	cfg, err := loadVaults(systemd.SystemConfigPath)
+	if err != nil {
 		return err
+	}
+	// First: an uninstall interrupted past this point leaves a system the wizard may resume.
+	if certErr := protected.RemoveInstallCert(); certErr != nil {
+		return certErr
 	}
 
 	vault := fscrypt.New()
@@ -114,7 +121,7 @@ func uninstallAll(req Request) error {
 	wizard.Stage("Decrypting")
 	var paused systemd.ServicePause
 	defer paused.Resume()
-	stillEncrypted, err := decryptStep(vault, &paused)
+	stillEncrypted, err := decryptStep(vault, cfg, &paused)
 	if err != nil {
 		return err
 	}
@@ -155,6 +162,19 @@ func uninstallAll(req Request) error {
 	}
 	log.Info("uninstall complete")
 	return nil
+}
+
+// loadVaults reads daemon.conf, the only place naming the vaults outside the catalog; nil when there is
+// none. One that can't be read stops the uninstall, which would delete it.
+func loadVaults(path string) (*daemonconfig.Config, error) {
+	cfg, err := daemonconfig.Load(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("%s says which folders are encrypted, and can't be read: %w", path, err)
+	}
+	return cfg, nil
 }
 
 // offerBackupCleanup asks at the end whether to delete the .app_listener.backup dirs the migration
@@ -261,12 +281,16 @@ func confirmKeyDeletion(stillEncrypted []string) (bool, error) {
 	return del, nil
 }
 
-// decryptStep scans for fscrypt-encrypted catalog dirs, verifies the master key against each, asks
+// decryptStep scans for the fscrypt-encrypted dirs of the catalog and cfg, verifies the master key against each, asks
 // per dir whether to decrypt permanently, decrypts the confirmed ones and cleans the fscrypt
 // metadata they orphan; it returns the dirs left encrypted. No-op when nothing is encrypted. The
 // services using a decrypted dir are left in paused.
-func decryptStep(vault *fscrypt.Vault, paused *systemd.ServicePause) ([]string, error) {
-	encrypted, scanErr := protected.ScanEncryptedCatalogDirs(vault)
+func decryptStep(vault *fscrypt.Vault, cfg *daemonconfig.Config, paused *systemd.ServicePause) ([]string, error) {
+	known := cfg
+	if known == nil {
+		known = &daemonconfig.Config{}
+	}
+	encrypted, scanErr := protected.ScanEncryptedVaults(vault, known)
 	if scanErr != nil {
 		return nil, scanErr
 	}
@@ -293,7 +317,7 @@ func decryptStep(vault *fscrypt.Vault, paused *systemd.ServicePause) ([]string, 
 	log.Infof("permanently decrypted %d directory(ies)", len(toDecrypt))
 	// Decrypted dirs left orphaned /.fscrypt metadata behind; remove it
 	// while keeping the still-encrypted directories' metadata.
-	return kept, cleanOrphanedMetadata()
+	return kept, cleanOrphanedMetadata(cfg)
 }
 
 // pickDirsToDecrypt confirms permanent decryption per encrypted dir (default: no).
@@ -349,18 +373,15 @@ func decryptDirectories(vault *fscrypt.Vault, toDecrypt []string) error {
 }
 
 // cleanOrphanedMetadata removes policy/protector metadata orphaned by the just-decrypted dirs,
-// scoped like the installer (catalog watch dirs for all users plus system entries); only
-// app-listener-key-* pairs are deleted.
-func cleanOrphanedMetadata() error {
+// scoped like the installer (protected.LivePolicyPaths); only app-listener-key-* pairs are deleted.
+func cleanOrphanedMetadata(cfg *daemonconfig.Config) error {
+	if cfg == nil {
+		log.Info("no daemon.conf to tell which other folders are encrypted: leaving the fscrypt metadata in place")
+		return nil
+	}
 	users, err := inst.ListUsers()
 	if err != nil {
 		return err
 	}
-	var paths []string
-	catalog := inst.DiscoverForUsers(users)
-	for i := range catalog {
-		paths = append(paths, catalog[i].Path)
-	}
-
-	return fscrypt.CleanOrphanedMetadata(paths)
+	return fscrypt.CleanOrphanedMetadata(protected.LivePolicyPaths(cfg, users))
 }
