@@ -9,9 +9,11 @@ import (
 	"strings"
 
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
+	"github.com/Virgula0/app-listener/internal/guard"
 	inst "github.com/Virgula0/app-listener/internal/install"
 	"github.com/Virgula0/app-listener/internal/protected"
 	"github.com/Virgula0/app-listener/internal/systemd"
@@ -21,6 +23,7 @@ import (
 // deleteVault is the fscrypt surface `catalog delete` uses (*fscrypt.Vault; a fake in tests).
 type deleteVault interface {
 	encryptionProbe
+	FullyLocked(path string) (bool, error)
 	DecryptWithProgress(path string, onBytes func(copied, total int64)) error
 }
 
@@ -28,6 +31,17 @@ type deleteVault interface {
 type deletePick struct {
 	section inst.ConfigSection
 	root    string
+	// turnOff: a crashed run's guards still hold root, so the section is commented out and root stays
+	// encrypted.
+	turnOff bool
+}
+
+// stillGuarded reports whether the guards of a run that ended without a clean stop still hold path.
+type stillGuarded func(path string) (bool, error)
+
+func pinnedByCrash() stillGuarded {
+	base := guard.ResolvePinBase(guard.DefaultPinMount)
+	return func(path string) (bool, error) { return guard.PinnedGuardOver(base, path) }
 }
 
 // deletePlan is a confirmed `catalog delete`: render rebuilds daemon.conf without the given picks,
@@ -36,18 +50,22 @@ type deletePlan struct {
 	confPath string
 	oldText  string
 	picks    []deletePick
-	render   func([]inst.ConfigSection) string
+	render   func([]deletePick) string
 }
 
 // runDeleteCatalog removes the picked sections from daemon.conf and permanently decrypts their
 // vaults. The daemon must be stopped: a reload refuses to drop a resource (it would stay unlocked
-// and unguarded), and stopped, every vault is locked.
+// and unguarded), and stopped, every vault is locked. After a crash its pinned guards still refuse the
+// decryption: those sections can be turned off instead, so that the daemon starts without them.
 func runDeleteCatalog() error {
 	if err := protected.RequireDaemonStopped(); err != nil {
 		return err
 	}
+	if err := requireWritableConfig(systemd.SystemConfigPath); err != nil {
+		return err
+	}
 	vault := fscrypt.New()
-	plan, proceed, err := collectDeletePlan(vault, systemd.SystemConfigPath)
+	plan, proceed, err := collectDeletePlan(vault, systemd.SystemConfigPath, pinnedByCrash())
 	if err != nil || !proceed {
 		return err
 	}
@@ -73,9 +91,24 @@ func runDeleteCatalog() error {
 	return offerDaemonStart()
 }
 
-// collectDeletePlan reads daemon.conf, runs the picker and both confirmations. proceed=false (nil
+// requireWritableConfig refuses up front a binary the crashed daemon's guards don't know (the desktop
+// build, a build not installed yet): they let only the installed one change daemon.conf.
+func requireWritableConfig(confPath string) error {
+	f, err := os.OpenFile(confPath, os.O_WRONLY, 0)
+	if err == nil {
+		return f.Close()
+	}
+	if errors.Is(err, unix.EPERM) {
+		return fmt.Errorf("the daemon ended without a clean stop, and its guards still let only the installed binary "+
+			"change %s: run `sudo app-listener install catalog delete` from a terminal, or start the daemon and stop it: %w",
+			confPath, err)
+	}
+	return nil // missing: collectDeletePlan says so
+}
+
+// collectDeletePlan reads daemon.conf, runs the picker and the confirmations. proceed=false (nil
 // error) when nothing was picked or the user canceled.
-func collectDeletePlan(vault deleteVault, confPath string) (*deletePlan, bool, error) {
+func collectDeletePlan(vault deleteVault, confPath string, crashed stillGuarded) (*deletePlan, bool, error) {
 	oldBytes, err := os.ReadFile(confPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("no previous installation found — run `sudo app-listener install` first: %w", err)
@@ -88,7 +121,7 @@ func collectDeletePlan(vault deleteVault, confPath string) (*deletePlan, bool, e
 	if err != nil {
 		return nil, false, fmt.Errorf("listing users: %w", err)
 	}
-	sections := inst.ListSections(string(oldBytes))
+	sections := listDeletable(string(oldBytes))
 	if len(sections) == 0 {
 		log.Info("catalog delete: daemon.conf guards no section — nothing to delete")
 		return nil, false, nil
@@ -101,8 +134,8 @@ func collectDeletePlan(vault deleteVault, confPath string) (*deletePlan, bool, e
 		return nil, false, err
 	}
 	plan := &deletePlan{confPath: confPath, oldText: string(oldBytes),
-		render: func(done []inst.ConfigSection) string { return renderWithout(string(oldBytes), done, users) }}
-	next, err := validateConfigText(plan.render(picked))
+		render: func(done []deletePick) string { return renderWithout(string(oldBytes), done, users) }}
+	next, err := validateConfigText(plan.render(picksOf(picked)))
 	if err != nil {
 		return nil, false, fmt.Errorf("daemon.conf without the picked sections does not parse: %w — "+
 			"edit it with `edit-protected config` instead", err)
@@ -113,6 +146,9 @@ func collectDeletePlan(vault deleteVault, confPath string) (*deletePlan, bool, e
 	if plan.picks, err = decryptTargets(vault, prev, next, picked); err != nil {
 		return nil, false, err
 	}
+	if ok, offErr := offerTurnOff(vault, plan, crashed); offErr != nil || !ok {
+		return nil, false, offErr
+	}
 	if keyErr := protected.VerifyEncryptedKeys(vault, plan.roots()); keyErr != nil {
 		return nil, false, keyErr
 	}
@@ -120,10 +156,76 @@ func collectDeletePlan(vault deleteVault, confPath string) (*deletePlan, bool, e
 	return plan, ok, err
 }
 
+// listDeletable is every live section, then the turned-off ones that weren't added again since.
+func listDeletable(confText string) []inst.ConfigSection {
+	out := inst.ListSections(confText)
+	for _, off := range inst.ListTurnedOff(confText) {
+		if !slices.ContainsFunc(out, func(s inst.ConfigSection) bool { return s.Kind == off.Kind && s.Key == off.Key }) {
+			out = append(out, off)
+		}
+	}
+	return out
+}
+
+func picksOf(sections []inst.ConfigSection) []deletePick {
+	out := make([]deletePick, len(sections))
+	for i := range sections {
+		out[i].section = sections[i]
+	}
+	return out
+}
+
+// offerTurnOff marks turnOff the picks whose vault a crashed run still guards, once the user agreed;
+// false = canceled. Those guards are what protects the vault now, so they are never removed here.
+func offerTurnOff(vault deleteVault, p *deletePlan, crashed stillGuarded) (bool, error) {
+	var held []string
+	for i := range p.picks {
+		pk := &p.picks[i]
+		if pk.root == "" {
+			continue
+		}
+		for _, path := range append([]string{pk.root}, pk.section.Paths...) {
+			is, err := crashed(path)
+			if err != nil {
+				return false, fmt.Errorf("checking whether %s is still guarded: %w", path, err)
+			}
+			pk.turnOff = pk.turnOff || is
+		}
+		if pk.turnOff && pk.section.Off {
+			return false, fmt.Errorf("%s is already turned off, but the daemon ended without a clean stop and still "+
+				"guards it: start the daemon, stop it, then run this again", pk.root)
+		}
+		if pk.turnOff {
+			held = append(held, "  "+pk.root)
+		}
+	}
+	if len(held) == 0 {
+		return true, nil
+	}
+	if err := requireLocked(vault, p.picks); err != nil {
+		return false, err
+	}
+	ok, err := wizard.Confirm(wizard.Question{
+		Title: fmt.Sprintf("Turn off %d section(s) instead of decrypting?", len(held)),
+		Description: "The daemon ended without a clean stop (it crashed or was killed), so its guards still protect " +
+			"these folders and they can't be decrypted now:\n" + strings.Join(held, "\n") +
+			"\n\nTurning a section off comments it out in daemon.conf, so the daemon can start without it. The " +
+			"folder stays encrypted and locked: nothing can read it, its own app included. To decrypt it later, start " +
+			"the daemon, stop it, and run `install catalog delete` again.",
+		Affirmative: "Turn off",
+		Negative:    "Leave unchanged",
+	})
+	if err == nil && !ok {
+		log.Info("catalog delete canceled: daemon.conf unchanged")
+	}
+	return ok, err
+}
+
+// roots are the vaults to decrypt.
 func (p *deletePlan) roots() []string {
 	var out []string
 	for _, pk := range p.picks {
-		if pk.root != "" {
+		if pk.root != "" && !pk.turnOff {
 			out = append(out, pk.root)
 		}
 	}
@@ -164,6 +266,9 @@ func sectionLabel(s *inst.ConfigSection, prev *daemonconfig.Config, users []inst
 	} else {
 		label += " — manual"
 	}
+	if s.Off {
+		return label + ", turned off, still encrypted"
+	}
 	if r := sectionResource(prev, s); r != nil && r.NeedEncryption {
 		label += ", encrypted"
 	}
@@ -182,17 +287,25 @@ func sectionResource(cfg *daemonconfig.Config, s *inst.ConfigSection) *daemoncon
 	return nil
 }
 
-// renderWithout is daemon.conf without done, and without the [libraries] block of each removed
-// catalog app that no remaining section belongs to.
-func renderWithout(oldText string, done []inst.ConfigSection, users []inst.User) string {
-	text := inst.RemoveSections(oldText, done)
+// renderWithout is daemon.conf without done (turnOff: commented out), and without the [libraries]
+// block of each removed catalog app that no remaining section, turned off or not, belongs to.
+func renderWithout(oldText string, done []deletePick, users []inst.User) string {
+	var removed, off []inst.ConfigSection
+	for _, pk := range done {
+		if pk.turnOff {
+			off = append(off, pk.section)
+		} else {
+			removed = append(removed, pk.section)
+		}
+	}
+	text := inst.TurnOffSections(inst.RemoveSections(oldText, removed), off)
 	remaining := map[string]bool{}
-	for _, s := range inst.ListSections(text) {
+	for _, s := range listDeletable(text) {
 		if name := libraryBlockName(s, users); name != "" {
 			remaining[name] = true
 		}
 	}
-	for _, s := range done {
+	for _, s := range removed {
 		if name := libraryBlockName(s, users); name != "" && !remaining[name] {
 			text = inst.RemoveLibraryBlock(text, name)
 		}
@@ -225,14 +338,15 @@ func libraryBlockName(s inst.ConfigSection, users []inst.User) string {
 // picked root goes with that one.
 func decryptTargets(vault deleteVault, prev, next *daemonconfig.Config,
 	picked []inst.ConfigSection) ([]deletePick, error) {
-	picks := make([]deletePick, len(picked))
-	for i := range picked {
-		picks[i].section = picked[i]
-		r := sectionResource(prev, &picked[i])
-		if r == nil || r.NoVault() {
+	picks := picksOf(picked)
+	for i := range picks {
+		root, err := sectionRoot(prev, &picks[i].section)
+		if err != nil {
+			return nil, err
+		}
+		if root == "" {
 			continue
 		}
-		root := r.EncryptionRootOrPath()
 		encrypted, err := vault.IsEncrypted(root)
 		if err != nil {
 			return nil, fmt.Errorf("checking encryption of %s: %w", root, err)
@@ -247,6 +361,24 @@ func decryptTargets(vault deleteVault, prev, next *daemonconfig.Config,
 		picks[i].root = root
 	}
 	return dropNestedRoots(picks), nil
+}
+
+// sectionRoot is where section s's vault would be, "" for one that can't have any.
+func sectionRoot(prev *daemonconfig.Config, s *inst.ConfigSection) (string, error) {
+	if s.Off { // prev doesn't parse it
+		switch _, err := os.Lstat(s.Key); {
+		case errors.Is(err, os.ErrNotExist):
+			return "", nil
+		case err != nil:
+			return "", err // unknown: dropping its section would let the orphan cleanup delete its policy
+		}
+		return s.Key, nil
+	}
+	r := sectionResource(prev, s)
+	if r == nil || r.NoVault() {
+		return "", nil
+	}
+	return r.EncryptionRootOrPath(), nil
 }
 
 // dropNestedRoots keeps one decryption per vault: a root equal to or inside another pick's root
@@ -294,6 +426,9 @@ func confirmDelete(p *deletePlan) (bool, error) {
 	removed := make([]string, 0, len(p.picks))
 	var decrypted []string
 	for _, pk := range p.picks {
+		if pk.turnOff {
+			continue // offerTurnOff asked
+		}
 		removed = append(removed, "  "+pk.section.Label())
 		if pk.root != "" {
 			decrypted = append(decrypted, "  "+pk.root)
@@ -305,23 +440,21 @@ func confirmDelete(p *deletePlan) (bool, error) {
 		desc += "\n\nThese folders are PERMANENTLY decrypted (their contents become plain files):\n" +
 			strings.Join(decrypted, "\n")
 	}
-	ok, err := wizard.Confirm(wizard.Question{
-		Title:       fmt.Sprintf("Stop protecting %d section(s)?", len(p.picks)),
-		Description: desc,
-		Affirmative: "Stop protecting",
-		Negative:    "Keep guarding",
-	})
-	if err != nil || !ok {
-		if err == nil {
-			log.Info("catalog delete canceled")
+	if len(removed) > 0 {
+		ok, err := wizard.Confirm(wizard.Question{
+			Title:       fmt.Sprintf("Stop protecting %d section(s)?", len(removed)),
+			Description: desc,
+			Affirmative: "Stop protecting",
+			Negative:    "Keep guarding",
+		})
+		if err != nil || !ok {
+			if err == nil {
+				log.Info("catalog delete canceled")
+			}
+			return false, err
 		}
-		return false, err
 	}
-	done := make([]inst.ConfigSection, len(p.picks))
-	for i := range p.picks {
-		done[i] = p.picks[i].section
-	}
-	ok, err = inst.ConfirmOverwrite(p.confPath, []byte(p.oldText), []byte(p.render(done)))
+	ok, err := inst.ConfirmOverwrite(p.confPath, []byte(p.oldText), []byte(p.render(p.picks)))
 	if err == nil && !ok {
 		log.Info("catalog delete canceled: daemon.conf unchanged")
 	}
@@ -337,21 +470,24 @@ func applyCatalogDelete(vault deleteVault, p *deletePlan) (*daemonconfig.Config,
 	if err := p.unchanged(); err != nil {
 		return nil, err
 	}
-	var done []inst.ConfigSection
+	if err := requireLocked(vault, p.picks); err != nil {
+		return nil, err
+	}
+	var done []deletePick
 	var decErr error
 	for _, pk := range p.picks {
-		if pk.root == "" {
-			done = append(done, pk.section)
+		if pk.root == "" || pk.turnOff {
+			done = append(done, pk)
 		}
 	}
 	for _, pk := range p.picks {
-		if pk.root == "" {
+		if pk.root == "" || pk.turnOff {
 			continue
 		}
 		if decErr = decryptWithBar(vault, pk.root); decErr != nil {
 			break
 		}
-		done = append(done, pk.section)
+		done = append(done, pk)
 	}
 	if len(done) == 0 {
 		return nil, decErr
@@ -362,6 +498,26 @@ func applyCatalogDelete(vault deleteVault, p *deletePlan) (*daemonconfig.Config,
 	}
 	log.Infof("daemon.conf no longer guards %d section(s)", len(done))
 	return next, decErr
+}
+
+// requireLocked refuses to turn off a vault the crashed run left unlocked: the next start drops the
+// guards that run left and relocks only the vaults daemon.conf names, which would leave this one
+// readable by anyone.
+func requireLocked(vault deleteVault, picks []deletePick) error {
+	for _, pk := range picks {
+		if !pk.turnOff {
+			continue
+		}
+		locked, err := vault.FullyLocked(pk.root)
+		if err != nil {
+			return fmt.Errorf("checking that %s is locked: %w", pk.root, err)
+		}
+		if !locked {
+			return fmt.Errorf("%s is still unlocked, and turning its section off would leave it unguarded: first close "+
+				"every program using it, then run `sudo app-listener daemon lockdown`, then run this again", pk.root)
+		}
+	}
+	return nil
 }
 
 // unchanged refuses a daemon.conf that changed since the plan read it (compare-and-swap).
@@ -376,7 +532,7 @@ func (p *deletePlan) unchanged() error {
 	return nil
 }
 
-func (p *deletePlan) write(done []inst.ConfigSection) (*daemonconfig.Config, error) {
+func (p *deletePlan) write(done []deletePick) (*daemonconfig.Config, error) {
 	text := p.render(done)
 	next, err := validateConfigText(text)
 	if err == nil {
@@ -411,6 +567,12 @@ func decryptWithBar(vault deleteVault, root string) error {
 }
 
 func logDeleteLeftovers(p *deletePlan) {
+	for _, pk := range p.picks {
+		if pk.turnOff {
+			log.Warnf("%s stays encrypted and locked, its section turned off in daemon.conf: to decrypt it, start the "+
+				"daemon, stop it, then run `install catalog delete` again", pk.root)
+		}
+	}
 	for _, root := range p.roots() {
 		if _, err := os.Lstat(root + fscrypt.BackupSuffix); err == nil {
 			log.Infof("%s%s is a migration backup you no longer need: `install backups delete` removes it",

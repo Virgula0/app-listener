@@ -24,6 +24,8 @@ type ConfigSection struct {
 	Key string
 	// Paths are a [watch] section's root and `watch:` paths: the trees it guards.
 	Paths []string
+	// Off: commented out by TurnOffSections; its vault is still encrypted.
+	Off bool
 }
 
 // Label is the section's header as a user reads it.
@@ -89,9 +91,28 @@ func sectionWatchPaths(body []string) []string {
 
 // RemoveSections deletes each picked section's span from confText, plus every [narrow] and
 // [readable] section inside a removed [watch] tree: its parent is gone, and the daemon would
-// refuse it (or re-parent it under an outer tree it never narrowed).
+// refuse it (or re-parent it under an outer tree it never narrowed). Turned-off copies go too.
 func RemoveSections(confText string, picked []ConfigSection) string {
 	lines := strings.Split(confText, "\n")
+	keep := make([]bool, len(lines))
+	for i := range keep {
+		keep[i] = true
+	}
+	for _, s := range pickedSpans(lines, picked) {
+		clear(keep[s.start:s.end])
+	}
+	for _, b := range turnedOffBlocks(lines) {
+		if len(pickedSpans(b.body, picked)) > 0 {
+			clear(keep[b.start:b.end])
+		}
+	}
+	return joinKept(lines, keep)
+}
+
+type lineSpan struct{ start, end int }
+
+// pickedSpans are the spans of the picked sections and of the nested sections that go with them.
+func pickedSpans(lines []string, picked []ConfigSection) []lineSpan {
 	drop := make(map[sectionID]bool, len(picked))
 	var trees []string
 	for i := range picked {
@@ -100,20 +121,13 @@ func RemoveSections(confText string, picked []ConfigSection) string {
 			trees = append(trees, picked[i].Paths...)
 		}
 	}
-	keep := make([]bool, len(lines))
-	for i := range keep {
-		keep[i] = true
-	}
+	var out []lineSpan
 	for i, line := range lines {
-		if !removedHeader(line, drop, trees) {
-			continue
-		}
-		end := findSectionEnd(lines, i)
-		for j := i; j < end; j++ {
-			keep[j] = false
+		if removedHeader(line, drop, trees) {
+			out = append(out, lineSpan{i, findSectionEnd(lines, i)})
 		}
 	}
-	return joinKept(lines, keep)
+	return out
 }
 
 type sectionID struct {

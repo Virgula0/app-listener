@@ -61,6 +61,12 @@ func TestScanEncryptedVaults(t *testing.T) {
 	if want := []string{at(".ssh"), at("hand")}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %q, %v, want %q", got, err, want)
 	}
+	off := install.TurnOffSections("[watch "+at("hand")+"]\n\n[watch "+at("gone")+"]\n", []install.ConfigSection{
+		{Kind: install.SectionWatch, Key: at("hand")}, {Kind: install.SectionWatch, Key: at("gone")}})
+	got, err = scanEncrypted(vault, &daemonconfig.Config{Raw: []byte(off)}, users)
+	if want := []string{at(".ssh"), at("hand")}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("turned off: got %q, %v, want %q: uninstall would leave it encrypted unseen", got, err, want)
+	}
 	got, err = scanEncrypted(vault, &daemonconfig.Config{}, users)
 	if want := []string{at(".ssh")}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("without a config: got %q, %v, want %q", got, err, want)

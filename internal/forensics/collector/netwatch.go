@@ -21,10 +21,14 @@ const NetWatchCapacity = 4096
 // into the running probes' table: no path is involved, so a memfd or deleted exe is watched too.
 // What can't be watched degrades the segment. Observation only: the set never reaches a guard.
 type netWatch struct {
-	r   *run
-	src NetSource // nil when the network probes did not attach
+	r *run
 
-	mu      sync.Mutex
+	mu  sync.Mutex
+	src NetSource // nil when the network probes did not attach
+	// attaching (until setSource): the exes touched meanwhile wait in early.
+	attaching bool
+	early     map[forensics.InodeKey]bool
+
 	watched map[forensics.InodeKey]bool
 	tainted map[uint32]bool
 	// exes is each live process's exe from its FORK or EXEC (kernel-reported), for guard events
@@ -39,9 +43,21 @@ type netWatch struct {
 	procExe func(pid uint32) forensics.InodeKey
 }
 
-func newNetWatch(r *run, src NetSource) *netWatch {
-	return &netWatch{r: r, src: src, watched: map[forensics.InodeKey]bool{}, tainted: map[uint32]bool{},
+func newNetWatch(r *run) *netWatch {
+	return &netWatch{r: r, attaching: true, early: map[forensics.InodeKey]bool{},
+		watched: map[forensics.InodeKey]bool{}, tainted: map[uint32]bool{},
 		exes: map[uint32]forensics.InodeKey{}, degraded: map[string]bool{}}
+}
+
+// setSource ends the attach: src (nil: the probes did not attach) watches what was touched so far.
+func (w *netWatch) setSource(src NetSource) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.src, w.attaching = src, false
+	for exe := range w.early {
+		w.addLocked(exe)
+	}
+	w.early = nil
 }
 
 // touch: pid touched a resource while running exe (the kernel-reported key).
@@ -101,6 +117,9 @@ func (w *netWatch) setFiles(fs FileSource) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.files = fs
+	for pid := range w.tainted { // touched while the monitor attached
+		fs.Taint(pid)
+	}
 }
 
 // realKey drops a multicall applet tag: the probes write no applet table for these rows, so the
@@ -113,6 +132,10 @@ func realKey(k forensics.InodeKey) forensics.InodeKey {
 var errNoExe = errors.New("the kernel reported no executable for a process that touched a resource")
 
 func (w *netWatch) addLocked(exe forensics.InodeKey) {
+	if w.attaching {
+		w.early[exe] = true
+		return
+	}
 	if w.src == nil {
 		return // already degraded as ProbeNetwork
 	}

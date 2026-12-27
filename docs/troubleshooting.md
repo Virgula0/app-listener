@@ -9,6 +9,30 @@ sudo app-listener daemon logs --blocked -n 0         # every denial still in the
 sudo fscrypt status /home/alice/.ssh                 # Encrypted / Not encrypted
 ```
 
+## The daemon crashes at every start
+
+If the crash comes from one guarded folder, take that folder out of the config:
+
+```bash
+sudo systemctl stop app-listener-daemon             # ends systemd's restart loop
+sudo app-listener install catalog delete            # pick the folder
+```
+
+The crashed daemon's guards still protect its folders, so this one can't be decrypted yet. The
+command offers to turn its section off instead: the section is commented out in `daemon.conf`,
+between a `# turned-off:` and a `# turned-off-end` line, and the daemon can start without it. The
+folder stays encrypted and locked, so nothing can read it, its own app included. A folder that is
+still unlocked is refused: close every program using it, then run `sudo app-listener daemon lockdown`,
+then try again.
+
+To decrypt it, start the daemon, stop it, and run `install catalog delete` again: the section is
+listed as `turned off, still encrypted`. To guard it again instead, uncomment it as its first line
+says. Don't delete the commented lines by hand: they are what keeps the folder's encryption metadata
+from being cleaned up, and without that metadata the folder can never be unlocked.
+
+Run it from a terminal with the installed binary: the guards let no other one change `daemon.conf`,
+the desktop window included.
+
 ## Check the guard by hand
 
 ```bash

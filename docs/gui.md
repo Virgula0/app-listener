@@ -459,7 +459,9 @@ Protect new catalog folders and Stop protecting folders while any daemon runs (s
 whether to start it); the wizard and the refresh stop a systemd daemon themselves (the refresh starts
 it again), so only a daemon running outside systemd disables them. The window has no live refresh:
 `install catalog refresh --live` reads the unlocked vaults and rewrites `/etc/app-listener`, which
-only the running daemon's own binary may, so run it from a terminal. The install
+only the running daemon's own binary may, so run it from a terminal. After a daemon crash the guards
+still up refuse this window too: Stop protecting folders then says to run `install catalog delete`
+[from a terminal](troubleshooting.md#the-daemon-crashes-at-every-start). The install
 wizard is also disabled once an installation has completed (`/etc/app-listener/install-complete`,
 see [installation](installation.md#the-install-wizard)): uninstall first to run it again. No action
 here stops the daemon for you.

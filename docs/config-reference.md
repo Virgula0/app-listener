@@ -41,7 +41,8 @@ need_encryption: true
   lines.
 - **Comments.** A line whose first non-blank character is `#` is a comment. There are no comments
   at the end of a line: `/usr/bin/ssh READ # client` reads `#` as an event and is refused. One kind
-  of comment has a meaning, [`# reviewed:`](#reviewed-lines).
+  of comment has a meaning, [`# reviewed:`](#reviewed-lines). The lines between `# turned-off:` and
+  `# turned-off-end` are a section `install catalog delete` [turned off](troubleshooting.md#the-daemon-crashes-at-every-start).
 - **Sections.** A line starting with `[` is a section header, and every line after it belongs to
   that section until the next header. A bracketed line that is not one of the headers below is an
   error, so a typo can't merge the binaries after it into the previous section. A line before the
