@@ -39,9 +39,9 @@ func (s *IntegrationSuite) startSystemdContainer() testcontainers.Container {
 	s.cacheApt(&req, "ubuntu:latest", "linux/amd64")
 	c, err := testcontainers.GenericContainer(s.ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	s.Require().NoError(err)
-	code, out := s.exec(c, []string{"sh", "-c", "export DEBIAN_FRONTEND=noninteractive; (timeout 200 apt-get update -qq && " +
-		"timeout 300 apt-get install -y -qq --no-install-recommends systemd e2fsprogs) >/tmp/apt.log 2>&1 || " +
-		"{ tail -5 /tmp/apt.log; exit 1; }; cd /usr/lib/systemd/system && " +
+	code, out := s.aptInstall(c, "/usr/lib/systemd/systemd", "systemd", "e2fsprogs")
+	s.Require().Equalf(0, code, "installing systemd: %s", out)
+	code, out = s.exec(c, []string{"sh", "-c", "cd /usr/lib/systemd/system && " +
 		"rm -f *.target.wants/* /etc/systemd/system/*.wants/* && ln -sf /dev/null /etc/systemd/system/systemd-udevd.service && " +
 		"ln -sf /dev/null /etc/systemd/system/systemd-journald-audit.socket && mkdir -p /etc/systemd/system/multi-user.target.wants"})
 	s.Require().Equalf(0, code, "installing systemd: %s", out)
@@ -182,5 +182,5 @@ systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`}
 	_, out = s.exec(c, []string{"systemctl", "is-active", "app-listener-daemon"})
 	s.Require().NotEqual("active", out, "the broken daemon must not run")
 	s.Require().NotContains(nord(), nordMarker, "a failed daemon must leave the vault locked")
-	s.exec(c, []string{"sh", "-c", "systemctl stop nordvpnd; umount /var/lib/nordvpn 2>/dev/null; losetup -D 2>/dev/null; true"})
+	s.exec(c, []string{"sh", "-c", "systemctl stop nordvpnd; umount /var/lib/nordvpn 2>/dev/null; " + s.loopDetach() + "; true"})
 }

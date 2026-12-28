@@ -22,7 +22,7 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkOutOfLockedVault() {
 	const marker = "HARDLINK-OUT-OF-VAULT-SECRET-5D2E"
 	const mnt = "/mnt/fscrypt-dir"
 	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
-	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 
 	vault := mnt + "/vault"
 	drop := mnt + "/drop"
@@ -101,7 +101,7 @@ func (s *IntegrationSuite) TestUninstall_DecryptImmutableAgentDir() {
 	const mnt = "/mnt/fscrypt-dir"
 	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
 	defer s.exec(c, []string{"sh", "-c", "chattr -R -i -a " + mnt + " 2>/dev/null; umount " + mnt +
-		" 2>/dev/null; losetup -D 2>/dev/null; true"})
+		" 2>/dev/null; " + s.loopDetach() + "; true"})
 
 	vault := mnt + "/.ssh"
 	s.exec(c, []string{"sh", "-c", fmt.Sprintf(

@@ -167,7 +167,7 @@ func (s *IntegrationSuite) TestDaemon_Inspector_RevokedOnReload() {
 func (s *IntegrationSuite) setupInspectorContainer(c testcontainers.Container) {
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/inspector_probe"), "/exploits/inspector_probe", 0o755),
 		"copy inspector_probe")
-	s.exec(c, []string{"sh", "-c",
+	code, out := s.exec(c, []string{"sh", "-c",
 		"mkdir -p /r1 /r3 /etc/app-listener /opt/app /opt/y /opt/insp /opt/plain /opt/r1" +
 			" && echo s1 > /r1/secret && echo s3 > /r3/secret" +
 			" && cp /usr/bin/dash /opt/app/app && cp /usr/bin/dash /opt/y/y" +
@@ -175,5 +175,6 @@ func (s *IntegrationSuite) setupInspectorContainer(c testcontainers.Container) {
 			" && cp /exploits/inspector_probe " + plainProbe +
 			" && cp /exploits/inspector_probe " + tmpProbe +
 			" && cp /exploits/inspector_probe " + r1Probe +
-			" && mkfifo /tmp/f /tmp/g"})
+			" && mkfifo /tmp/f /tmp/g && ls -l " + inspectorProbe})
+	s.Require().Equalf(0, code, "setup: %s", out)
 }

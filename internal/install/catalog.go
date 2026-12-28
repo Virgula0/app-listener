@@ -206,6 +206,24 @@ func (c *CandidateDir) PathsFor(home, user string) []string {
 	return out
 }
 
+// existingPaths is PathsFor's existing paths, globs matched (Steam's userdata/*/).
+func (c *CandidateDir) existingPaths(home, user string) []string {
+	var out []string
+	for _, pattern := range c.PathsFor(home, user) {
+		matches, err := boundedGlob(pattern)
+		if err != nil {
+			continue
+		}
+		for _, p := range matches {
+			// A plain location keeps its symlinks: the user's own choice, not a planted match.
+			if p == pattern || confSafeMatch(p) && homeMatchConfined(home, pattern, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 // ExtraWatchPathsFor expands WatchRelPaths to absolute paths for user, keeping only existing ones
 // (same gate as Discover for RelPaths). A missing sub-path must never reach the generated config:
 // the daemon treats every grouped `watch:` as a tree that must resolve after unlock and fails
@@ -516,10 +534,7 @@ func (cat *Catalog) Discover(user User) []Candidate {
 		if entry.IsSystem() {
 			continue
 		}
-		for _, path := range entry.PathsFor(home, user.Name) {
-			if _, err := os.Lstat(path); err != nil {
-				continue
-			}
+		for _, path := range entry.existingPaths(home, user.Name) {
 			if err := entry.vetConfigInputs(path); err != nil {
 				log.Warnf("not guarding %s: %v", path, err)
 				continue

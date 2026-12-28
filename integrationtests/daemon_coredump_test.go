@@ -278,5 +278,5 @@ need_encryption: true`
 	s.sigDaemon(c, "TERM")
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 	s.Require().Truef(s.harnessIsEncrypted(c, root), "a graceful stop must re-lock the profile")
-	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }

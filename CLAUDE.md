@@ -275,8 +275,13 @@ site and check each argument's declared type.
 - Single integration test: `go test ./integrationtests/ -v -run 'TestIntegrationSuite/TestGuardWhitelist' -count=1`.
 - The integration suite compiles the binary under test statically with `-tags ci,osusergo,netgo`
   (`main_test.go`), and runs it against `ubuntu:latest` containers whose glibc is older than a
-  typical host. Containers are pooled per test file (`pool_test.go`); add heavy new tests to an
-  existing file's pool rather than starting fresh containers.
+  typical host. `runner_test.go` runs the tests in parallel, each on its own `IntegrationSuite`: keep a
+  test's state there, never in a package variable. One that acts on or measures the whole host goes in
+  `exclusiveTests`; use `s.aptInstall` and `s.loopAttach`, never `losetup -f`/`-D`. Containers are
+  pooled (`pool_test.go`): tests sharing a fixture are subtests of one, not a container each.
+- A changed or new catalog entry needs its record in `integrationtests/testdata/catalog_expected.json`
+  (`APPLISTENER_CATALOG_ACCEPT=<id>`, `docs/development.md#tests`): the `TestCatalog_*` tests fail on a
+  change and only log an entry without one.
 
 ## Lint
 

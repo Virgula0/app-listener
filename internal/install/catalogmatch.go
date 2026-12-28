@@ -40,11 +40,20 @@ func catalogEntryMatch(entry *CandidateDir, users []User, match func(catalogPath
 func (cat *Catalog) findRoot(resourcePath string, users []User) (*CandidateDir, *User) {
 	for i := range cat.entries {
 		entry := &cat.entries[i]
-		if u := catalogEntryMatch(entry, users, func(p string) bool { return p == resourcePath }); u != nil {
+		if u := catalogEntryMatch(entry, users, func(p string) bool { return matchesLocation(p, resourcePath) }); u != nil {
 			return entry, u
 		}
 	}
 	return nil, nil
+}
+
+// matchesLocation: path is the catalog location pattern, or a match of its globs.
+func matchesLocation(pattern, path string) bool {
+	if pattern == path {
+		return true
+	}
+	ok, err := filepath.Match(pattern, path)
+	return err == nil && ok
 }
 
 // findWatchSubPath matches grouped watch sub-paths: a resource path strictly inside a

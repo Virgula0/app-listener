@@ -53,8 +53,7 @@ func (s *IntegrationSuite) forensicsContainer() testcontainers.Container {
 }
 
 func (s *IntegrationSuite) installSqlite(c testcontainers.Container) {
-	code, out := s.exec(c, []string{"sh", "-c", "command -v sqlite3 >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends sqlite3 >/dev/null)"})
+	code, out := s.aptInstall(c, "sqlite3", "sqlite3")
 	s.Require().Equalf(0, code, "installing sqlite3: %s", out)
 }
 

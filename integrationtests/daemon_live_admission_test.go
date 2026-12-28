@@ -106,7 +106,7 @@ need_encryption: false
 	s.Require().NotContainsf(out, libProbeMarker, "after a reload a user library preloaded into the live-admitted "+
 		"match: %s", out)
 
-	s.assertNeverStolen(c, "/opt/evil/bin/idea", secret, marker)
+	s.assertNeverStolen(c, secret, marker, "/opt/evil/bin/idea")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
@@ -166,8 +166,7 @@ func (s *IntegrationSuite) TestDaemon_LiveAdmission_UserPlacedNameRefused() {
 		s.readDaemonLog(c))
 
 	// The control's admission proves re-syncs judged both planted names.
-	s.assertNeverStolen(c, "/opt/uapp/bin/tool ''", jetbrainsSecret, marker)
-	s.assertNeverStolen(c, "/opt/evil/bin/idea", jetbrainsSecret, marker)
+	s.assertNeverStolen(c, jetbrainsSecret, marker, "/opt/uapp/bin/tool ''", "/opt/evil/bin/idea")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
@@ -187,8 +186,7 @@ func (s *IntegrationSuite) TestDaemon_LiveAdmission_ToolUnderAnotherNameRefused(
 	ok, out := s.awaitStolen(c, "/opt/zcontrol/bin/idea", jetbrainsSecret, marker, 40*time.Second)
 	s.Require().Truef(ok, "control: a root-placed match was not admitted: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
 
-	s.assertNeverStolen(c, "/opt/before/bin/idea -n p", jetbrainsSecret, marker)
-	s.assertNeverStolen(c, "/opt/live/bin/idea -n p", jetbrainsSecret, marker)
+	s.assertNeverStolen(c, jetbrainsSecret, marker, "/opt/before/bin/idea -n p", "/opt/live/bin/idea -n p")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
@@ -206,7 +204,7 @@ func (s *IntegrationSuite) TestDaemon_CatalogRefresh_UserPlacedSystemMatchRefuse
 	s.Require().Truef(s.awaitLog(c, "catalog refresh (daemon start)", 30*time.Second),
 		"the startup catalog refresh did not run: %s", s.readDaemonLog(c))
 
-	s.assertNeverStolen(c, "/opt/evil/bin/idea", jetbrainsSecret, marker)
+	s.assertNeverStolen(c, jetbrainsSecret, marker, "/opt/evil/bin/idea")
 	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
 	s.Require().NotContainsf(conf, "/opt/evil", "the refresh wrote the user-placed match:\n%s", conf)
 	s.Require().NotContainsf(conf, swapReaderPath, "the refresh wrote the match's target:\n%s", conf)
@@ -558,7 +556,7 @@ func (s *IntegrationSuite) TestDaemon_LiveAdmission_UpdaterRepointsLink() {
 	// A file root's cp wrote has no updater provenance: the updater linking it admits nothing.
 	s.exec(c, []string{"cp", "/usr/bin/perl", "/tmp/apps/versions/3"})
 	s.relink(c, "", "/tmp/apps/versions/3")
-	s.assertNeverStolen(c, relinkRead, "/r/secret", relinkMarker)
+	s.assertNeverStolen(c, "/r/secret", relinkMarker, relinkRead)
 	s.Require().Contains(s.readDaemonLog(c), "which was neither created by its updater", "the planted target is refused")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f hold.pl; pkill -f 'app-listener daemon' || true"})

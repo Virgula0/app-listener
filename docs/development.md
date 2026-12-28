@@ -95,14 +95,33 @@ with RAM.
   io_uring, `open_by_handle_at`, `copy_file_range`, `process_vm_readv`, raw block device, mount,
   `SCM_RIGHTS` fd passing, ...), then runs the suite in privileged containers. It needs rootful
   Docker and skips when `docker` is not on `PATH`.
-  It also runs `TestDaemon_RealBrowserProfiles`, which downloads Firefox and Google Chrome (about
-  300 MB) and runs them under Xvfb; `make test-integration APPLISTENER_BROWSER_TESTS=` skips it.
+  It also runs the tests of `integrationtests/daemon_browser_test.go`, which download Firefox and Google
+  Chrome (about 300 MB) and run them under Xvfb, from one image built for the run and removed after it;
+  `make test-integration APPLISTENER_BROWSER_TESTS=` skips them.
   The tests that replay an attack or train a model are skipped while this host's own daemon collects
   a [forensics](forensics.md) dataset (read from its journal, so run them as a user who may read it):
   each daemon would record the other's processes. Stop the dataset to run them.
   Most containers run no systemd: `integrationtests/fake_systemd` answers on its private socket.
   `TestDaemon_VaultServiceFollowsTheDaemon` boots a real one, with only the units it names.
-  Runs keep what they download under `build/test`: apt's lists and packages per image
+  Tests run in parallel, up to six at a time or half the CPUs: `APPLISTENER_TEST_PARALLEL=<n>` (or
+  `-parallel`) changes it, and `1` runs one at a time. What acts on or measures the whole host (network
+  guard, monitors, forensics) runs alone first: `exclusiveTests` in `integrationtests/runner_test.go`
+  lists it. A new test that does the same must be added there. In a test, install packages with
+  `s.aptInstall` (the apt cache is shared) and attach loop devices with `s.loopAttach` (they belong to
+  the host). Starting a guard or a daemon costs about 8 seconds of verifier work: give cases that can
+  share one the same guard and make them subtests. `DOCKER REFUSED` in the log is Docker itself being
+  refused a file, which the harness retries.
+- `integrationtests/testdata/catalog_expected.json` records what each catalog entry must protect.
+  `TestCatalog_EntriesAsRecorded` fails when a recorded entry changes, and
+  `TestCatalog_EveryResourceProtected` and `TestCatalog_EverySecretScopeProtected` check in a container
+  that every recorded resource opens to its recorded programs and to nothing else. An entry with no
+  record only logs `NOT TESTED`, so record each new one. After an intended change, or for a new entry,
+  run this and review the file's diff:
+
+  ```bash
+  APPLISTENER_CATALOG_ACCEPT=<id>,<id> go test ./integrationtests/ -run TestCatalog_EntriesAsRecorded -v -count=1
+  ```
+- Integration runs keep what they download under `build/test`: apt's lists and packages per image
   (`_apt-cache/`) and the browsers (`cache/`, fetched again after 7 days). Delete them to start fresh.
 
 ## systemd

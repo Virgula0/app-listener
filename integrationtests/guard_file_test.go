@@ -314,9 +314,8 @@ func (s *IntegrationSuite) TestGuard_Bypass_RawBlockDevice_File() {
 set -e
 dd if=/dev/zero of=/img.ext4 bs=1M count=32 status=none
 mkfs.ext4 -q -F /img.ext4
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
 mkdir -p /watch
-LOOP=$(losetup -f --show /img.ext4)
+LOOP=` + s.loopAttach("/img.ext4") + `
 mount "$LOOP" /watch
 echo "` + marker + `" > /watch/secret.txt
 sync
@@ -381,65 +380,18 @@ printf 'LOOPDEV=%s\n' "$LOOP"
 // File counterpart of TestGuard_BypassVectors: ATTR-class ops that create no struct file (truncate,
 // chmod, chown, utimes, setxattr) against a single-file root. Mknod and Rmdir have no equivalent
 // here (no guarded parent directory) and aren't duplicated.
-
-func (s *IntegrationSuite) runAttrOpFile(binary, expect string) {
-	exploitHostPath := absPath(fmt.Sprintf("./exploits/%s", binary))
-
-	c := s.guardContainer()
-	// pooled: terminated at suite end
-
-	const target = "/watch/file.txt"
-	s.exec(c, []string{"sh", "-c", "echo secret > " + target})
-	err := c.CopyFileToContainer(s.ctx, exploitHostPath, fmt.Sprintf("/exploits/%s", binary), 0755)
-	s.Require().NoError(err, "copy exploit binary")
-
-	// ---- Phase 1: single-file guard, block-all ----
-	s.startGuardStd(c, target)
-	logBefore := s.readGuardLog(c)
-
-	code, out := s.exec(c, []string{"sh", "-c", "cat " + target + " > /dev/null 2>&1"})
-	s.Require().NotEqualf(0, code, "control cat should be blocked: %s", out)
-
-	code, out = s.exec(c, []string{fmt.Sprintf("/exploits/%s", binary), target})
-	s.Require().NotEqualf(0, code, "%s must be blocked against a single-file guard in block-all mode: %s", binary, out)
-
-	logAfter := s.readGuardLog(c)
-	deltaEvents := guardDeltaEvents(logBefore, logAfter)
-	if !s.requireBlockedEventSilent(deltaEvents, expect, binary) {
-		s.T().Logf("phase1 raw guard log:\n%s", logAfter)
-		s.requireBlockedEvent(deltaEvents, expect, binary)
-	}
-
-	// ---- Phase 2: single-file guard, exploit binary whitelisted ----
-	s.stopGuard(c)
-	s.startGuardStd(c, target, "-w", "/exploits/"+binary)
-
-	code, out = s.exec(c, []string{"sh", "-c", "cat " + target + " > /dev/null 2>&1"})
-	s.Require().NotEqualf(0, code, "control cat should stay blocked under whitelist: %s", out)
-
-	code, out = s.exec(c, []string{fmt.Sprintf("/exploits/%s", binary), target})
-	s.Require().Equalf(0, code, "whitelisted %s must succeed against a single-file guard: %s", binary, out)
-
-	logAfter2 := s.readGuardLog(c)
-	s.requireNoBlockedEvent(guardDeltaEvents(logAfter, logAfter2), expect)
-
-	s.stopGuard(c)
-}
-
 func (s *IntegrationSuite) TestGuard_BypassVectors_File() {
 	cases := []attrOpCase{
-		{name: "Truncate", binary: "truncate", expect: "ATTR"},
-		{name: "Chmod", binary: "chmod", expect: "ATTR"},
-		{name: "Chown", binary: "chown", expect: "ATTR"},
-		{name: "Utimes", binary: "utimes", expect: "ATTR"},
-		{name: "Setxattr", binary: "setxattr", expect: "ATTR"},
+		{name: "Truncate", binary: "truncate", expect: "ATTR", targetFn: attrSameTarget},
+		{name: "Chmod", binary: "chmod", expect: "ATTR", targetFn: attrSameTarget},
+		{name: "Chown", binary: "chown", expect: "ATTR", targetFn: attrSameTarget},
+		{name: "Utimes", binary: "utimes", expect: "ATTR", targetFn: attrSameTarget},
+		{name: "Setxattr", binary: "setxattr", expect: "ATTR", targetFn: attrSameTarget},
 	}
 
-	for _, tc := range cases {
-		s.Run(tc.name, func() {
-			s.runAttrOpFile(tc.binary, tc.expect)
-		})
-	}
+	c := s.guardContainer()
+	s.exec(c, []string{"sh", "-c", "echo secret > /watch/file.txt"})
+	s.runAttrOps(c, "/watch/file.txt", cases)
 }
 
 // File counterpart of TestGuard_Bypass_StatMetadata. Unlike the directory case (root DIRECTORY stat

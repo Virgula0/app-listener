@@ -1280,3 +1280,33 @@ func TestCatalogScopesCrashpadHandler(t *testing.T) {
 		t.Error("no launch rules for chrome_crashpad_handler")
 	}
 }
+
+// A globbed location is found per match, resolves back to its entry, and follows no planted symlink.
+func TestDiscoverGlobbedLocation(t *testing.T) {
+	home := t.TempDir()
+	u := User{Name: "u", Home: home, UID: 1000}
+	userdata := filepath.Join(home, ".local/share/Steam/userdata")
+	want := filepath.Join(userdata, "42/config/localconfig.vdf")
+	outside := filepath.Join(t.TempDir(), "config")
+	for _, dir := range []string{filepath.Dir(want), outside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "localconfig.vdf"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(userdata, "planted")); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range Embedded().Discover(u) {
+		got = append(got, c.Path)
+	}
+	if !slices.Equal(got, []string{want}) {
+		t.Errorf("Discover = %v, want only %s", got, want)
+	}
+	if e, _ := Embedded().ResolveEntry(want, []User{u}); e == nil || e.ID != "steam" {
+		t.Errorf("ResolveEntry(%s) = %v, want steam", want, e)
+	}
+}

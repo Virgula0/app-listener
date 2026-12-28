@@ -1,17 +1,19 @@
 package integrationtests
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 )
 
-// Container pool: one privileged container per test FILE, reused by every test in it. Creating one
-// costs ~13-15s (docker create + binary copy + 10s stop grace + ryuk teardown), which dominated
-// suite runtime. Tests in a file are sequential with per-test state isolation, so sharing is safe:
+// Container pool: privileged containers per test DOMAIN, reused by its tests. A test holds its container
+// until it ends, so parallel tests of one domain use different ones. Tests that share one run one after
+// another with per-test state isolation:
 //   - readiness is polled (log markers + PID liveness), never slept;
 //   - guard/monitor processes are stopped PID-scoped between tests;
 //   - before each hand-off the pool verifies the container is running, reachable and has NO stray
@@ -29,24 +31,51 @@ type pooledContainer struct {
 // Rotating keeps tests on a fresh overlay while saving ~90% of the churn.
 const maxPoolUses = 12
 
-var pools map[string]*pooledContainer
+var (
+	poolsMu sync.Mutex
+	pools   = map[string][]*pooledContainer{} // free ones, by domain
+)
 
-// acquirePool returns the shared container for the given domain, starting or
-// recreating it when missing, unhealthy, or past its usage budget.
+// acquirePool returns the test's container for the domain: the one it holds, a free one, or a new one
+// when none is free, healthy and within its usage budget.
 func (s *IntegrationSuite) acquirePool(domain string) testcontainers.Container {
-	if pools == nil {
-		pools = make(map[string]*pooledContainer)
+	p := s.held[domain]
+	if p == nil {
+		p = takeFree(domain)
 	}
-	if p, ok := pools[domain]; ok && p != nil && p.uses < maxPoolUses && s.poolHealthy(p.container) {
+	if p != nil && p.uses < maxPoolUses && s.poolHealthy(p.container) {
 		p.uses++
+		s.held[domain] = p
 		return p.container
 	}
-	if p, ok := pools[domain]; ok && p != nil {
+	delete(s.held, domain)
+	if p != nil {
 		_ = p.container.Terminate(s.ctx)
 	}
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
-	pools[domain] = &pooledContainer{container: c, uses: 1}
+	s.held[domain] = &pooledContainer{container: c, uses: 1}
 	return c
+}
+
+func takeFree(domain string) *pooledContainer {
+	poolsMu.Lock()
+	defer poolsMu.Unlock()
+	free := pools[domain]
+	if len(free) == 0 {
+		return nil
+	}
+	pools[domain] = free[:len(free)-1]
+	return free[len(free)-1]
+}
+
+// releasePools gives back what the test holds, for the domain's next test.
+func (s *IntegrationSuite) releasePools() {
+	poolsMu.Lock()
+	defer poolsMu.Unlock()
+	for domain, p := range s.held {
+		pools[domain] = append(pools[domain], p)
+	}
+	clear(s.held)
 }
 
 // noLiveAppListenerProcs is the zombie-tolerant stray-process probe: killed
@@ -74,13 +103,15 @@ func (s *IntegrationSuite) poolHealthy(c testcontainers.Container) bool {
 }
 
 // teardownPools terminates every pooled container at suite end.
-func (s *IntegrationSuite) teardownPools() {
-	for name, p := range pools {
-		if p != nil && p.container != nil {
-			_ = p.container.Terminate(s.ctx)
+func teardownPools() {
+	poolsMu.Lock()
+	defer poolsMu.Unlock()
+	for _, free := range pools {
+		for _, p := range free {
+			_ = p.container.Terminate(context.Background())
 		}
-		delete(pools, name)
 	}
+	clear(pools)
 }
 
 // Domain accessors. Each resets the standard per-domain state so every test
@@ -88,11 +119,10 @@ func (s *IntegrationSuite) teardownPools() {
 
 // guardContainer is the pool for guard_test.go: resets the standard guard work dirs (guard logs
 // self-reset: startGuardStd truncates on every start). A leftover /watch mount (failed tmpfs test)
-// is lazily unmounted first (submount files report mount-relative paths) and raw-block-device loop
-// bindings are detached (losetup -D).
+// is unmounted first (submount files report mount-relative paths).
 func (s *IntegrationSuite) guardContainer() testcontainers.Container {
 	c := s.acquirePool("guard")
-	s.exec(c, []string{"sh", "-c", "mountpoint -q /watch && umount /watch 2>/dev/null; losetup -D 2>/dev/null || true; rm -rf /watch /protected /exploits /ctl /img.ext4; mkdir -p /watch"})
+	s.exec(c, []string{"sh", "-c", "mountpoint -q /watch && umount /watch 2>/dev/null; rm -rf /watch /protected /exploits /ctl /img.ext4; mkdir -p /watch"})
 	return c
 }
 

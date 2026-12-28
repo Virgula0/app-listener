@@ -193,20 +193,6 @@ func (s *IntegrationSuite) awaitDaemonUp(c testcontainers.Container, config stri
 		time.Sleep(500 * time.Millisecond)
 	}
 	log := s.readDaemonLog(c)
-	if !ready && strings.Contains(log, "OCI runtime exec failed") {
-		// Transient host-level runc flake: the daemon never ran — retry once.
-		s.launchDaemon(c)
-		deadline = time.Now().Add(daemonShutdownTimeout)
-		for time.Now().Before(deadline) {
-			code, _ := s.exec(c, []string{"sh", "-c", "test -f /run/app-listener-daemon.pid && echo ready"})
-			if code == 0 {
-				ready = true
-				break
-			}
-			time.Sleep(500 * time.Millisecond)
-		}
-		log = s.readDaemonLog(c)
-	}
 	if !ready {
 		s.Require().Failf("daemon did not attach its guards", "pid file missing after %s, daemon log:\n%s", daemonShutdownTimeout, log)
 	}
@@ -422,9 +408,7 @@ func (s *IntegrationSuite) TestDaemon_Bypass_FuseRootOwnedLibNotAutoTrusted() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c",
-		"command -v bindfs >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-			"timeout 120 apt-get install -y -qq --no-install-recommends bindfs)"})
+	code, out := s.aptInstall(c, "bindfs", "bindfs")
 	if code2, _ := s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1"}); code2 != 0 {
 		s.T().Skipf("bindfs (FUSE) could not be installed — this test needs it: %s", out)
 	}
@@ -1088,8 +1072,7 @@ set -e
 mkdir -p /etc/app-listener /mnt/data
 dd if=/dev/zero of=/img.ext4 bs=1M count=48 status=none
 mkfs.ext4 -q -F /img.ext4
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-LOOP=$(losetup -f --show /img.ext4)
+LOOP=` + s.loopAttach("/img.ext4") + `
 mount "$LOOP" /mnt/data
 mkdir -p /mnt/data/guardedA /mnt/data/guardedB /mnt/data/open
 echo "` + marker + `" > /mnt/data/guardedA/secret
@@ -1340,6 +1323,8 @@ func (s *IntegrationSuite) resetFileVaultTarget(c testcontainers.Container, path
 	s.Require().Equalf(0, code, "resetting file-vault target %s: %s", path, out)
 }
 
+const fscryptImg = "/fscrypt.img"
+
 // setupFscryptDirFilesystem loop-mounts a small ext4 with the `encrypt` feature at mountPoint so a
 // directory can carry a real kernel fscrypt policy (unlike the overlayfs root). Skips the test if
 // no working loop device / encrypt-capable ext4 (older e2fsprogs, no CONFIG_FS_ENCRYPTION).
@@ -1347,10 +1332,9 @@ func (s *IntegrationSuite) setupFscryptDirFilesystem(c testcontainers.Container,
 	setup := fmt.Sprintf(`
 set -e
 mkdir -p %s
-dd if=/dev/zero of=/fscrypt.img bs=1M count=64 status=none
-mkfs.ext4 -q -F -O encrypt /fscrypt.img
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-LOOP=$(losetup -f --show /fscrypt.img)
+dd if=/dev/zero of=`+fscryptImg+` bs=1M count=64 status=none
+mkfs.ext4 -q -F -O encrypt `+fscryptImg+`
+LOOP=`+s.loopAttach(fscryptImg)+`
 mount "$LOOP" %s
 chmod 755 %s
 printf 'LOOPDEV=%%s\n' "$LOOP"
@@ -1518,7 +1502,7 @@ func (s *IntegrationSuite) TestDaemon_StartupRace_NoPlaintextWindow_Directory() 
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 	s.Require().Truef(s.harnessIsEncrypted(c, secretDir), "a graceful stop must re-lock the directory")
 
-	s.exec(c, []string{"sh", "-c", fmt.Sprintf("umount %s 2>/dev/null; losetup -D 2>/dev/null; true", mnt)})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }
 
 // TestDaemon_StartupRace_NoPlaintextWindow_File is
@@ -1638,7 +1622,7 @@ func (s *IntegrationSuite) TestDaemon_StartupRace_NoPlaintextWindow_GroupedResou
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 	s.Require().Truef(s.harnessIsEncrypted(c, root), "a graceful stop must re-lock the shared vault root")
 
-	s.exec(c, []string{"sh", "-c", fmt.Sprintf("umount %s 2>/dev/null; losetup -D 2>/dev/null; true", mnt)})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }
 
 // A reload re-defers a stale lib_dir of an unlocked grouped vault and "unlocks" that vault again
@@ -1706,7 +1690,7 @@ func (s *IntegrationSuite) TestDaemon_RefusedReload_KeepsRunningVaultUnlocked() 
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 	s.Require().Truef(s.harnessIsEncrypted(c, root), "a graceful stop must still re-lock the vault")
 
-	s.exec(c, []string{"sh", "-c", fmt.Sprintf("umount %s 2>/dev/null; losetup -D 2>/dev/null; true", mnt)})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }
 
 // C. SIGKILL inside startup's unlock/populate window at several delays, for the file-vault
@@ -2833,13 +2817,22 @@ func (s *IntegrationSuite) requireDenialLogged(c testcontainers.Container, op, n
 	s.Failf("denial not logged", "no op=%s line for %s in:\n%s", op, name, s.readDaemonLog(c))
 }
 
-// Discord's self-updated native code under ~/.config/discord is outside every guarded tree and
-// not root-owned; a reserved name its own binary wrote there must load, at any depth.
-func (s *IntegrationSuite) TestDaemon_ReservedLib_WriterLibraryLoads() {
+// One daemon for the three: the first asserts no load was refused yet.
+func (s *IntegrationSuite) TestDaemon_ReservedLib() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 	s.startDiscordLibDaemon(c)
 
+	s.Run("WriterLibraryLoads", func() { s.reservedLibWriterLoads(c) })
+	s.Run("NonWriterPlantDenied", func() { s.reservedLibPlantDenied(c) })
+	s.Run("UnreservedNameRefused", func() { s.reservedLibOtherNamesRefused(c) })
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// Discord's self-updated native code under ~/.config/discord is outside every guarded tree and
+// not root-owned; a reserved name its own binary wrote there must load, at any depth.
+func (s *IntegrationSuite) reservedLibWriterLoads(c testcontainers.Container) {
 	for _, lib := range []string{
 		discordModules + "/probe.so",
 		discordModules + "/libprobe.so.1",
@@ -2850,17 +2843,11 @@ func (s *IntegrationSuite) TestDaemon_ReservedLib_WriterLibraryLoads() {
 		s.Require().Truef(loaded, "Discord must load its own reserved library %s: %s", lib, out)
 	}
 	s.Require().NotContains(s.readDaemonLog(c), "op=LIBLOAD", "no load may have been refused")
-
-	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
 // Loading a reserved name is sound only if nothing but Discord can bind or rewrite one: every
 // other process, including a binary whitelisted for another resource, is refused with op=PLANT.
-func (s *IntegrationSuite) TestDaemon_ReservedLib_NonWriterPlantDenied() {
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
-	defer c.Terminate(s.ctx)
-	s.startDiscordLibDaemon(c)
-
+func (s *IntegrationSuite) reservedLibPlantDenied(c testcontainers.Container) {
 	deep := discordModules + "/a/b"
 	code, out := s.exec(c, []string{"mkdir", "-p", deep})
 	s.Require().Equalf(0, code, "unreserved directories must stay writable: %s", out)
@@ -2908,17 +2895,11 @@ func (s *IntegrationSuite) TestDaemon_ReservedLib_NonWriterPlantDenied() {
 		code, out = s.exec(c, []string{"sh", "-c", "echo x > " + p})
 		s.Require().Equalf(0, code, "%s is not reserved and must stay writable: %s", p, out)
 	}
-
-	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
 // The reservation trusts names, not the tree: an unreserved name in the same dir, a reserved name
 // outside the root, and Discord's own library mapped into a whitelisted non-writer stay refused.
-func (s *IntegrationSuite) TestDaemon_ReservedLib_UnreservedNameRefused() {
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
-	defer c.Terminate(s.ctx)
-	s.startDiscordLibDaemon(c)
-
+func (s *IntegrationSuite) reservedLibOtherNamesRefused(c testcontainers.Container) {
 	good := discordModules + "/probe.so"
 	s.writeAsDiscord(c, good)
 	loaded, out := s.preload(c, discordClient, good)
@@ -2938,8 +2919,6 @@ func (s *IntegrationSuite) TestDaemon_ReservedLib_UnreservedNameRefused() {
 
 	loaded, out = s.preload(c, "/usr/bin/bash", good)
 	s.Require().Falsef(loaded, "a whitelisted non-writer must not load Discord's library: %s", out)
-
-	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
 // probeExeAs reads /proc/<pid>/exe with a copy of readlink at bin (its inode is the caller's

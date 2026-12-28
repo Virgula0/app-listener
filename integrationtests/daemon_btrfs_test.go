@@ -5,22 +5,28 @@ import (
 	"strings"
 
 	"github.com/Virgula0/app-listener/internal/guard"
+
+	"github.com/testcontainers/testcontainers-go"
 )
 
 // btrfsMountPrelude installs btrfs-progs and builds a 256M loop-mounted btrfs at /mnt/b. Callers
 // append their own subvolume layout and a final `echo MOUNTED`, then skip when it is absent (many
 // sandboxed kernels forbid the loop mount). Pair with btrfsTeardown.
-const btrfsMountPrelude = `
+func (s *IntegrationSuite) btrfsMountPrelude(c testcontainers.Container) string {
+	s.aptInstall(c, "mkfs.btrfs", "btrfs-progs")
+	return `
 set -e
-command -v mkfs.btrfs >/dev/null 2>&1 || (timeout 120 apt-get update -qq && timeout 120 apt-get install -y -qq --no-install-recommends btrfs-progs >/dev/null)
 mkdir -p /etc/app-listener /mnt/b
 truncate -s 256M /tmp/bimg
 mkfs.btrfs -q -f /tmp/bimg
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-mount -o loop /tmp/bimg /mnt/b
+LOOP=` + s.loopAttach("/tmp/bimg") + `
+mount "$LOOP" /mnt/b
 `
+}
 
-const btrfsTeardown = "umount /mnt/b 2>/dev/null; losetup -D 2>/dev/null; true"
+func (s *IntegrationSuite) btrfsTeardown() string {
+	return "umount /mnt/b 2>/dev/null; " + s.loopDetach() + "; true"
+}
 
 // btrfs subvolumes share one superblock and repeat inode numbers, and stat reports each
 // subvolume's own anonymous device, not the superblock's: keys must carry the subvolume.
@@ -37,7 +43,7 @@ func (s *IntegrationSuite) TestDaemon_Btrfs_SubvolumeIdentity() {
 	)
 	// sys holds the whitelisted binary; nobody's own subvolume user gets a copy at the same inode
 	// number (each subvolume numbers from 256). The vault is world-readable: only the guard denies.
-	build := btrfsMountPrelude + `btrfs -q subvolume create /mnt/b/sys
+	build := s.btrfsMountPrelude(c) + `btrfs -q subvolume create /mnt/b/sys
 btrfs -q subvolume create /mnt/b/home
 mkdir -p /mnt/b/sys/bin /mnt/b/drop ` + vault + ` && chmod 1777 /mnt/b/drop
 cp ` + swapReaderPath + ` /mnt/b/sys/bin/app
@@ -53,7 +59,7 @@ echo MOUNTED`
 	if code != 0 || !strings.Contains(out, "MOUNTED") {
 		s.T().Skipf("btrfs loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", btrfsTeardown})
+	defer s.exec(c, []string{"sh", "-c", s.btrfsTeardown()})
 
 	app, evil := s.inodeOf(c, "/mnt/b/sys/bin/app"), s.inodeOf(c, "/mnt/b/drop/user/bin/evil")
 	s.Require().NotEmpty(app)
@@ -112,7 +118,7 @@ func (s *IntegrationSuite) TestDaemon_Btrfs_CopyIoctlGate() {
 	// home is a subvolume so homero can be a read-only snapshot of it to feed `btrfs send`: a
 	// snapshot taken BEFORE the guard (snapper's class), the one copy the gate cannot retract —
 	// but on the same superblock, so SEND of it is still denied once the daemon is up.
-	build := btrfsMountPrelude + `btrfs -q subvolume create /mnt/b/sys
+	build := s.btrfsMountPrelude(c) + `btrfs -q subvolume create /mnt/b/sys
 btrfs -q subvolume create /mnt/b/home
 mkdir -p /mnt/b/sys/bin ` + vault + `
 cp ` + swapReaderPath + ` /mnt/b/sys/bin/app
@@ -124,7 +130,7 @@ echo MOUNTED`
 	if code != 0 || !strings.Contains(out, "MOUNTED") {
 		s.T().Skipf("btrfs loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", btrfsTeardown})
+	defer s.exec(c, []string{"sh", "-c", s.btrfsTeardown()})
 
 	// TREE_SEARCH reads the whole superblock's btree from ANY fd on it, so the vector opens an
 	// UNGUARDED path on the same btrfs (opening the vault itself is denied by the ordinary

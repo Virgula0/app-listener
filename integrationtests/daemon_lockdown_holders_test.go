@@ -58,7 +58,7 @@ func (s *IntegrationSuite) TestDaemon_LockdownNamesWhatHoldsAVault() {
 	s.Require().True(s.harnessIsEncrypted(c, root), "the vault must be locked")
 	code, _ = s.exec(c, []string{"test", "-e", status})
 	s.Require().NotEqual(0, code, "the status file must go with the lockdown")
-	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }
 
 // Discord installs its crash handler inside its own vault. The daemon holds every unix-role binary
@@ -106,5 +106,5 @@ need_encryption: true`
 		"the stop must not wait on the daemon's own hold:\n%s", s.readDaemonLog(c))
 	s.Require().NotContains(s.readDaemonLog(c), "the app-listener daemon itself", "the daemon named itself a holder")
 	s.Require().True(s.harnessIsEncrypted(c, root), "the vault must be locked")
-	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }

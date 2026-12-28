@@ -27,11 +27,6 @@ type guardEvent struct {
 	UID     int
 }
 
-// Guard-process state for the pooled container: one guard at a time, with a
-// per-start log file so line-delta assertions never see a previous test's
-// events. stopGuard kills the captured PID (pkill sweep as fallback) and
-// polls until it is gone.
-
 func parseGuardEvents(logContent string) []guardEvent {
 	var events []guardEvent
 	for line := range strings.SplitSeq(logContent, "\n") {
@@ -71,34 +66,16 @@ func guardDeltaEvents(oldLog, newLog string) []guardEvent {
 	return newEvents[len(oldEvents):]
 }
 
-// Guard-process state for the pooled container: one guard at a time, with a
-// per-start log file so line-delta assertions never see a previous test's
-// events. stopGuard kills the captured PID (pkill sweep as fallback) and
-// polls until it is gone.
-var (
-	guardPID     int
-	guardLogPath string
-)
-
 // guardReadyTimeout: loading the guard is verifier work, over 10 s on a busy host.
-const guardReadyTimeout = 30 * time.Second
+const guardReadyTimeout = 90 * time.Second
 
 func (s *IntegrationSuite) startGuardStd(c testcontainers.Container, guardPath string, extraFlags ...string) {
 	flags := strings.Join(extraFlags, " ")
-	guardLogPath = fmt.Sprintf("/tmp/guard-%d.log", time.Now().UnixNano())
-	cmd := fmt.Sprintf("nohup /app-listener guard %s --headless %s > %s 2>&1 &", guardPath, flags, guardLogPath)
-	guardPID = s.capturePID(c, cmd)
+	s.guardLogPath = fmt.Sprintf("/tmp/guard-%d.log", time.Now().UnixNano())
+	cmd := fmt.Sprintf("nohup /app-listener guard %s --headless %s > %s 2>&1 &", guardPath, flags, s.guardLogPath)
+	s.guardPID = s.capturePID(c, cmd)
 
 	logContent, ok := s.waitForGuardStd(c, "guard started", guardReadyTimeout)
-	if !ok {
-		// Transient host-level flake: docker exec can fail at the runc
-		// layer ("setns process: exit status 1") on hardened kernels after
-		// heavy container churn. The guard never ran — retry once.
-		if strings.Contains(logContent, "OCI runtime exec failed") {
-			guardPID = s.capturePID(c, cmd)
-			logContent, ok = s.waitForGuardStd(c, "guard started", guardReadyTimeout)
-		}
-	}
 	if !ok {
 		s.Require().Failf("guard should become ready", "guard log:\n%s", logContent)
 	}
@@ -107,37 +84,37 @@ func (s *IntegrationSuite) startGuardStd(c testcontainers.Container, guardPath s
 	// plus the captured PID being alive. No fixed settle sleep: the markers
 	// are printed after the kernel attachments complete.
 	code, out := s.exec(c, []string{"sh", "-c",
-		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", guardPID)})
+		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", s.guardPID)})
 	s.Require().Equalf(0, code, "guard process not running after start: %s", out)
 }
 
 func (s *IntegrationSuite) waitForGuardStd(c testcontainers.Container, needle string, timeout time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", guardLogPath)})
+		_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.guardLogPath)})
 		if strings.Contains(out, needle) {
 			return out, true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", guardLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.guardLogPath)})
 	return out, false
 }
 
 func (s *IntegrationSuite) readGuardLog(c testcontainers.Container) string {
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", guardLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.guardLogPath)})
 	return out
 }
 
 func (s *IntegrationSuite) stopGuard(c testcontainers.Container) {
-	if guardPID != 0 {
-		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", guardPID)})
-		if !s.awaitGone(c, guardPID, 3*time.Second) {
+	if s.guardPID != 0 {
+		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", s.guardPID)})
+		if !s.awaitGone(c, s.guardPID, 3*time.Second) {
 			// Fallback sweep, then keep polling.
 			s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener guard' || true"})
-			s.awaitGone(c, guardPID, 3*time.Second)
+			s.awaitGone(c, s.guardPID, 3*time.Second)
 		}
-		guardPID = 0
+		s.guardPID = 0
 	} else {
 		s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener' || true"})
 	}
@@ -188,9 +165,10 @@ func (s *IntegrationSuite) requireCatBlocked(events []guardEvent) {
 		"expected a blocked OPEN or STAT from cat, got %v", events)
 }
 
-func (s *IntegrationSuite) requireNoBlockedEvent(events []guardEvent, unexpectedType string) {
+// requireNoBlockedEvent: no program, or none of comms if given, was refused that event.
+func (s *IntegrationSuite) requireNoBlockedEvent(events []guardEvent, unexpectedType string, comms ...string) {
 	for _, e := range events {
-		if e.Type == unexpectedType && e.Blocked {
+		if e.Type == unexpectedType && e.Blocked && (len(comms) == 0 || slices.Contains(comms, e.Comm)) {
 			s.Require().Failf("unexpected blocked event",
 				"got unexpected blocked GUARD|%s (from %s)", unexpectedType, e.Comm)
 		}
@@ -396,7 +374,7 @@ func (s *IntegrationSuite) TestGuard_PathUnlinkEvictsInodeImmediately() {
 	code, out = s.exec(c, []string{"sh", "-c", "cat /watch/inside.txt > /dev/null 2>&1"})
 	s.Require().NotEqualf(0, code, "cat on in-tree file should be blocked: %s", out)
 
-	mapID := s.guardInodesMapID(c, guardPID)
+	mapID := s.guardInodesMapID(c, s.guardPID)
 	lookupCmd := "bpftool map lookup id " + mapID + " key hex " + keyHex
 
 	// Sanity check: a broken key encoding would make the eviction assertion
@@ -429,9 +407,7 @@ func (s *IntegrationSuite) TestGuard_PathUnlinkEvictsInodeImmediately() {
 // docker exec forever and the whole suite hangs with no output. A container that cannot get
 // bpftool skips the test rather than hanging or failing as if the guard were broken.
 func (s *IntegrationSuite) installBPFTool(c testcontainers.Container) {
-	_, out := s.exec(c, []string{"sh", "-c",
-		"command -v bpftool >/dev/null 2>&1 || " +
-			"(timeout 120 apt-get update -qq && timeout 120 apt-get install -y -qq --no-install-recommends bpftool)"})
+	_, out := s.aptInstall(c, "bpftool", "bpftool")
 
 	code, _ := s.exec(c, []string{"sh", "-c", "command -v bpftool >/dev/null 2>&1"})
 	if code != 0 {
@@ -526,7 +502,7 @@ func (s *IntegrationSuite) TestGuard_PathRmdirEvictsInodeImmediately() {
 	code, out = s.exec(c, []string{"sh", "-c", "cat /watch/inside.txt > /dev/null 2>&1"})
 	s.Require().NotEqualf(0, code, "cat on in-tree file should be blocked: %s", out)
 
-	mapID := s.guardInodesMapID(c, guardPID)
+	mapID := s.guardInodesMapID(c, s.guardPID)
 	lookupCmd := "bpftool map lookup id " + mapID + " key hex " + keyHex
 
 	// Sanity check: the key must be present before the rmdir. Without this,
@@ -599,7 +575,7 @@ func (s *IntegrationSuite) TestGuard_BlocksAll_Directory() {
 	s.exec(c, []string{"touch", "/watch/guarded.txt"})
 	s.exec(c, []string{"mkdir", "-p", "/watch/subdir"})
 
-	// Guard blocks all (whitelist mode with empty list → all blocked)
+	// No -b/-w flags: whitelist mode, empty allowlist. The pre-attach scan must not block itself.
 	s.startGuardStd(c, "/watch")
 	logBefore := s.readGuardLog(c)
 
@@ -627,10 +603,16 @@ func (s *IntegrationSuite) TestGuard_BlocksAll_Directory() {
 	code, out = s.exec(c, []string{"ln", "/watch/guarded.txt", "/watch/hardlink"})
 	s.Require().NotEqualf(0, code, "ln should be blocked: %s", out)
 
+	// 7. a program with its own inode and comm → named in the event
+	code, out = s.exec(c, []string{"/usr/bin/gnumkdir", "/watch/newdir"})
+	s.Require().NotEqualf(0, code, "gnumkdir should be blocked: %s", out)
+
 	logAfter := s.readGuardLog(c)
 	deltaEvents := guardDeltaEvents(logBefore, logAfter)
 
 	s.Require().NotEmpty(deltaEvents, "expected blocked events in guard log")
+	s.requireCatBlocked(deltaEvents)
+	s.requireBlockedEvent(deltaEvents, "MKDIR", "gnumkdir")
 	s.requireBlockedEvent(deltaEvents, "OPEN")
 	s.requireBlockedEvent(deltaEvents, "DELETE")
 	s.requireBlockedEvent(deltaEvents, "RENAME")
@@ -696,60 +678,10 @@ func (s *IntegrationSuite) TestGuard_BlocksAll_File() {
 // Test: binary whitelist — only /usr/bin/cat is allowed
 // ---------------------------------------------------------------
 
-func (s *IntegrationSuite) TestGuard_Whitelist_Binary() {
-	c := s.guardContainer()
-	// pooled: terminated at suite end
-
-	s.exec(c, []string{"mkdir", "-p", "/watch"})
-	s.exec(c, []string{"sh", "-c", "echo 'whitelist test' > /watch/data.txt"})
-
-	// Whitelist /usr/bin/cat: only cat (comm=cat) is allowed
-	s.startGuardStd(c, "/watch", "-w", "/usr/bin/cat")
-
-	// 1. cat is whitelisted → allowed
-	code, out := s.exec(c, []string{"sh", "-c", "cat /watch/data.txt > /dev/null 2>&1"})
-	s.Require().Equalf(0, code, "cat should be allowed: %s", out)
-
-	// 2. rm is NOT whitelisted → blocked
-	code, out = s.exec(c, []string{"rm", "/watch/data.txt"})
-	s.Require().NotEqualf(0, code, "rm should be blocked: %s", out)
-
-	// The file still exists (rm was blocked), clean up
-	s.exec(c, []string{"rm", "-f", "/watch/data.txt"})
-}
-
 // Bare `guard <path>` with no -b/-w: whitelist with an empty allowlist (block everything).
 // Regression: the eager inode scan ran AFTER the hooks attached, so the guard's own walk was
 // blocked by its file_open hook (EPERM "populating inode map"). The scan must run pre-attach
 // (WithEagerPopulate) and every access must then be blocked.
-
-func (s *IntegrationSuite) TestGuard_NoFlags_Whitelist() {
-	c := s.guardContainer()
-	// pooled: terminated at suite end
-
-	s.exec(c, []string{"mkdir", "-p", "/watch"})
-	s.exec(c, []string{"sh", "-c", "echo 'lockdown' > /watch/data.txt"})
-
-	// No -b/-w flags: whitelist mode, empty allowlist.  Must start
-	// cleanly (the pre-attach scan is never self-blocked).
-	s.startGuardStd(c, "/watch")
-	logBefore := s.readGuardLog(c)
-
-	// 1. cat is NOT allowlisted → blocked
-	code, out := s.exec(c, []string{"/usr/bin/cat", "/watch/data.txt"})
-	s.Require().NotEqualf(0, code, "cat should be blocked with empty whitelist: %s", out)
-
-	// 2. busybox gnumkdir is NOT allowlisted → blocked
-	code, out = s.exec(c, []string{"/usr/bin/gnumkdir", "/watch/newdir"})
-	s.Require().NotEqualf(0, code, "gnumkdir should be blocked with empty whitelist: %s", out)
-
-	logAfter := s.readGuardLog(c)
-	deltaEvents := guardDeltaEvents(logBefore, logAfter)
-	s.requireCatBlocked(deltaEvents)
-	s.requireBlockedEvent(deltaEvents, "MKDIR", "gnumkdir")
-
-	s.stopGuard(c)
-}
 
 // ---------------------------------------------------------------
 // Test: binary blacklist — only /usr/bin/rm is blocked
@@ -1819,9 +1751,8 @@ func (s *IntegrationSuite) TestGuard_Bypass_RawBlockDevice() {
 set -e
 dd if=/dev/zero of=/img.ext4 bs=1M count=32 status=none
 mkfs.ext4 -q -F /img.ext4
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
 mkdir -p /watch
-LOOP=$(losetup -f --show /img.ext4)
+LOOP=` + s.loopAttach("/img.ext4") + `
 mount "$LOOP" /watch
 echo "` + marker + `" > /watch/secret.txt
 sync
@@ -2321,9 +2252,10 @@ func (s *IntegrationSuite) TestGuard_RuntimeRenameFile() {
 //   - mknod(2)                   -> path_mknod (MKNOD)
 //   - rmdir(2)                   -> path_rmdir (DELETE)
 //   - stat/readlink              -> inode_getattr / inode_readlink (STAT); access(2) is not hooked
-// Each case runs twice in one container: (1) block-all mode: the op must fail with a blocked event
-// for the exploit binary; (2) whitelist mode (exploit binary whitelisted): the SAME op must succeed
-// while a plain cat stays blocked, proving the hook is selective and caller identity is enforced.
+// Each case runs under two guards, shared by the table (a start costs seconds of verifier work):
+// (1) block-all: the op must fail with a blocked event for the exploit binary; (2) the exploit
+// binaries whitelisted: the SAME op must succeed while a plain cat stays blocked, proving the hook is
+// selective and caller identity is enforced.
 
 type attrOpCase struct {
 	name     string
@@ -2356,49 +2288,46 @@ func (s *IntegrationSuite) requireBlockedEventSilent(events []guardEvent, expect
 	return false
 }
 
-func (s *IntegrationSuite) runAttrOp(binary, expect string, targetFn func(run int) string) {
-	exploitHostPath := absPath(fmt.Sprintf("./exploits/%s", binary))
+func (s *IntegrationSuite) runAttrOps(c testcontainers.Container, root string, cases []attrOpCase) {
+	exes, allow := []string{"/usr/bin/cat"}, []string{}
+	for _, tc := range cases {
+		exe := "/exploits/" + tc.binary
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("."+exe), exe, 0o755), "copy exploit binary")
+		exes, allow = append(exes, exe), append(allow, "-w", exe)
+	}
+	s.requireDistinctExes(c, exes...)
 
-	c := s.guardContainer()
-	// pooled: terminated at suite end
+	s.startGuardStd(c, root)
+	for _, tc := range cases {
+		s.Run(tc.name+"/Blocked", func() {
+			out, events := s.attrOp(c, tc, 0, false)
+			if !s.requireBlockedEventSilent(events, tc.expect, tc.binary) {
+				s.T().Logf("%s output: %s\nguard log:\n%s", tc.binary, out, s.readGuardLog(c))
+				s.requireBlockedEvent(events, tc.expect, tc.binary)
+			}
+		})
+	}
+	s.stopGuard(c)
 
-	s.prepareAttrTree(c)
-	err := c.CopyFileToContainer(s.ctx, exploitHostPath, fmt.Sprintf("/exploits/%s", binary), 0755)
-	s.Require().NoError(err, "copy exploit binary")
+	s.startGuardStd(c, root, allow...)
+	for _, tc := range cases {
+		s.Run(tc.name+"/Whitelisted", func() {
+			_, events := s.attrOp(c, tc, 1, true)
+			s.requireNoBlockedEvent(events, tc.expect, tc.binary) // the control cat's STAT is refused
+		})
+	}
+	s.stopGuard(c)
+}
 
-	// ---- Phase 1: block-all mode (only the exploit binary may not run) ----
-	s.startGuardStd(c, "/watch")
-	logBefore := s.readGuardLog(c)
-
-	// Live-guard control: a plain cat must be blocked before the exploit.
+// attrOp runs tc's operation after a cat that must be blocked (the guard is live and selective), and
+// returns its output and the events of both.
+func (s *IntegrationSuite) attrOp(c testcontainers.Container, tc attrOpCase, run int, allowed bool) (string, []guardEvent) {
+	before := s.readGuardLog(c)
 	code, out := s.exec(c, []string{"sh", "-c", "cat /watch/file.txt > /dev/null 2>&1"})
 	s.Require().NotEqualf(0, code, "control cat should be blocked: %s", out)
-
-	code, out = s.exec(c, []string{fmt.Sprintf("/exploits/%s", binary), targetFn(0)})
-	s.Require().NotEqualf(0, code, "%s must be blocked in block-all mode: %s", binary, out)
-
-	logAfter := s.readGuardLog(c)
-	deltaEvents := guardDeltaEvents(logBefore, logAfter)
-	if !s.requireBlockedEventSilent(deltaEvents, expect, binary) {
-		s.T().Logf("phase1 raw guard log:\n%s", logAfter)
-		s.requireBlockedEvent(deltaEvents, expect, binary)
-	}
-
-	// ---- Phase 2: whitelist mode (exploit binary whitelisted) ----
-	s.stopGuard(c)
-	s.startGuardStd(c, "/watch", "-w", "/exploits/"+binary)
-
-	// The guard is still alive and restrictive: cat remains blocked.
-	code, out = s.exec(c, []string{"sh", "-c", "cat /watch/file.txt > /dev/null 2>&1"})
-	s.Require().NotEqualf(0, code, "control cat should stay blocked under whitelist: %s", out)
-
-	code, out = s.exec(c, []string{fmt.Sprintf("/exploits/%s", binary), targetFn(1)})
-	s.Require().Equalf(0, code, "whitelisted %s must succeed: %s", binary, out)
-
-	logAfter2 := s.readGuardLog(c)
-	s.requireNoBlockedEvent(guardDeltaEvents(logAfter, logAfter2), expect)
-
-	s.stopGuard(c)
+	code, out = s.exec(c, []string{"/exploits/" + tc.binary, tc.targetFn(run)})
+	s.Require().Equalf(allowed, code == 0, "%s (whitelisted: %v) exited %d: %s", tc.binary, allowed, code, out)
+	return out, guardDeltaEvents(before, s.readGuardLog(c))
 }
 
 // ---------------------------------------------------------------
@@ -2436,11 +2365,9 @@ func (s *IntegrationSuite) TestGuard_BypassVectors() {
 		},
 	}
 
-	for _, tc := range cases {
-		s.Run(tc.name, func() {
-			s.runAttrOp(tc.binary, tc.expect, tc.targetFn)
-		})
-	}
+	c := s.guardContainer()
+	s.prepareAttrTree(c)
+	s.runAttrOps(c, "/watch", cases)
 }
 
 // Regression for the metadata leak: stat/statx/lstat on a guarded file returned full metadata
@@ -2526,11 +2453,9 @@ func (s *IntegrationSuite) TestGuard_SetBinaries_Live() {
 	c := s.newGuardTestContainer()
 	// pooled: terminated at suite end
 
-	s.runGuardTest(c, "TestSetBinariesWhitelistLive")
-	s.runGuardTest(c, "TestSetBinariesBlacklistLive")
-	s.runGuardTest(c, "TestSetBinariesRefusedAfterStop")
-	s.runGuardTest(c, "TestSetBinariesBlacklistReAddChanged")
-	s.runGuardTest(c, "TestSetBinariesSharedInodeRemoveOne")
+	for _, test := range []string{"WhitelistLive", "BlacklistLive", "RefusedAfterStop", "BlacklistReAddChanged", "SharedInodeRemoveOne"} {
+		s.runGuardTest(c, "TestSetBinaries"+test)
+	}
 }
 
 // Deferred-whitelist flow (the Discord startup fix): a binary unreadable at guard-build time stays
@@ -2683,7 +2608,7 @@ func (s *IntegrationSuite) TestGuard_InodeFreeEvictsOnlyDeletedFiles() {
 	// mv is the whitelisted "application" performing the atomic save.
 	s.startGuardStd(c, root, "-w", "/usr/bin/mv")
 
-	mapID := s.guardInodesMapID(c, guardPID)
+	mapID := s.guardInodesMapID(c, s.guardPID)
 	lookup := "bpftool map lookup id " + mapID + " key hex " + keyHex
 	code, out = s.exec(c, []string{"sh", "-c", lookup})
 	s.Require().Equalf(0, code, "sanity: the root must be in guard_inodes: %s", out)

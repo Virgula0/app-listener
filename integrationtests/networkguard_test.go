@@ -8,18 +8,11 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-// Network-guard state for the pooled container (see the guard helpers for
-// the PID-scoped lifecycle rationale).
-var (
-	netGuardPID     int
-	netGuardLogPath string
-)
-
 func (s *IntegrationSuite) startNetworkGuardStd(c testcontainers.Container, extraFlags ...string) {
 	flags := strings.Join(extraFlags, " ")
-	netGuardLogPath = fmt.Sprintf("/tmp/netguard-%d.log", time.Now().UnixNano())
-	cmd := fmt.Sprintf("nohup /app-listener network guard %s --headless > %s 2>&1 &", flags, netGuardLogPath)
-	netGuardPID = s.capturePID(c, cmd)
+	s.netGuardLogPath = fmt.Sprintf("/tmp/netguard-%d.log", time.Now().UnixNano())
+	cmd := fmt.Sprintf("nohup /app-listener network guard %s --headless > %s 2>&1 &", flags, s.netGuardLogPath)
+	s.netGuardPID = s.capturePID(c, cmd)
 
 	// Wait until the guard finished attaching its LSM hooks (not just a fixed
 	// sleep: under host load attach can take a few seconds, and tests that
@@ -38,7 +31,7 @@ func (s *IntegrationSuite) startNetworkGuardStd(c testcontainers.Container, extr
 	}
 
 	codeCheck, outCheck := s.exec(c, []string{"sh", "-c",
-		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", netGuardPID)})
+		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", s.netGuardPID)})
 	s.Require().Equalf(0, codeCheck, "network-guard process not running after start: %s", outCheck)
 }
 
@@ -47,7 +40,7 @@ func (s *IntegrationSuite) readNetGuardLog(c testcontainers.Container) string {
 	// the guard log very large, and streaming the whole file through a docker
 	// exec deadlocks the exec (docker's relay buffers while the exec command
 	// is still running).
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("tail -c 262144 %s", netGuardLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("tail -c 262144 %s", s.netGuardLogPath)})
 	return out
 }
 
@@ -56,18 +49,18 @@ func (s *IntegrationSuite) readNetGuardLog(c testcontainers.Container) string {
 // (it retries in a loop) can outgrow readNetGuardLog's tail window before the test's events land.
 func (s *IntegrationSuite) readNetGuardEventsOf(c testcontainers.Container, typ, comm string) string {
 	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("grep -aF %s %s | tail -c 262144",
-		shQuote("NETGUARD|"+typ+"|"+comm+"|"), netGuardLogPath)})
+		shQuote("NETGUARD|"+typ+"|"+comm+"|"), s.netGuardLogPath)})
 	return out
 }
 
 func (s *IntegrationSuite) stopNetGuard(c testcontainers.Container) {
-	if netGuardPID != 0 {
-		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", netGuardPID)})
-		if !s.awaitGone(c, netGuardPID, 3*time.Second) {
+	if s.netGuardPID != 0 {
+		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", s.netGuardPID)})
+		if !s.awaitGone(c, s.netGuardPID, 3*time.Second) {
 			s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener network guard' || true"})
-			s.awaitGone(c, netGuardPID, 3*time.Second)
+			s.awaitGone(c, s.netGuardPID, 3*time.Second)
 		}
-		netGuardPID = 0
+		s.netGuardPID = 0
 	} else {
 		s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener' || true"})
 	}
