@@ -16,6 +16,7 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
@@ -310,6 +311,9 @@ func (g *NetGuard) putBinaries() error {
 		if err != nil {
 			return err
 		}
+		if err := g.noteSubvolume(b.Path); err != nil {
+			return err
+		}
 		for _, k := range keys {
 			if err := g.objs.GuardNetExeActions.Put(k, bpfVal); err != nil {
 				return fmt.Errorf("storing exe inode for %s: %w", b.Path, err)
@@ -318,6 +322,23 @@ func (g *NetGuard) putBinaries() error {
 	}
 
 	return nil
+}
+
+// noteSubvolume: see guard.NoteSubvolume. Whitelist mode only, as netg_sb_delete.
+func (g *NetGuard) noteSubvolume(path string) error {
+	if g.mode != ModeWhitelist {
+		return nil
+	}
+	f, err := os.OpenFile(path, unix.O_PATH, 0)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", path, err)
+	}
+	defer f.Close()
+	dev, _, err := ebpf.StatFile(f)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	return guard.NoteSubvolume(g.objs.ExeSubvols, f, dev)
 }
 
 // exeKeys returns the rows path's action is stored under, registering a multicall's applet table

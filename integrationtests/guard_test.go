@@ -1590,7 +1590,7 @@ func (s *IntegrationSuite) TestGuard_Bypass_HardlinkRuntimeFileOutOfTree() {
 
 // memPrefdModes are proc_mem_prefd's modes whose fd names a process, or shares its memory with one,
 // that later reads the secret.
-var memPrefdModes = []string{"plain", "task", "deadthread", "vfork", "vforkchild"}
+var memPrefdModes = []string{"plain", "task", "deadthread", "vfork", "vforkchild", "vforkparent"}
 
 // Bypass: a /proc/<pid>/mem fd opened before the whitelisted process read the secret (it was running
 // when its guard attached). Only file_permission sees the later read, and in this pid namespace, or

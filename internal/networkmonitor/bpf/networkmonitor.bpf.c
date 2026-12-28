@@ -74,11 +74,17 @@ struct {
 // unused empty map. The guard taints a process in the kernel before its read of guarded content
 // returns, so that process is reported from its first call, before userspace watches its exe.
 // Lookup only: it is the guard's enforcement state.
+struct taint_key { // struct proc_key (proc_state.h)
+	__u64 start;
+	__u32 tgid;
+	__u32 pad;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 4096);
-	__type(key, __u32);   // TGID
-	__type(value, __u32); // the guard's res_id or taint set: unused here
+	__uint(max_entries, 65536);
+	__type(key, struct taint_key);
+	__type(value, __u64); // the guard's res_id or taint set: unused here
 } tainted_tgids SEC(".maps");
 
 struct {
@@ -158,8 +164,8 @@ static __always_inline int watched_exe(struct inode_key *ik)
 	ik->dev |= mc_tag_bits(task, ik);
 	if (bpf_map_lookup_elem(&watch_exe_inodes, ik))
 		return 1;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	return bpf_map_lookup_elem(&tainted_tgids, &tgid) != NULL;
+	struct taint_key k = {.start = mc_leader_start(task), .tgid = bpf_get_current_pid_tgid() >> 32};
+	return bpf_map_lookup_elem(&tainted_tgids, &k) != NULL;
 }
 
 // fill_task sets the fields every event carries. start_time is the thread-group leader's: events

@@ -769,7 +769,10 @@ func (g *Guard) PinDegraded() bool { return SharedPinDegraded() }
 // without task_prctl, a process repoints mm->exe_file at a whitelisted inode (prctl PR_SET_MM) and
 // borrows its identity, so the guard's inode-keyed policy is bypassable; without the socket ones,
 // anyone can talk to an agent socket bound inside a guarded tree or a guarded loopback port;
-// without cred_prepare, any same-uid process SIGSEGVs a whitelisted app and reads its core dump.
+// without cred_prepare, any same-uid process SIGSEGVs a whitelisted app and reads its core dump;
+// without task_alloc, a child whose fork tracepoint the kernel skips loses its parent's taint and
+// stamp, and without task_free a reused task address or a full map mixes processes up; without
+// sb_delete, a file on a new filesystem under an unmounted one's device passes for its binary.
 // LSM hook names shared by the guard and trust attach tables.
 const (
 	hookFileOpen      = "file_open"
@@ -777,6 +780,8 @@ const (
 	hookBprmCommitted = "bprm_committed_creds"
 	hookInodeUnlink   = "inode_unlink"
 	hookInodeRename   = "inode_rename"
+	hookTaskAlloc     = "task_alloc"
+	hookTaskFree      = "task_free"
 )
 
 var requiredHooks = map[string]bool{
@@ -786,7 +791,7 @@ var requiredHooks = map[string]bool{
 	"task_prctl": true, "unix_stream_connect": true, "unix_may_send": true,
 	"socket_sendmsg": true, "socket_recvmsg": true, "socket_connect": true, "socket_listen": true,
 	"socket_bind": true, "socket_accept": true, "sock_graft": true, "socket_getsockopt": true, hookMmapFile: true,
-	"cred_prepare": true,
+	"cred_prepare": true, hookTaskAlloc: true, hookTaskFree: true, "sb_delete": true,
 }
 
 // ExeActionsPinName/ExeEventsPinName are the pin suffixes of guard_exe_actions/guard_exe_events
@@ -881,8 +886,10 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardPtraceAccessCheck, "ptrace_access_check"},
 		{o.GuardCredPrepare, "cred_prepare"},
 		{o.GuardBprmCheckSecurity, "bprm_check_security"},
-		{o.GuardTaskFree, "task_free"},
+		{o.GuardTaskAlloc, hookTaskAlloc},
+		{o.GuardTaskFree, hookTaskFree},
 		{o.GuardInodeFree, "inode_free_security"},
+		{o.GuardSbDelete, "sb_delete"},
 		{o.GuardBprmCommitted, hookBprmCommitted},
 		{o.GuardInodeUnlink, hookInodeUnlink},
 		{o.GuardInodeRename, hookInodeRename},
@@ -954,6 +961,7 @@ func (g *Guard) addBinaryActions(binaries []BinaryEntry, events map[string][]ebp
 			return fmt.Errorf("storing exe action for %s: %w", b.Path, err)
 		}
 		liftSuperseded(inodeKey)
+		noteSubvolumeOf(b.Path, inodeKey)
 		if err := g.putBinaryKey(inodeKey, b.Path, events); err != nil {
 			return err
 		}
@@ -1370,7 +1378,7 @@ func canonicalBinaryPath(path string) string {
 // allow/block action to guard_exe_actions: an ALLOW row is never live without its mask.
 func (g *Guard) putBinaryKey(key GuardInodeKey, path string, events map[string][]ebpf.EventType) error {
 	action := uint8(GUARD_BLOCK)
-	if g.mode == ModeWhitelist || g.mode == ModeReadOnly {
+	if (g.mode == ModeWhitelist || g.mode == ModeReadOnly) && !isHeldOpen(key) {
 		action = uint8(GUARD_ALLOW)
 	}
 	if g.mode == ModeWhitelist {
@@ -1519,7 +1527,7 @@ func (g *Guard) resyncOne(binPath string, exeEvents map[string][]ebpf.EventType)
 		old = g.retired[path] // a new file may reuse the freed number: still a replacement
 	}
 	g.mu.Unlock()
-	if deployed && old.Real() == key {
+	if old.Real() == key && (deployed && !exeGone(key) || g.remounted(path, f, key)) {
 		return false, nil
 	}
 	exe, ok := g.appletKeyOrRefuse(binPath, f, key)
@@ -1538,6 +1546,7 @@ func (g *Guard) resyncOne(binPath string, exeEvents map[string][]ebpf.EventType)
 		return false, nil
 	}
 	liftSuperseded(key)
+	noteSubvolume(f, key)
 	if err := g.putBinaryKey(exe, binPath, exeEvents); err != nil {
 		return false, err
 	}
@@ -1603,6 +1612,13 @@ func patternMatches(pattern string) []string {
 	return ebpf.GlobSystemPlaced(pattern, maxPatternMatches)
 }
 
+func (g *Guard) deploys(path string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.deployed[path]
+	return ok
+}
+
 // admitSystemMatch admits path when only root could have placed it (ebpf.OpenSystemPlaced). Hash,
 // key and resolved path all come from that open.
 func (g *Guard) admitSystemMatch(path string, events []ebpf.EventType) (bool, error) {
@@ -1620,13 +1636,8 @@ func (g *Guard) admitSystemMatch(path string, events []ebpf.EventType) (bool, er
 	if err != nil {
 		return false, nil // unreadable now: next re-sync
 	}
-	g.mu.Lock()
-	_, deployed := g.deployed[resolved]
-	g.mu.Unlock()
-	if deployed {
-		return false, nil // another whitelist line already names this file
-	}
-	if !replacementAllowed(path, f, GuardInodeKey{}, key) {
+	// Deployed: another whitelist line already names this file.
+	if g.deploys(resolved) || !replacementAllowed(path, f, GuardInodeKey{}, key) {
 		return false, nil
 	}
 	entry, _, err := hashFileShared(f, path)
@@ -1638,6 +1649,7 @@ func (g *Guard) admitSystemMatch(path string, events []ebpf.EventType) (bool, er
 		return false, nil
 	}
 	liftSuperseded(key)
+	noteSubvolumeOf(path, key)
 	if err := g.putBinaryKey(key, path, map[string][]ebpf.EventType{path: events}); err != nil {
 		return false, err
 	}
@@ -2247,34 +2259,16 @@ func (g *Guard) liveInodeKeys() (map[GuardInodeKey]struct{}, error) {
 	return live, nil
 }
 
-// SnapshotTaintedPIDs returns every tgid in guard_tainted_pids, to carry taint across a reload
-// (RestoreTaintedPIDs). Returns an error rather than a partial set.
-func (g *Guard) SnapshotTaintedPIDs() ([]uint32, error) {
-	var pids []uint32
-	var key uint32
-	var val uint32
-	it := g.objs().GuardTaintedPids.Iterate()
-	for it.Next(&key, &val) {
-		// Only this resource's own tainted processes carry over; resGlobal marks a process holding
-		// several resources' content, which the surviving guards re-stamp themselves.
-		if val == g.resID {
-			pids = append(pids, key)
-		}
-	}
-	if err := it.Err(); err != nil {
-		return nil, fmt.Errorf("iterating tainted pids for %s: %w", g.path, err)
-	}
-	return pids, nil
-}
+// TaintSlot is the slot this guard's tainted processes are judged by, for the AdoptTaint of the guard
+// replacing it.
+func (g *Guard) TaintSlot() uint32 { return g.resID }
 
-// RestoreTaintedPIDs stamps pids into this (fresh) guard's guard_tainted_pids, keeping memory-read
-// protection for processes tainted under the guard it replaces on reload. Dead pids are harmless
-// (guard_task_free removes them).
-func (g *Guard) RestoreTaintedPIDs(pids []uint32) error {
-	for _, p := range pids {
-		if err := g.objs().GuardTaintedPids.Put(p, g.resID); err != nil {
-			return fmt.Errorf("restoring tainted pid %d for %s: %w", p, g.path, err)
-		}
+// AdoptTaint moves the processes tainted by from's content alone to this guard, in the kernel and
+// one swap each: a process that gains another resource's content meanwhile keeps the merged taint.
+// resGlobal marks one holding several resources' content, which stays.
+func (g *Guard) AdoptTaint(from uint32) error {
+	if err := runSyscall(g.objs().GuardCarryTaint, struct{ From, To uint32 }{from, g.resID}); err != nil {
+		return fmt.Errorf("carrying taint from slot %d to %s: %w", from, g.path, err)
 	}
 	return nil
 }
@@ -2351,7 +2345,7 @@ const degradeWatchInterval = 30 * time.Second
 
 var degradeLabels = [...]string{
 	degradeInodesFull: "guard_inodes map full: runtime inode discovery dropped entries, coverage degrades to the ancestor walk",
-	degradeTaintFull:  "tainted-pids map full: ptrace/process_vm_readv protection was not stamped for some processes",
+	degradeTaintFull:  "tainted-pids map full: processes that read a secret can be inspected (/proc), not attached to",
 }
 
 // degradeWatchLoop logs otherwise-silent BPF-side degradation (kernel map allocation failures
@@ -2458,6 +2452,9 @@ func (g *Guard) verifyBinaryHashesOnce() {
 	g.mu.Unlock()
 
 	for canonical, st := range states {
+		if !st.demoted && g.awaitsRelease(st.key) && !g.takeBackHeld(canonical, st) {
+			continue
+		}
 		fp, err := ebpf.StatBinary(canonical)
 		if err != nil {
 			continue // vanished mid-update: ReSyncBinaries handles it
@@ -2982,11 +2979,14 @@ func (g *Guard) putExeAction(ik GuardInodeKey, action uint8) error {
 			}
 		}
 	}
+	if action == GUARD_ALLOW || action == GUARD_ALLOW_ROOT {
+		if err := sharedEngine.noteAllowUntraced(g.resID, ik, action); err != nil {
+			return err
+		}
+		return g.objs().GuardExeActions.Put(g.resKey(ik), action)
+	}
 	if err := g.objs().GuardExeActions.Put(g.resKey(ik), action); err != nil {
 		return err
-	}
-	if action == GUARD_ALLOW || action == GUARD_ALLOW_ROOT {
-		return sharedEngine.noteAllow(g.resID, ik, action)
 	}
 	return sharedEngine.noteDeny(g.resID, ik)
 }

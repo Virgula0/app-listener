@@ -38,8 +38,10 @@ const resGlobal uint32 = 0
 // the last one stops. A reload that replaces every Guard therefore never drops enforcement, which
 // is what the attach-before-detach ordering guaranteed before.
 type engine struct {
-	mu   sync.Mutex
-	objs GuardObjects
+	mu sync.Mutex
+	// tracedMu, taken before mu: noteAllowUntraced.
+	tracedMu sync.Mutex
+	objs     GuardObjects
 	// links and linkNames run in step: an optional hook that fails to attach is skipped, so the
 	// pin basename cannot be recovered from the link's index alone.
 	links     []link.Link

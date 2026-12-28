@@ -835,7 +835,7 @@ func (d *daemonUseCase) commitReload(resources []daemonconfig.Resource, guards [
 	d.stops = newStops
 }
 
-// carryTaintAcrossReload copies each old guard's tainted-pid set into the new guard for the same
+// carryTaintAcrossReload moves each old guard's tainted processes to the new guard for the same
 // resource path. Best-effort: a failure only weakens memory-read protection for already-tainted
 // processes until they next touch the tree, never direct-access enforcement.
 func (d *daemonUseCase) carryTaintAcrossReload(resources []daemonconfig.Resource, guards []repository.GuardRepository) {
@@ -849,15 +849,7 @@ func (d *daemonUseCase) carryTaintAcrossReload(resources []daemonconfig.Resource
 		if !ok {
 			continue // resource new to this config: nothing to carry
 		}
-		pids, err := old.SnapshotTaintedPIDs()
-		if err != nil {
-			log.Warnf("daemon: reading tainted pids for %s during reload: %v", r.Path, err)
-			continue
-		}
-		if len(pids) == 0 {
-			continue
-		}
-		if err := guards[i].RestoreTaintedPIDs(pids); err != nil {
+		if err := guards[i].AdoptTaint(old.TaintSlot()); err != nil {
 			log.Warnf("daemon: carrying taint across reload for %s: %v", r.Path, err)
 		}
 	}

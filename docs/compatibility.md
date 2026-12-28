@@ -65,6 +65,9 @@ These must attach or the guard refuses to start:
 - `file_open`, `file_permission`
 - `inode_unlink`, `inode_rename`, `bprm_committed_creds` and the `sched_process_fork` tracepoint
   (replaced-binary tracking)
+- `task_alloc`, `task_free` (what a forked process inherits; `network guard` requires them too)
+- `sb_delete` (forgets the programs of an unmounted filesystem; `network guard` requires it too)
+- `cred_prepare` (core dumps)
 - the `sched_process_exec` tracepoint (launch scan of whitelisted runtimes)
 - `file_ioctl`, `file_ioctl_compat` (btrfs copy ioctls)
 - `task_prctl` (refuses `prctl(PR_SET_MM)` rewrites of a process's executable, which would borrow

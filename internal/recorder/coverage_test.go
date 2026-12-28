@@ -46,6 +46,8 @@ var hookCoverage = map[string]struct {
 	"cred_prepare":         {none: "process gate: refuses core dumps of whitelisted or tainted processes, not a file op"},
 	"inode_free_security":  {none: "bookkeeping (evicts freed inodes)"},
 	"bprm_committed_creds": {none: "bookkeeping (supersede and taint on exec)"},
+	"sb_delete":            {none: "bookkeeping (unmounted binaries)"},
+	"task_alloc":           {none: "bookkeeping (what a child inherits)"},
 	"task_free":            {none: "bookkeeping (exited processes)"},
 	"inode_unlink":         {none: "bookkeeping (superseded binary keys)"},
 	"inode_rename":         {none: "bookkeeping (superseded binary keys)"},

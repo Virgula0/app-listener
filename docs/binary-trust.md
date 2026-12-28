@@ -32,6 +32,11 @@ is also kept for at least one 30 second prune cycle, and while a catalog refresh
 running (up to 5 minutes), so an app that deletes its old version right after writing the new one
 (Discord) still has its update judged against the updater that wrote it.
 
+A program somebody else holds open for writing when the daemon starts protecting it is blocked until
+they close it, and admitted again within 10 seconds if its content is what was approved (`is held open
+for writing by another process` in the journal). Otherwise it stays blocked, like any program
+[rewritten in place](guard.md#replaced-binaries).
+
 ## Binary ledger
 
 Nothing guards a whitelisted path while the daemon is stopped (apart from the runtime sections a

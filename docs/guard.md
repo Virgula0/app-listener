@@ -54,4 +54,6 @@ refused. Details in [Binary trust](binary-trust.md#multicall-binaries).
 ## Replaced binaries
 
 A process started before its binary was replaced keeps its access. Re-running the replaced image
-afterwards, or a file that later reuses the old inode number, does not.
+afterwards, or a file that later reuses the old inode number, does not. A whitelisted program
+rewritten in place is blocked. Unmounting the filesystem a whitelisted program is on withdraws its
+access: mounted again, it is admitted once its content is found unchanged.

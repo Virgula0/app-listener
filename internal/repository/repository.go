@@ -67,12 +67,11 @@ type GuardRepository interface {
 	PlanTemporaryGrant(bins []*guard.TempBinary, rule guard.TempRule) (guard.TemporaryGrant, error)
 	// SetEventTap streams every event this guard reads to fn (nil removes it); fn must not block.
 	SetEventTap(fn func(guard.GuardEvent))
-	// SnapshotTaintedPIDs returns the tgids marked tainted (holding guarded content in memory);
-	// RestoreTaintedPIDs re-stamps them into a fresh guard. Together they carry the memory-read
-	// taint across a reload: new guards start with empty maps, so without this a SIGHUP would drop
-	// process_vm_readv/ptrace protection for processes that already read a guarded file.
-	SnapshotTaintedPIDs() ([]uint32, error)
-	RestoreTaintedPIDs(pids []uint32) error
+	// AdoptTaint moves the memory-read taint of the guard this one replaces on a reload (its
+	// TaintSlot) to this guard: otherwise a SIGHUP would drop process_vm_readv/ptrace protection for
+	// processes that already read a guarded file.
+	TaintSlot() uint32
+	AdoptTaint(from uint32) error
 	// RootAnchor returns the watch root the guard is confined to and whether that inode still
 	// exists. Reload compares a kept resource's old and new anchors with it: a new root while the
 	// old one still exists means the path was re-pointed through an unguarded ancestor.

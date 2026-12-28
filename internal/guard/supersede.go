@@ -33,7 +33,8 @@ func supersedeMaps() (map[string]*cilium.Map, error) {
 			return
 		}
 		names := []string{GuardMapExeSuperseded, GuardMapExeStamps, GuardMapExeSeq, GuardMapBtrfsLayout,
-			GuardMapTrustCodeSuspect, GuardMapTrustEnvDials}
+			GuardMapTrustCodeSuspect, GuardMapTrustEnvDials,
+			GuardMapStampPending, GuardMapSuspectPending, GuardMapExeSubvols}
 		out := make(map[string]*cilium.Map, len(names))
 		for _, name := range names {
 			m, err := cilium.NewMap(spec.Maps[name])
@@ -82,7 +83,14 @@ func supersededMark(k GuardInodeKey) (GuardExeSupersede, bool) {
 	return v, maps[GuardMapExeSuperseded].Lookup(k.Real(), &v) == nil
 }
 
-// exeGone reports a superseded key whose inode was freed.
+// exe_supersede.h's freed values: the inode was freed, or its filesystem unmounted. The rows of an
+// unmounted one stay, refused by the mark, until a re-sync finds the file again (remounted).
+const (
+	exeFreed   = 1
+	exeFreedSB = 2
+)
+
+// exeGone reports a superseded key whose inode was freed or unmounted.
 func exeGone(k GuardInodeKey) bool {
 	v, ok := supersededMark(k)
 	return ok && v.Freed != 0
@@ -128,7 +136,7 @@ func freedSuperseded(marks *cilium.Map, now time.Time) map[GuardInodeKey]bool {
 	var v GuardExeSupersede
 	it := marks.Iterate()
 	for it.Next(&k, &v) {
-		if v.Freed != 0 {
+		if v.Freed == exeFreed {
 			keys = append(keys, k)
 		}
 	}
@@ -172,7 +180,7 @@ func pruneSuperseded(marks *cilium.Map, resynced map[GuardInodeKey]bool) {
 	it := marks.Iterate()
 	for it.Next(&k, &v) {
 		switch {
-		case v.Freed != 0:
+		case v.Freed == exeFreed:
 			if resynced[k] {
 				gone = append(gone, k)
 			}

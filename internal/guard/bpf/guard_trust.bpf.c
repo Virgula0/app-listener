@@ -83,8 +83,9 @@ struct inode_key {
 	__u64 ino;
 };
 
+#include "env_dial.h" // before proc_state.h, which carries its rows across fork
 #include "exe_supersede.h"
-#include "env_dial.h"
+#include "procs_iter.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -116,43 +117,6 @@ struct {
 	__type(key, struct inode_key);
 	__type(value, __u64);
 } guard_libdir_users SEC(".maps");
-
-// guard_jit_origin is the provenance ledger for runtime-generated code. GPU drivers (NVIDIA above
-// all) JIT into a file they create themselves (memfd, O_TMPFILE, mkstemp) and map it executable.
-// Such an inode is anonymous, user-owned and randomly named, so no ordinary trust source covers it,
-// but "this very process made it and nothing else has written it" is kernel-attestable and stronger
-// than a path rule: an attacker handing a whitelisted process their own memfd
-// (LD_PRELOAD=/proc/self/fd/N) is a DIFFERENT thread group, so the mapping is refused.
-//
-// An entry is created only by a whitelisted process doing a guaranteed-creation open (flag macros
-// above) and is tainted for good once any other thread group opens the inode for writing.
-//
-// Residual risk: taint is driven by file_open, so foreign bytes can only arrive through a writable
-// fd the creator itself handed out (SCM_RIGHTS, or a fork outliving the record), never by an
-// attacker opening the inode. A whitelisted binary that passes a writable fd to its own JIT arena
-// is a confused deputy, like any other whitelist entry.
-//
-// LRU on purpose: eviction loses provenance, and no provenance means "deny" everywhere, so pressure
-// degrades toward refusing JIT mappings, never toward trusting a recycled inode number.
-
-// jit_origin identifies the creator by its whole process IMAGE, not just pid: execve() keeps the
-// thread group id while replacing the program, so a tgid alone would let provenance follow the pid
-// into a different whitelisted binary that inherits the fd. Requiring the mm (fresh per execve,
-// distinct per fork) and the exe inode too means "the same program, thread group and image that
-// created this inode".
-struct jit_origin {
-	__u64 mm;
-	struct inode_key exe;
-	__u32 tgid;
-	__u8 tainted;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct inode_key);
-	__type(value, struct jit_origin);
-} guard_jit_origin SEC(".maps");
 
 // #3 maps. A bit is one reserved name pattern (userspace assigns them, at most 64): a name is
 // reserved below a root when both carry the bit, and a writer may bind it when the writer does.
@@ -267,8 +231,7 @@ struct {
 // which refuses re-admission (fail closed).
 struct bin_origin {
 	struct inode_key exe;
-	__u8 tainted;
-	__u8 pad[7];
+	__u64 tainted;
 };
 
 struct {
@@ -737,101 +700,13 @@ static __always_inline int under_guarded_tree(struct inode *inode, struct dentry
 	return 0;
 }
 
-// --- provenance ledger for runtime-generated code (guard_jit_origin) -------
+#include "provenance.h"
 
-// fill_current_image resolves the running image: tgid, mm, and exe inode with its trusted flags. 0
-// if any is unreadable (kernel thread, exiting task); every caller treats that as "no provenance".
-struct proc_image {
-	__u64 mm;
-	struct inode_key exe;
-	__u32 tgid;
-	__u8 flags;
-};
-
-static __always_inline int fill_current_image(struct proc_image *img)
+// jit_claim records the current process's new inode when it runs a whitelisted binary.
+static __always_inline void jit_claim(struct inode *inode, __u32 f_mode)
 {
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	if (!task)
-		return 0;
-	struct mm_struct *mm;
-	bpf_probe_read_kernel(&mm, sizeof(mm), &task->mm);
-	if (!mm)
-		return 0;
-	struct file *exe_file;
-	bpf_probe_read_kernel(&exe_file, sizeof(exe_file), &mm->exe_file);
-	if (!exe_file)
-		return 0;
-	struct inode *exe_inode;
-	bpf_probe_read_kernel(&exe_inode, sizeof(exe_inode), &exe_file->f_inode);
-	if (!fill_inode_key(exe_inode, &img->exe))
-		return 0;
-	img->mm = (__u64)mm;
-	img->tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 *f = bpf_map_lookup_elem(&guard_trusted_files, &img->exe);
-	img->flags = f && !exe_refused(task, &img->exe) ? *f : 0;
-	return 1;
-}
-
-// jit_record_creation claims inode for the CURRENT image. Called only for a certain creation and
-// only by a whitelisted creator, so an attacker's files have no entry, which is why a missing entry
-// safely means "deny".
-static __always_inline void jit_record_creation(struct inode *inode)
-{
-	struct inode_key k = {};
-	if (!fill_inode_key(inode, &k))
-		return;
-	struct proc_image img = {};
-	if (!fill_current_image(&img))
-		return;
-	if (!(img.flags & TRUSTED_BINARY))
-		return;
-	struct jit_origin o = {};
-	o.mm = img.mm;
-	o.exe = img.exe;
-	o.tgid = img.tgid;
-	bpf_map_update_elem(&guard_jit_origin, &k, &o, BPF_ANY);
-}
-
-// jit_taint_foreign_write marks an inode no longer self-produced because something other than the
-// exact creating image opened it for writing. This closes the /proc/<pid>/fd/N route: a same-uid
-// attacker can reach a whitelisted process's memfd via procfs only by opening it, and the open
-// poisons the mapping. Permanent.
-static __always_inline void jit_taint_foreign_write(struct inode *inode)
-{
-	struct inode_key k = {};
-	if (!fill_inode_key(inode, &k))
-		return;
-	struct jit_origin *o = bpf_map_lookup_elem(&guard_jit_origin, &k);
-	if (!o)
-		return;
-	struct proc_image img = {};
-	if (!fill_current_image(&img)) {
-		o->tainted = 1; // unattributable writer: assume the worst
-		return;
-	}
-	if (o->tgid == img.tgid && o->mm == img.mm &&
-	    o->exe.dev == img.exe.dev && o->exe.ino == img.exe.ino)
-		return; // the creator writing its own JIT output
-	o->tainted = 1;
-}
-
-// jit_self_created: inode was created by the image asking to map it and never opened for writing by
-// another thread group. Absent provenance answers no (evicted entries, files predating the daemon,
-// anything never seen created stay denied).
-static __always_inline int jit_self_created(struct inode *inode)
-{
-	struct inode_key k = {};
-	if (!fill_inode_key(inode, &k))
-		return 0;
-	struct jit_origin *o = bpf_map_lookup_elem(&guard_jit_origin, &k);
-	if (!o || o->tainted)
-		return 0;
-	struct proc_image img = {};
-	if (!fill_current_image(&img))
-		return 0;
-	if (o->tgid != img.tgid || o->mm != img.mm)
-		return 0;
-	return o->exe.dev == img.exe.dev && o->exe.ino == img.exe.ino;
+	if (current_exe_flags() & TRUSTED_BINARY)
+		jit_record_creation(inode, f_mode);
 }
 
 static __always_inline struct dentry *path_dentry(void *ctx_path)
@@ -972,15 +847,22 @@ static __always_inline __u64 current_writer_bits(void)
 #define WHY_MOUNTNS 1
 #define WHY_CHROOT 2
 
-// mark_argv marks tgid SUSPECT_ARGV and logs why in place of a rule's word. Nonzero: not marked.
-static __noinline int mark_argv(__u32 tgid, __u32 why)
+static __always_inline int mark_current(__u32 why)
 {
-	__u8 v = SUSPECT_ARGV;
-	int failed = bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY) != 0;
+	struct proc_key k;
+	current_key(&k);
+	return suspect_set(&k, why);
+}
+
+// mark_argv marks the current process SUSPECT_ARGV and logs why in place of a rule's word. Nonzero:
+// not marked.
+static __noinline int mark_argv(__u32 why)
+{
+	int failed = mark_current(SUSPECT_ARGV) != 0;
 	struct trust_event *e = bpf_ringbuf_reserve(&trust_rb, sizeof(*e), 0);
 	if (!e)
 		return failed;
-	e->pid = tgid;
+	e->pid = bpf_get_current_pid_tgid() >> 32;
 	e->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
 	e->kind = TRUST_ARGV_MATCH;
 	bpf_get_current_comm(e->comm, sizeof(e->comm));
@@ -1070,7 +952,6 @@ static __always_inline int own_mounts(struct inode_key *exe)
 // Global helpers: verified once (1M-insn budget).
 __noinline int trust_suspect(void)
 {
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
 	if (code_suspect())
 		return 1;
 	if (!foreign_mounts())
@@ -1081,7 +962,7 @@ __noinline int trust_suspect(void)
 	__u8 *f = bpf_map_lookup_elem(&guard_trusted_files, &k);
 	if (!f || !(*f & TRUSTED_BINARY) || own_mounts(&k))
 		return 0;
-	mark_argv(tgid, WHY_MOUNTNS);
+	mark_argv(WHY_MOUNTNS);
 	return 1;
 }
 
@@ -1302,14 +1183,10 @@ static __always_inline int deny_plant(struct dentry *dentry)
 
 static __always_inline int mark_code_suspect(void)
 {
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 *cur = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (cur && *cur != SUSPECT_UNJUDGED)
+	__u32 why = suspect_of((struct task_struct *)bpf_get_current_task());
+	if (why && why != SUSPECT_UNJUDGED)
 		return 0; // already marked; a launch mark keeps its reason
-	__u8 v = SUSPECT_PRELOAD;
-	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
-		return -EPERM;
-	return 0;
+	return mark_current(SUSPECT_PRELOAD) ? -EPERM : 0;
 }
 
 #define ROOT_SECRET 1 // whitelist-mode: holds secrets
@@ -1358,9 +1235,9 @@ __noinline int trust_suspect_denied(__u64 dir, int change)
 	struct dentry *dentry = (struct dentry *)dir;
 	if (!trust_suspect())
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 *mark = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	__u8 why = mark ? *mark : SUSPECT_ARGV; // trust_suspect's own mark, not recorded
+	__u32 why = suspect_of((struct task_struct *)bpf_get_current_task());
+	if (!why)
+		why = SUSPECT_ARGV; // trust_suspect's own mark, not recorded
 	__u32 kind = why == SUSPECT_LAUNCH ? TRUST_LAUNCH : why == SUSPECT_ARGV ? TRUST_ARGV :
 		     why == SUSPECT_BUNFIG ? TRUST_BUNFIG : why == SUSPECT_PROFILE ? TRUST_PROFILE :
 		     why == SUSPECT_UNJUDGED ? TRUST_UNJUDGED : TRUST_SUSPECT;
@@ -1410,9 +1287,7 @@ static __noinline int trust_profile_anchor(struct dentry *dir, struct dentry *de
 	struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
 	if (!as || !(as->flags & ARGV_ANCHORED))
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 *cur = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (cur && *cur == SUSPECT_PROFILE)
+	if (suspect_of((struct task_struct *)bpf_get_current_task()) == SUSPECT_PROFILE)
 		return 0;
 	const unsigned char *name = NULL;
 	__u32 n = 0;
@@ -1427,8 +1302,7 @@ static __noinline int trust_profile_anchor(struct dentry *dir, struct dentry *de
 		return 0;
 	if (guarded_root_kind(dir) == ROOT_SECRET)
 		return 0;
-	__u8 v = SUSPECT_PROFILE;
-	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+	if (mark_current(SUSPECT_PROFILE))
 		return 1;
 	emit(dentry, TRUST_PROFILE_MARK);
 	return 0;
@@ -1451,7 +1325,8 @@ int trust_mmap(unsigned long long *ctx)
 
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
-	if (mappable_flags(inode) & (TRUSTED_LIB | TRUSTED_BINARY))
+	// Never TRUSTED_BINARY: that flag is given by path, also to a file the ledger refused.
+	if (mappable_flags(inode) & TRUSTED_LIB)
 		return 0; // explicitly trusted
 	struct inode *exe = current_exe_inode();
 	if (inode == exe)
@@ -1523,7 +1398,7 @@ static __always_inline int deny_if_protected(struct inode *inode, struct dentry 
 // origin_record claims a just-created inode for the current exe when it is an updater. Any other
 // creator (a code-suspect updater too) drops the row: it can only be a previous inode's whose number
 // this one reuses.
-static __always_inline void origin_record(struct inode *inode)
+static __always_inline void origin_record(struct inode *inode, __u32 f_mode)
 {
 	struct inode_key k = {};
 	struct bin_origin o = {};
@@ -1534,6 +1409,9 @@ static __always_inline void origin_record(struct inode *inode)
 		return;
 	}
 	bpf_map_update_elem(&guard_bin_origin, &k, &o, BPF_ANY);
+	struct bin_origin *row = bpf_map_lookup_elem(&guard_bin_origin, &k);
+	if (row && foreign_writer(inode, f_mode, &row->tainted))
+		row->tainted = 1;
 }
 
 // origin_taint_foreign: any other exe, or a code-suspect process of the updater's, opening or
@@ -1549,7 +1427,9 @@ static __always_inline void origin_taint_foreign(struct inode *inode)
 	struct inode_key ek = {};
 	if (!trust_suspect() && current_exe_key(&ek) && ek.dev == o->exe.dev && ek.ino == o->exe.ino)
 		return;
-	o->tainted = 1;
+	// Full barrier: this open then looks for the row protecting an admitted binary, whose writer reads
+	// tainted again after it (TrustGuard.AllowReplacement).
+	__sync_val_compare_and_swap(&o->tainted, 0, 1);
 }
 
 SEC("lsm/path_unlink")
@@ -1642,11 +1522,12 @@ int trust_file_open(unsigned long long *ctx)
 	__u32 f_flags = 0;
 	bpf_probe_read_kernel(&f_flags, sizeof(f_flags), &file->f_flags);
 	if ((f_flags & __O_TMPFILE) || ((f_flags & O_CREAT) && (f_flags & O_EXCL)))
-		jit_record_creation(inode); // no-op unless the creator is whitelisted
+		jit_claim(inode, f_mode);
 	if ((f_flags & __O_TMPFILE) || (f_mode & FMODE_CREATED))
-		origin_record(inode); // no-op unless the creator is an updater
+		origin_record(inode, f_mode); // no-op unless the creator is an updater
 	if (f_mode & FMODE_WRITE) {
-		jit_taint_foreign_write(inode);
+		if (jit_foreign_write(inode, SUSPECT_PRELOAD))
+			return -EPERM;
 		origin_taint_foreign(inode);
 	}
 
@@ -1754,7 +1635,7 @@ int trust_memfd_alloc(unsigned long long *ctx)
 		return 0;
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
-	jit_record_creation(inode); // no-op unless the creator is whitelisted
+	jit_claim(inode, 0);
 	return 0;
 }
 
@@ -1778,28 +1659,27 @@ int trust_path_truncate(unsigned long long *ctx)
 	return 0;
 }
 
-// Code-suspect lifecycle (trust_code_suspect), and trust_env_dials'. Fork: the child shares the
-// mapped code and the env. At sched_process_fork, not task_alloc: the child's tgid is assigned after
-// security_task_alloc. A child whose dial can't be copied is marked instead.
+// Code-suspect lifecycle (trust_code_suspect), and trust_env_dials'. Fork (proc_state.h): the child
+// shares the mapped code and the env. A child whose dial can't be copied is marked instead.
+SEC("lsm/task_alloc")
+int trust_task_alloc(unsigned long long *ctx)
+{
+	return suspect_task_alloc((struct task_struct *)ctx[0], ctx[1]);
+}
+
 SEC("tp_btf/sched_process_fork")
 int trust_sched_process_fork(unsigned long long *ctx)
 {
 	struct task_struct *parent = (struct task_struct *)ctx[0];
 	struct task_struct *child = (struct task_struct *)ctx[1];
-	if (!parent || !child)
-		return 0;
-	__u32 ptgid = 0, ctgid = 0;
-	bpf_probe_read_kernel(&ptgid, sizeof(ptgid), &parent->tgid);
-	bpf_probe_read_kernel(&ctgid, sizeof(ctgid), &child->tgid);
-	__u8 v = 0;
-	struct agent_path *dial = bpf_map_lookup_elem(&trust_env_dials, &ptgid);
-	if (dial && ctgid != ptgid && bpf_map_update_elem(&trust_env_dials, &ctgid, dial, BPF_ANY))
-		v = SUSPECT_ARGV;
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &ptgid);
-	if (why)
-		v = *why;
-	if (v)
-		bpf_map_update_elem(&trust_code_suspect, &ctgid, &v, BPF_ANY);
+	if (parent && child && !is_kthread(parent))
+		suspect_fork(parent, child);
+	return 0;
+}
+
+static long note_file_sb(struct bpf_map *map, struct inode_key *k, __u8 *flags, __u64 *sbdev)
+{
+	exe_note_sb_gone(k, *sbdev);
 	return 0;
 }
 
@@ -1831,6 +1711,7 @@ int trust_sb_delete(unsigned long long *ctx)
 			__sync_fetch_and_add(lost, 1);
 	}
 	bpf_map_delete_elem(&guard_vouched_devs, &dev);
+	bpf_for_each_map_elem(&guard_trusted_files, note_file_sb, &dev, 0); // exe_supersede.h
 	return 0;
 }
 
@@ -2150,8 +2031,9 @@ static __noinline int env_dial(struct launch_scan *s)
 	// n == AGENT_PATH_MAX: 63 bytes fit only if the 64th is the string's NUL.
 	if (n <= 0 || (n == AGENT_PATH_MAX && s->buf[(off + AGENT_PATH_MAX - 1) & (LAUNCH_BUF - 1)]))
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	return bpf_map_update_elem(&trust_env_dials, &tgid, &s->dial, BPF_NOEXIST) == 0;
+	struct proc_key k;
+	current_key(&k);
+	return bpf_map_update_elem(&trust_env_dials, &k, &s->dial, BPF_NOEXIST) == 0;
 }
 
 // argv_env judges an env string. ENV_OK is looked up first so the key a match reports is the NAME
@@ -2271,11 +2153,11 @@ static long launch_step(__u64 i, void *ctx)
 	return 0;
 }
 
-static __always_inline void launch_clean(__u32 tgid)
+static __always_inline void launch_clean(void)
 {
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (why && *why == SUSPECT_UNJUDGED) // not a mark trust_mmap made while the image loaded
-		bpf_map_delete_elem(&trust_code_suspect, &tgid);
+	struct proc_key k;
+	current_key(&k);
+	suspect_judged(&k);
 }
 
 // trust_exec_launch judges a whitelisted Node/Electron, Chromium, JVM or Bun runtime's launch: an env var or argv
@@ -2304,15 +2186,12 @@ int trust_exec_launch(unsigned long long *ctx)
 		if (flags & TRUSTED_BINARY)
 			set = bpf_map_lookup_elem(&guard_bin_rules, &k);
 	}
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u8 *prof = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (prof && *prof == SUSPECT_PROFILE)
+	if (suspect_of((struct task_struct *)bpf_get_current_task()) == SUSPECT_PROFILE)
 		return 0; // already marked for life
 	if (flags & TRUSTED_BUNFIG) {
 		// Its preload is any ./bunfig.toml the open reaches (a symlink, a bind mount): no name check
 		// can tell, so the image never reads a secret. Its launch is moot.
-		__u8 v = SUSPECT_BUNFIG;
-		if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+		if (mark_current(SUSPECT_BUNFIG))
 			bpf_send_signal(9); // SIGKILL
 		return 0;
 	}
@@ -2326,7 +2205,7 @@ int trust_exec_launch(unsigned long long *ctx)
 		else if (foreign_root())
 			why = WHY_CHROOT;
 		if (why) {
-			if (mark_argv(tgid, why))
+			if (mark_argv(why))
 				bpf_send_signal(9); // SIGKILL
 			return 0;
 		}
@@ -2336,7 +2215,7 @@ int trust_exec_launch(unsigned long long *ctx)
 	if (!p)
 		return 0;
 	if (!classes && !set) {
-		launch_clean(tgid);
+		launch_clean();
 		return 0;
 	}
 	__u32 z = 0;
@@ -2357,7 +2236,7 @@ int trust_exec_launch(unsigned long long *ctx)
 		struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
 		if (as) {
 			if ((as->flags & ARGV_ROOT_ONLY) && (bpf_get_current_uid_gid() & 0xFFFFFFFF)) {
-				if (mark_argv(tgid, WHY_UID))
+				if (mark_argv(WHY_UID))
 					bpf_send_signal(9); // SIGKILL
 				return 0;
 			}
@@ -2392,11 +2271,10 @@ int trust_exec_launch(unsigned long long *ctx)
 	s = bpf_map_lookup_elem(&trust_launch_scan, &z);
 	int clean = s && ret >= 0 && s->done && !s->risky;
 	if (clean && !s->argv_hit) {
-		launch_clean(tgid);
+		launch_clean();
 		return 0;
 	}
-	__u8 v = clean ? SUSPECT_ARGV : SUSPECT_LAUNCH;
-	if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+	if (mark_current(clean ? SUSPECT_ARGV : SUSPECT_LAUNCH))
 		bpf_send_signal(9); // SIGKILL
 	return 0;
 }
@@ -2410,37 +2288,33 @@ int trust_exec_launch(unsigned long long *ctx)
 SEC("lsm/bprm_committed_creds")
 int trust_bprm_committed(unsigned long long *ctx)
 {
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	bpf_map_delete_elem(&trust_env_dials, &tgid);
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
-	if (why && *why == SUSPECT_PROFILE)
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct proc_key pk;
+	proc_key_of(task, &pk);
+	suspect_settle(task);
+	bpf_map_delete_elem(&trust_env_dials, &pk);
+	if (suspect_of(task) == SUSPECT_PROFILE)
 		return 0;
 	struct inode_key k = {};
 	__u8 *f = current_exe_key(&k) ? bpf_map_lookup_elem(&guard_trusted_files, &k) : NULL;
 	if ((f && (*f & ~TRUSTED_LIB)) || updater_origin()) {
-		__u8 v = SUSPECT_UNJUDGED;
-		if (bpf_map_update_elem(&trust_code_suspect, &tgid, &v, BPF_ANY))
+		__u64 v = SUSPECT_UNJUDGED;
+		if (bpf_map_update_elem(&trust_code_suspect, &pk, &v, BPF_ANY))
 			bpf_send_signal(9); // SIGKILL
 		return 0;
 	}
-	bpf_map_delete_elem(&trust_code_suspect, &tgid);
+	__u64 *why = bpf_map_lookup_elem(&trust_code_suspect, &pk);
+	if (why)
+		*why = 0; // not deleted: a late suspect_settle elsewhere must find it judged
 	return 0;
 }
 
-// Keyed by tgid: clear only when the group leader exits, so a reused pid starts clean.
 SEC("lsm/task_free")
 int trust_task_free(unsigned long long *ctx)
 {
 	struct task_struct *task = (struct task_struct *)ctx[0];
-	if (!task)
-		return 0;
-	__u32 pid = 0, tgid = 0;
-	bpf_probe_read_kernel(&pid, sizeof(pid), &task->pid);
-	bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-	if (pid == tgid) {
-		bpf_map_delete_elem(&trust_code_suspect, &tgid);
-		bpf_map_delete_elem(&trust_env_dials, &tgid);
-	}
+	if (task)
+		suspect_free(task);
 	return 0;
 }
 
@@ -2477,20 +2351,29 @@ int trust_inode_rename(unsigned long long *ctx)
 	return trust_supersede(victim);
 }
 
-// i_nlink 0 only: inode_free_security also fires for live inodes leaving the cache.
 SEC("lsm/inode_free_security")
 int trust_inode_free(unsigned long long *ctx)
 {
 	struct inode *inode = (struct inode *)ctx_ptr(ctx, 0);
-	unsigned int nlink = 1;
 	struct inode_key k = {};
-	if (!inode)
-		return 0;
-	bpf_probe_read_kernel(&nlink, sizeof(nlink), &inode->i_nlink);
-	if (nlink != 0 || !fill_inode_key(inode, &k))
+	if (!inode || !inode_gone(inode) || !fill_inode_key(inode, &k))
 		return 0;
 	// A reused number must not inherit provenance: mknod(S_IFREG) creates without FMODE_CREATED.
 	bpf_map_delete_elem(&guard_bin_origin, &k);
+	bpf_map_delete_elem(&jit_origins, &k);
 	exe_note_freed(&k, bpf_map_lookup_elem(&guard_trusted_files, &k) != NULL);
 	return 0;
+}
+
+// For userspace marking a process that already runs (trust_prior.go).
+SEC("iter/task")
+int trust_procs(struct bpf_iter__task *ctx)
+{
+	return procs_iter(ctx);
+}
+
+SEC("syscall")
+int trust_mark(struct suspect_req *arg)
+{
+	return suspect_request(arg);
 }

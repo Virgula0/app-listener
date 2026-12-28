@@ -132,6 +132,38 @@ need_encryption: false
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
+// Bypass: the ledger refuses a binary replaced while the daemon was stopped, but its path still makes the
+// new inode a trusted file, and a trusted file may be mapped as code: preload it into another program.
+func (s *IntegrationSuite) TestDaemon_Ledger_RefusedBinaryIsNoLibrary() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemd(c)
+
+	const app = "/opt/userapp/reader"
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/lib_probe.so"), "/exploits/lib_probe.so", 0o755),
+		"copy lib_probe.so")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener /opt/userapp && printf '" + ledgerMarker +
+		"' > /protected/secret && cp /usr/bin/dash " + app + " && chown -R 65534 /opt/userapp /exploits 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	config := "[watch /protected]\nneed_encryption: false\n/usr/bin/bash\n" + app
+	s.startDaemon(c, config)
+	loaded, out := s.preload(c, "/usr/bin/bash", "/exploits/lib_probe.so")
+	s.Require().Falsef(loaded, "control: an unlisted library must not load: %s", out)
+
+	s.restartUnconfirmed(c, config, func() {
+		code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "sh -c 'cp /exploits/lib_probe.so " + app + ".new && mv -f " +
+			app + ".new " + app + "' 2>&1"})
+		s.Require().Equalf(0, code, "fixture: replacing while stopped: %s", out)
+	})
+	s.Require().NotEmptyf(s.unconfirmedLine(c, app), "control: the replacement was not refused; daemon log:\n%s", s.readDaemonLog(c))
+	loaded, out = s.preload(c, "/usr/bin/bash", app)
+	s.Require().Falsef(loaded, "a file the ledger refused loaded into a whitelisted binary: %s\ndaemon log:\n%s", out,
+		s.readDaemonLog(c))
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
 // A version the updater installed while the daemon ran is recorded and admitted again after a
 // restart; a catalog glob match created while it was stopped is refused at the startup refresh,
 // though its bytes are the client's own, until confirmed.

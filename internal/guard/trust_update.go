@@ -103,6 +103,12 @@ func (t *TrustGuard) AllowReplacement(path string, f *os.File, old, newKey Guard
 			log.Warnf("trust guard: replacement of %s not re-admitted: %v", path, err)
 			return false
 		}
+		// Again, now that the rows refuse a foreign write-open: one since the check above holds its fd.
+		if !t.updaterCreated(path, old, nk) {
+			t.dropRows(nk)
+			log.Warnf("trust guard: replacement of %s not re-admitted: written by another program meanwhile", path)
+			return false
+		}
 		return true
 	}
 	if !t.systemFile(path, f, newKey) {
@@ -199,12 +205,7 @@ func (t *TrustGuard) adoptRows(old, newKey GuardTrustInodeKey, runtime uint8) er
 		return errors.New("old inode is not a trusted binary")
 	}
 	bitMaps := t.trustBitMaps()
-	rollback := func() {
-		_ = t.objs.GuardTrustedFiles.Delete(newKey)
-		for _, m := range bitMaps {
-			_ = m.Delete(newKey)
-		}
-	}
+	rollback := func() { t.dropRows(newKey) }
 	// Bit rows before the TRUSTED flag: a flagged inode with no owner row is already fail-closed.
 	for i, m := range bitMaps {
 		if !r.has[i] {
@@ -220,6 +221,13 @@ func (t *TrustGuard) adoptRows(old, newKey GuardTrustInodeKey, runtime uint8) er
 		return fmt.Errorf("trusting the new inode: %w", err)
 	}
 	return nil
+}
+
+func (t *TrustGuard) dropRows(k GuardTrustInodeKey) {
+	_ = t.objs.GuardTrustedFiles.Delete(k)
+	for _, m := range t.trustBitMaps() {
+		_ = m.Delete(k)
+	}
 }
 
 // ReplacementCheck approves admitting newKey, the inode f holds, at a whitelisted path whose

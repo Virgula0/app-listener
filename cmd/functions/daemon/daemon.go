@@ -344,7 +344,7 @@ func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cat *instal
 	services := &serviceSync{}
 	services.setConfig(cat, cfg)
 	var refresher *catalogRefresher
-	rl := &reloader{d: d, configPath: configPath, vault: vault, pin: pin, control: control, trust: trust,
+	rl := &reloader{d: d, configPath: configPath, vault: vault, pin: pin, control: control, trust: trust, running: cfg,
 		reloaded: func(cat *install.Catalog, next *daemonconfig.Config) {
 			if refresher != nil {
 				refresher.setConfig(cat, next)

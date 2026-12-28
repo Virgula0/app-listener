@@ -58,5 +58,5 @@ func (g *Guard) unchangedPerShared(binPath string, now time.Time) bool {
 	g.mu.Lock()
 	deployed, ok := g.deployed[id.canonical]
 	g.mu.Unlock()
-	return ok && deployed.Real() == id.key
+	return ok && deployed.Real() == id.key && !exeGone(id.key)
 }

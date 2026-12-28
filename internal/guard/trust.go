@@ -164,6 +164,16 @@ func (t *TrustGuard) recordHostRoot() error {
 // where no binary is trusted — during that window the library allowlist and binary write-protection
 // would enforce nothing (SIGHUP is the normal way the whitelist changes; see trustManager.reload).
 func (t *TrustGuard) SetTrusted(binaries, libs []string) error {
+	return t.setTrusted(binaries, libs, false)
+}
+
+// SetTrustedBinaries is SetTrusted for the binaries only: the trusted libraries stay the inodes they are.
+// For a config that may yet be refused: looked up again, a library's path can name a file the user swapped in.
+func (t *TrustGuard) SetTrustedBinaries(binaries []string) error {
+	return t.setTrusted(binaries, nil, true)
+}
+
+func (t *TrustGuard) setTrusted(binaries, libs []string, keepLibs bool) error {
 	flags := make(map[GuardInodeKey]uint8)
 	add := func(path string, flag uint8) {
 		dev, ino, err := ebpf.StatConfined(path)
@@ -171,7 +181,9 @@ func (t *TrustGuard) SetTrusted(binaries, libs []string) error {
 			log.Warnf("trust guard: skipping unresolvable %s: %v", path, err)
 			return
 		}
-		flags[GuardInodeKey{Dev: dev, Ino: ino}] |= flag
+		k := GuardInodeKey{Dev: dev, Ino: ino}
+		noteSubvolumeOf(path, k)
+		flags[k] |= flag
 	}
 	rules, err := t.trustBinaries(binaries, flags)
 	if err != nil {
@@ -190,15 +202,29 @@ func (t *TrustGuard) SetTrusted(binaries, libs []string) error {
 	for k := range flags {
 		configured[k] = true
 	}
+	if keepLibs {
+		if err := t.keepLibraries(flags); err != nil {
+			return fmt.Errorf("keeping trusted libraries: %w", err)
+		}
+	}
 	if err := t.keepLive(flags); err != nil {
 		return fmt.Errorf("keeping live trusted files: %w", err)
 	}
 	if err := t.syncLaunchRows(rules, flags, configured); err != nil {
 		return err
 	}
+	var gained []GuardInodeKey
+	for k := range flags {
+		var was uint8
+		if t.objs.GuardTrustedFiles.Lookup(k, &was) != nil {
+			gained = append(gained, k)
+		}
+	}
 	if err := syncMap(t.objs.GuardTrustedFiles, flags); err != nil {
 		return fmt.Errorf("syncing trusted files: %w", err)
 	}
+	forgetHashes(gained)
+	blockHeldOpen(binaries)
 	log.Infof("trust guard: %d trusted inode(s) loaded (%d binaries, %d libraries requested)",
 		len(flags), len(binaries), len(libs))
 	return nil
@@ -262,6 +288,18 @@ func (t *TrustGuard) keepLive(flags map[GuardInodeKey]uint8) error {
 		}
 		if mark, ok := supersededMark(k); (ok && mark.Freed == 0) || (!ok && sharedEngine.admitsExe(k)) {
 			flags[k] = f
+		}
+	}
+	return it.Err()
+}
+
+func (t *TrustGuard) keepLibraries(flags map[GuardInodeKey]uint8) error {
+	var k GuardInodeKey
+	var f uint8
+	it := t.objs.GuardTrustedFiles.Iterate()
+	for it.Next(&k, &f) {
+		if f&trustedLib != 0 {
+			flags[k] |= trustedLib
 		}
 	}
 	return it.Err()
@@ -455,7 +493,8 @@ func (t *TrustGuard) hooks() []trustHook {
 		// marks; without them marks go stale. Required together with the fork tracepoint
 		// (attachSuspectFork), or a suspect process's children would escape the mark.
 		{t.objs.TrustBprmCommitted, hookBprmCommitted, true},
-		{t.objs.TrustTaskFree, "task_free", true},
+		{t.objs.TrustTaskAlloc, hookTaskAlloc, true}, // before the tracepoint: see proc_state.h
+		{t.objs.TrustTaskFree, hookTaskFree, true},
 		// Superseded keys for trusted libraries (exe_supersede.h): without them a freed library's
 		// number, reused by any file, would stay TRUSTED_LIB.
 		{t.objs.TrustInodeUnlink, hookInodeUnlink, true},

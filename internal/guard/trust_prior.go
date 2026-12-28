@@ -74,7 +74,16 @@ func (t *TrustGuard) RefusePrior(p *PriorLaunches) error {
 		}
 		log.Warnf("trust guard: pid %d ran %s before it was whitelisted: it is refused every protected file until it "+
 			"is restarted", pid, logging.SanitizeText(path))
-		return t.objs.TrustCodeSuspect.Put(pid, uint8(suspectPreload))
+		procs, err := VisibleProcs(t.objs.TrustProcs)
+		if err != nil {
+			return err
+		}
+		for _, r := range procs {
+			if r.NSPid == pid {
+				return MarkSuspect(t.objs.TrustMark, r, suspectPreload)
+			}
+		}
+		return nil // exited: a later look finds whatever it left behind
 	})
 }
 

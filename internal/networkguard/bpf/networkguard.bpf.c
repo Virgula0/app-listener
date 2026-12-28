@@ -61,6 +61,7 @@ struct inode_key {
 #include "exe_supersede.h"
 #pragma clang diagnostic pop
 #include "prctl_gate.h"
+#include "procs_iter.h"
 
 // net_guard_event.reason. A suspect process's reason is its trust_code_suspect value.
 #define NETG_REASON_CODE SUSPECT_PRELOAD // mapped code its exe doesn't vouch for, or traced at start
@@ -186,13 +187,11 @@ static __always_inline void suspect_lost(void)
 // (exe_supersede.h). 0 = admitted.
 static __noinline __u32 admit_refusal(struct task_struct *task, struct inode_key *exe)
 {
-	__u32 tgid = 0;
 	if (!task)
 		return NETG_REASON_CODE;
-	bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &tgid);
+	__u32 why = suspect_of(task);
 	if (why)
-		return *why ? *why : NETG_REASON_CODE;
+		return why;
 	__u32 z = 0;
 	__u64 *lost = bpf_map_lookup_elem(&netg_suspect_lost, &z);
 	if (!lost || *lost)
@@ -698,30 +697,65 @@ int netg_exec_applet(unsigned long long *ctx)
 	return 0;
 }
 
-// Process lifecycle of the exec stamps (exe_supersede.h, mc_tag.h) and the code-suspect mark. Fork:
-// the child runs the parent's image and shares its mapped code. At sched_process_fork, not
-// task_alloc: the child's tgid is assigned after security_task_alloc.
+// Process lifecycle of the exec stamps and the code-suspect mark (proc_state.h), and of mc_tag.h's
+// stamps. Fork: the child runs the parent's image and shares its mapped code. A skipped tracepoint
+// leaves a multicall's child MC_TAG_NONE, which no row admits.
+static __always_inline int net_settle(struct task_struct *task)
+{
+	__u64 ptr = (__u64)task_leader(task);
+	struct stamp_pend *p = bpf_map_lookup_elem(&stamp_pending, &ptr);
+	if (p) {
+		struct proc_key k;
+		proc_key_of(task, &k);
+		if (stamp_settle_row(p, &k))
+			return -1;
+		bpf_map_delete_elem(&stamp_pending, &ptr);
+	}
+	return 0;
+}
+
+static __always_inline int net_snapshot(struct task_struct *parent, __u64 child)
+{
+	struct stamp_pend p = {};
+	stamp_snapshot(parent, child, &p);
+	return bpf_map_update_elem(&stamp_pending, &child, &p, BPF_ANY);
+}
+
+SEC("lsm/task_alloc")
+int netg_task_alloc(unsigned long long *ctx)
+{
+	__u64 child = ctx[0];
+	struct task_struct *cur = (struct task_struct *)bpf_get_current_task();
+	int ret = suspect_task_alloc((struct task_struct *)child, ctx[1]);
+	if (ret)
+		return -EAGAIN;
+	if (is_kthread(cur)) {
+		bpf_map_delete_elem(&stamp_pending, &child);
+		return 0;
+	}
+	int unsettled = net_settle(cur);
+	if (ctx[1] & CLONE_THREAD)
+		return unsettled ? -EAGAIN : 0;
+	return net_snapshot(cur, child) ? -EAGAIN : 0;
+}
+
 SEC("tp_btf/sched_process_fork")
 int netg_sched_fork(unsigned long long *ctx)
 {
 	struct task_struct *parent = (struct task_struct *)ctx[0];
 	struct task_struct *child = (struct task_struct *)ctx[1];
-	if (!parent || !child)
+	if (!parent || !child || !leads(child) || is_kthread(parent))
 		return 0;
 	mc_stamp_fork(parent, child);
-	exe_stamp_fork(parent, child);
-	__u32 ptgid = 0, ctgid = 0;
-	bpf_probe_read_kernel(&ptgid, sizeof(ptgid), &parent->tgid);
-	bpf_probe_read_kernel(&ctgid, sizeof(ctgid), &child->tgid);
-	if (ptgid == ctgid)
-		return 0;
-	__u8 *why = bpf_map_lookup_elem(&trust_code_suspect, &ptgid);
-	if (!why) {
-		bpf_map_delete_elem(&trust_code_suspect, &ctgid); // a reused pid's leftover
-		return 0;
+	__u64 ptr = (__u64)child;
+	// No snapshot: forked while task_alloc wasn't attached.
+	if (!bpf_map_lookup_elem(&stamp_pending, &ptr) && net_snapshot(parent, ptr)) {
+		struct proc_key k;
+		proc_key_of(child, &k);
+		exe_stamp_lost(&k);
 	}
-	__u8 v = *why;
-	if (bpf_map_update_elem(&trust_code_suspect, &ctgid, &v, BPF_ANY))
+	net_settle(child);
+	if (suspect_fork(parent, child) && !bpf_map_lookup_elem(&suspect_pending, &ptr))
 		suspect_lost();
 	return 0;
 }
@@ -732,15 +766,15 @@ int netg_task_free(unsigned long long *ctx)
 	struct task_struct *task = (struct task_struct *)ctx[0];
 	if (!task)
 		return 0;
-	// Keyed on tgid: drop only when the GROUP LEADER exits (task_free fires per thread).
-	__u32 pid = 0, tgid = 0;
-	bpf_probe_read_kernel(&pid, sizeof(pid), &task->pid);
-	bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-	if (pid != tgid)
+	suspect_free(task);
+	__u64 ptr = (__u64)task;
+	bpf_map_delete_elem(&stamp_pending, &ptr);
+	if (!leads(task)) // threads and failed forks: the process lives on
 		return 0;
-	mc_stamp_free(task, tgid);
-	exe_stamp_free(task, tgid);
-	bpf_map_delete_elem(&trust_code_suspect, &tgid);
+	struct proc_key k;
+	proc_key_of(task, &k);
+	bpf_map_delete_elem(&exe_stamps, &k);
+	mc_stamp_free(task, k.tgid);
 	return 0;
 }
 
@@ -753,34 +787,29 @@ int netg_task_prctl(unsigned long long *ctx)
 }
 
 // Exec replaces every mapping. Runs before the new image's segments and libraries are mapped, so
-// those are judged afresh (netg_mmap_file), and stamps the exec for exe_refused.
+// those are judged afresh (netg_mmap_file), and stamps the exec for exe_refused. The tracepoints that
+// follow can be skipped (proc_state.h): a protected image starts SUSPECT_UNJUDGED until netg_exec_env
+// finds its launch clean, and a multicall loses the applet its last exec attested.
 SEC("lsm/bprm_committed_creds")
 int netg_bprm_committed(unsigned long long *ctx)
 {
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	__u64 ptr = (__u64)task_leader(task);
 	exe_stamp_exec();
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	bpf_map_delete_elem(&trust_code_suspect, &tgid);
+	bpf_map_delete_elem(&stamp_pending, &ptr);
+	struct proc_key k;
+	proc_key_of(task, &k);
+	__u32 tgid = k.tgid;
+	bpf_map_delete_elem(&mc_exe_stamps, &tgid);
+	__u64 v = task_protected(task) ? SUSPECT_UNJUDGED : 0;
+	if ((v || bpf_map_lookup_elem(&trust_code_suspect, &k)) &&
+	    bpf_map_update_elem(&trust_code_suspect, &k, &v, BPF_ANY))
+		bpf_send_signal(9); // SIGKILL: unmarkable, and this hook can't refuse the exec
+	bpf_map_delete_elem(&suspect_pending, &ptr); // last: an outside reader then finds the row above
 	return 0;
 }
 
-// Runtime-generated code (GPU driver JIT into a memfd/O_TMPFILE/mkstemp file it maps executable):
-// trusted only for the very image that created the inode while no other thread group has opened it
-// for writing, as the trust guard's guard_jit_origin. Recorded only for a protected creator. A
-// foreign write-open also marks the creator code-suspect: its existing mapping would run the new
-// bytes. LRU: an evicted entry is no provenance, which judges the mapping untrusted.
-struct jit_origin {
-	__u64 mm;
-	struct inode_key exe;
-	__u32 tgid;
-	__u8 tainted;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct inode_key);
-	__type(value, struct jit_origin);
-} netg_jit_origin SEC(".maps");
+#include "provenance.h"
 
 // Reused inode numbers. A whitelisted key that loses its last link is superseded (exe_supersede.h):
 // only processes exec'd before keep its row. Once the inode is freed its rows go, so the number's
@@ -831,17 +860,15 @@ int netg_inode_free(unsigned long long *ctx)
 	struct inode *inode = (struct inode *)ctx_ptr(ctx, 0);
 	if (!inode)
 		return 0;
-	unsigned int nlink = 1;
-	bpf_probe_read_kernel(&nlink, sizeof(nlink), &inode->i_nlink);
 	struct inode_key k = {};
-	if (nlink != 0 || !fill_inode_key(inode, &k))
+	if (!inode_gone(inode) || !fill_inode_key(inode, &k))
 		return 0;
 	if (net_member(&k)) {
 		bpf_map_delete_elem(&guard_net_exe_actions, &k);
 		bpf_map_delete_elem(&mc_multicall, &k);
 	}
 	bpf_map_delete_elem(&exe_superseded, &k);
-	bpf_map_delete_elem(&netg_jit_origin, &k);
+	bpf_map_delete_elem(&jit_origins, &k);
 	return 0;
 }
 
@@ -893,12 +920,6 @@ struct {
 #define NO_GID 0xffffffff
 #define BPF_IS_ERR_PTR(p) ((unsigned long)(p) > (unsigned long)-4096)
 
-static __always_inline int mark_suspect(__u32 tgid, __u8 why)
-{
-	if (bpf_map_lookup_elem(&trust_code_suspect, &tgid))
-		return 0; // already marked; the first reason stays
-	return bpf_map_update_elem(&trust_code_suspect, &tgid, &why, BPF_ANY) ? -1 : 0;
-}
 
 static __always_inline __u32 inode_uid(struct inode *inode)
 {
@@ -991,70 +1012,10 @@ static __noinline int code_vouched(struct inode *inode, struct dentry *dentry, s
 	return inode_ro_for(inode, uid, gw) && (inode_ro_for(dir, uid, gw) || inode_ro_for(dir, 0, 0));
 }
 
-struct proc_image {
-	__u64 mm;
-	struct inode_key exe;
-	__u32 tgid;
-};
-
-static __always_inline int fill_current_image(struct proc_image *img)
+static __always_inline void jit_claim(struct inode *inode, __u32 f_mode)
 {
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	struct mm_struct *mm = NULL;
-	if (!task)
-		return 0;
-	bpf_probe_read_kernel(&mm, sizeof(mm), &task->mm);
-	if (!mm || !fill_inode_key(exe_inode_of(task), &img->exe))
-		return 0;
-	img->mm = (__u64)mm;
-	img->tgid = bpf_get_current_pid_tgid() >> 32;
-	return 1;
-}
-
-static __always_inline void jit_record_creation(struct inode *inode)
-{
-	struct inode_key k = {};
-	struct proc_image img = {};
-	if (!fill_inode_key(inode, &k) || !fill_current_image(&img))
-		return;
-	if (!task_protected((struct task_struct *)bpf_get_current_task()))
-		return;
-	struct jit_origin o = {};
-	o.mm = img.mm;
-	o.exe = img.exe;
-	o.tgid = img.tgid;
-	bpf_map_update_elem(&netg_jit_origin, &k, &o, BPF_ANY);
-}
-
-// jit_taint_foreign_write: an open for writing by anything but the creating image taints the inode
-// for good and marks the creator (see netg_jit_origin). Nonzero when that mark could not be recorded.
-static __always_inline int jit_taint_foreign_write(struct inode *inode)
-{
-	struct inode_key k = {};
-	if (!fill_inode_key(inode, &k))
-		return 0;
-	struct jit_origin *o = bpf_map_lookup_elem(&netg_jit_origin, &k);
-	if (!o)
-		return 0;
-	struct proc_image img = {};
-	if (fill_current_image(&img) && o->tgid == img.tgid && o->mm == img.mm &&
-	    o->exe.dev == img.exe.dev && o->exe.ino == img.exe.ino)
-		return 0; // the creator writing its own JIT output
-	o->tainted = 1;
-	return mark_suspect(o->tgid, NETG_REASON_CODE);
-}
-
-static __always_inline int jit_self_created(struct inode *inode)
-{
-	struct inode_key k = {};
-	struct proc_image img = {};
-	if (!fill_inode_key(inode, &k))
-		return 0;
-	struct jit_origin *o = bpf_map_lookup_elem(&netg_jit_origin, &k);
-	if (!o || o->tainted || !fill_current_image(&img))
-		return 0;
-	return o->tgid == img.tgid && o->mm == img.mm && o->exe.dev == img.exe.dev &&
-	       o->exe.ino == img.exe.ino;
+	if (task_protected((struct task_struct *)bpf_get_current_task()))
+		jit_record_creation(inode, f_mode);
 }
 
 // judge_code: file is about to be mapped executable in the current process. A protected process
@@ -1067,8 +1028,8 @@ static __noinline int judge_code(struct file *file)
 	struct dentry *dentry = NULL;
 	if (!file || !task_protected(task))
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	if (bpf_map_lookup_elem(&trust_code_suspect, &tgid))
+	__u32 why = suspect_of(task);
+	if (why && why != SUSPECT_UNJUDGED)
 		return 0;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
 	struct inode *exe = exe_inode_of(task);
@@ -1077,7 +1038,9 @@ static __noinline int judge_code(struct file *file)
 	bpf_probe_read_kernel(&dentry, sizeof(dentry), &file->f_path.dentry);
 	if (code_vouched(inode, dentry, exe) || jit_self_created(inode))
 		return 0;
-	return mark_suspect(tgid, NETG_REASON_CODE) ? -EPERM : 0;
+	struct proc_key k;
+	proc_key_of(task, &k);
+	return suspect_set(&k, NETG_REASON_CODE) ? -EPERM : 0;
 }
 
 SEC("lsm/mmap_file")
@@ -1119,8 +1082,8 @@ int netg_file_open(unsigned long long *ctx)
 	bpf_probe_read_kernel(&f_flags, sizeof(f_flags), &file->f_flags);
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
 	if ((f_flags & __O_TMPFILE) == __O_TMPFILE || ((f_flags & O_CREAT) && (f_flags & O_EXCL)))
-		jit_record_creation(inode);
-	if ((f_mode & FMODE_WRITE) && jit_taint_foreign_write(inode))
+		jit_claim(inode, f_mode);
+	if ((f_mode & FMODE_WRITE) && jit_foreign_write(inode, NETG_REASON_CODE))
 		return -EPERM;
 	return 0;
 }
@@ -1136,7 +1099,15 @@ int netg_memfd_alloc(unsigned long long *ctx)
 		return 0;
 	struct inode *inode = NULL;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
-	jit_record_creation(inode);
+	jit_claim(inode, 0);
+	return 0;
+}
+
+// Whitelist mode only (integrityProgs): a blacklist row left on a dead device only blocks.
+static long drop_exe_sb(struct bpf_map *map, struct inode_key *k, __u8 *action, __u64 *sbdev)
+{
+	if (key_on_sb(k, *sbdev))
+		bpf_map_delete_elem(map, k);
 	return 0;
 }
 
@@ -1167,6 +1138,7 @@ int netg_sb_delete(unsigned long long *ctx)
 			__sync_fetch_and_add(lost, 1);
 	}
 	bpf_map_delete_elem(&netg_vouched_devs, &dev);
+	bpf_for_each_map_elem(&guard_net_exe_actions, drop_exe_sb, &dev, 0);
 	return 0;
 }
 
@@ -1247,9 +1219,13 @@ int netg_exec_env(unsigned long long *ctx)
 	s->done = 0;
 	long ret = bpf_loop(ENV_STEPS, env_step, NULL, 0);
 	s = bpf_map_lookup_elem(&netg_env_scan, &z);
-	if (s && ret >= 0 && s->done && !s->risky)
+	struct proc_key k;
+	current_key(&k);
+	if (s && ret >= 0 && s->done && !s->risky) {
+		suspect_judged(&k);
 		return 0;
-	if (mark_suspect(bpf_get_current_pid_tgid() >> 32, NETG_REASON_ENV))
+	}
+	if (suspect_set(&k, NETG_REASON_ENV))
 		bpf_send_signal(9); // SIGKILL: unmarkable, and this hook can't refuse the exec
 	return 0;
 }
@@ -1329,53 +1305,16 @@ int netg_bprm_check(unsigned long long *ctx)
 	return -EPERM;
 }
 
-// Processes older than the hooks are judged from /proc (preexisting.go), which names them by their
-// pid in the reader's pid namespace; the marks key on the kernel's tgid. Inside a pid namespace the
-// two differ and userspace can't see the global one: netg_procs reports both for every thread group
-// the reader's namespace sees.
-struct netg_proc {
-	__u32 nspid;
-	__u32 tgid;
-	__u64 start; // leader start_time: tells a reused tgid from the process a pass already judged
-};
-
-// numbers[] is a flexible array: index it by hand.
-static __always_inline struct upid upid_at(struct pid *p, __u32 level)
-{
-	struct upid up = {};
-	bpf_probe_read_kernel(&up, sizeof(up), (void *)&p->numbers[0] + (__u64)level * sizeof(up));
-	return up;
-}
-
+// Processes older than the hooks are judged from /proc (preexisting.go).
 SEC("iter/task")
 int netg_procs(struct bpf_iter__task *ctx)
 {
-	struct task_struct *task = ctx->task;
-	if (!task)
-		return 0;
-	struct netg_proc r = {};
-	__u32 tid = 0;
-	bpf_probe_read_kernel(&tid, sizeof(tid), &task->pid);
-	bpf_probe_read_kernel(&r.tgid, sizeof(r.tgid), &task->tgid);
-	if (tid != r.tgid)
-		return 0;
-	// The reader's namespace is the one its own pid was allocated in: numbers[level].
-	struct task_struct *me = (struct task_struct *)bpf_get_current_task();
-	struct pid *mine = NULL, *theirs = NULL;
-	bpf_probe_read_kernel(&mine, sizeof(mine), &me->thread_pid);
-	bpf_probe_read_kernel(&theirs, sizeof(theirs), &task->thread_pid);
-	if (!mine || !theirs)
-		return 0;
-	unsigned int lvl = 0, tlvl = 0;
-	bpf_probe_read_kernel(&lvl, sizeof(lvl), &mine->level);
-	bpf_probe_read_kernel(&tlvl, sizeof(tlvl), &theirs->level);
-	if (lvl > 32 || tlvl < lvl) // MAX_PID_NS_LEVEL; a shallower process is outside the namespace
-		return 0;
-	struct upid ns = upid_at(mine, lvl), up = upid_at(theirs, lvl);
-	if (!ns.ns || up.ns != ns.ns)
-		return 0;
-	r.nspid = up.nr;
-	bpf_probe_read_kernel(&r.start, sizeof(r.start), &task->start_time);
-	bpf_seq_write(ctx->meta->seq, &r, sizeof(r));
-	return 0;
+	return procs_iter(ctx);
+}
+
+// netg_mark marks a process for userspace.
+SEC("syscall")
+int netg_mark(struct suspect_req *arg)
+{
+	return suspect_request(arg);
 }

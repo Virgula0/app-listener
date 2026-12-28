@@ -336,7 +336,8 @@ nothing, so the process refuses to start instead.
 - **LSM hooks** (`guard`, `network guard`, `daemon`) — the only kernel mechanism that can
   **deny**. ~30 hooks; `file_open` + `file_permission`, the superseded-key set
   (`inode_unlink`, `inode_rename`, `bprm_committed_creds`, the `sched_process_fork`
-  tracepoint), the `sched_process_exec` tracepoint (`guard_exec_applet`: multicall applet
+  tracepoint), `task_alloc` + `task_free` (what a fork inherits), `sb_delete` (an unmounted filesystem's
+  keys), the `sched_process_exec` tracepoint (`guard_exec_applet`: multicall applet
   identity), and `file_ioctl` + `file_ioctl_compat` (the btrfs copy-ioctl gate; without
   them a snapshot copies a guarded tree unguarded) are mandatory, the rest are best-effort
   (a missing hook logs a warning, enforcement continues). `file_ioctl_compat` (6.8+) is
@@ -347,7 +348,12 @@ nothing, so the process refuses to start instead.
 - **A tracing program (tp_btf, fexit, kprobe) can be skipped**: the kernel drops a run while the same program is
   active on that CPU, and since 7.0 tracepoints are preemptible, so overlapping execs do it (`recursion_misses`).
   An LSM program never is. A decision made in one needs an LSM hook to set the refusing state first
-  (`SUSPECT_UNJUDGED`: `trust_bprm_committed` sets it, `trust_exec_launch` clears it).
+  (`SUSPECT_UNJUDGED`: `trust_bprm_committed` sets it, `trust_exec_launch` clears it; a fork's inheritance is
+  `lsm/task_alloc`'s, `proc_state.h`).
+- **Per-process state is keyed by `proc_key` (start time + tgid)**, never by pid alone, and changed only in the
+  kernel by 64-bit compare-and-swap (32-bit is rejected at `-mcpu=v1`): userspace marks through a syscall program
+  (`guard.MarkSuspect`), since its read-then-write would lose a mark set in between. An LSM program can be
+  preempted by another on the same CPU: a decision never rests on shared per-CPU scratch (`symlink_scans`).
 - **tracepoints / kretprobes, and fexit (else kprobe) on `inet[6]_sendmsg`** (`network monitor`) — TCP/UDP/DNS.
 
 **Identity is the executable's inode, never its name or comm** — renaming or comm-spoofing
@@ -372,7 +378,8 @@ Ordering is `attach → unlock → populate inodes → resolve deferred binaries
 shutdown deprovisions fscrypt keys in passes *while guards still deny*. LSM links are
 pinned under `/sys/fs/bpf` so a `SIGKILL` leaves trees enforced until `ExecStopPost`
 re-locks the vaults. `systemctl reload` (SIGHUP) recomputes every binary's inode identity
-atomically — new guards attach before old ones detach; a broken config keeps the running
+atomically — the new config's trust rules load before its guards admit anything (`reloader.reload`: a launch is
+judged only at exec, and a hash means nothing until writers are refused), new guards attach before old ones detach; a broken config keeps the running
 one. The daemon keeps the catalog current itself (`catalogrefresh.go`/`catalogwatch.go`):
 inotify hints schedule the guards' re-sync (system binaries, admitted live by
 `AllowReplacement`'s system-file rule — only at names root placed, `ebpf.OpenSystemPlaced`:

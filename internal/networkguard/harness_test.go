@@ -36,8 +36,8 @@ func (s *netguardHarness) whitelist(opts ...Option) (*NetGuard, error) {
 	return NewNetGuard(ModeWhitelist, []BinaryEntry{entry}, nil, false, true, opts...)
 }
 
-// No live process: pid_max is at most 2^22. A dead tgid's mark stays until a fork reuses it.
-const deadTgid = uint32(0x7ffffff0)
+// No live process: pid_max is at most 2^22.
+var deadProc = GuardNetProcKey{Tgid: 0x7ffffff0, Start: 1}
 
 // A guard replacing a running one keeps its code-suspect marks: a swap must not clear what /proc
 // can no longer show.
@@ -45,19 +45,19 @@ func (s *netguardHarness) TestSwapInheritsSuspectMarks() {
 	g1, err := s.whitelist()
 	s.Require().NoError(err)
 	defer g1.Stop()
-	s.Require().NoError(g1.objs.TrustCodeSuspect.Put(deadTgid, uint8(reasonEnv)))
+	s.Require().NoError(g1.objs.TrustCodeSuspect.Put(deadProc, uint64(reasonEnv)))
 
 	g2, err := s.whitelist(WithSuspectsFrom(g1))
 	s.Require().NoError(err)
 	defer g2.Stop()
-	var why uint8
-	s.Require().NoError(g2.objs.TrustCodeSuspect.Lookup(deadTgid, &why), "the mark was not carried over")
-	s.Require().Equal(uint8(reasonEnv), why)
+	var why uint64
+	s.Require().NoError(g2.objs.TrustCodeSuspect.Lookup(deadProc, &why), "the mark was not carried over")
+	s.Require().Equal(uint64(reasonEnv), why)
 
 	g3, err := s.whitelist()
 	s.Require().NoError(err)
 	defer g3.Stop()
-	s.Require().True(errors.Is(g3.objs.TrustCodeSuspect.Lookup(deadTgid, &why), cilium.ErrKeyNotExist),
+	s.Require().True(errors.Is(g3.objs.TrustCodeSuspect.Lookup(deadProc, &why), cilium.ErrKeyNotExist),
 		"control: a guard started without WithSuspectsFrom has no mark")
 }
 
