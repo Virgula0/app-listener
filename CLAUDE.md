@@ -266,7 +266,9 @@ site and check each argument's declared type.
   `TestGuardUnitTest` is the older uid-gated form), compile it in `integrationtests/main_test.go`
   (`go test -tags ci -c`, static), and add an `IntegrationSuite` wrapper that runs one subtest.
 - `make test-integration` → builds the C exploit corpus (`make -C integrationtests/exploits`),
-  then `go test ./integrationtests/ -v --count=1 -timeout 60m`. Needs **rootful Docker**;
+  then `go test ./integrationtests/ -v --count=1 -timeout 240m`. Below kernel 7.2.10 the
+  suite can panic the host (CVE-2026-98799, `docs/development.md#tests`): check `uname -r`, and run only
+  single tests there. Needs **rootful Docker**;
   spins privileged testcontainers (`CAP_BPF`, `SYS_ADMIN`, host `/sys/kernel/btf` bind-mounted,
   `APPLISTENER_ASSUME_BPF_LSM=1` set inside because containers have no securityfs). Auto-skips
   when `docker` is not on PATH. It sets `APPLISTENER_BROWSER_TESTS=1` (`TestDaemon_RealBrowserProfiles`

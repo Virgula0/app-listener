@@ -101,6 +101,13 @@ with RAM.
   The tests that replay an attack or train a model are skipped while this host's own daemon collects
   a [forensics](forensics.md) dataset (read from its journal, so run them as a user who may read it):
   each daemon would record the other's processes. Stop the dataset to run them.
+  **Run it on kernel 7.2.10 or later (7.3 included): an older one can panic.** The suite attaches and
+  detaches guards all the time, and on 7.0.11 it crashed the kernel with `Oops: int3` under
+  `bpf_trampoline_*`: a process called an LSM program the kernel had already freed. The trace matches
+  [CVE-2026-98799](https://cveawg.mitre.org/api/cve/CVE-2026-98799), which lists kernels from 5.12 as
+  affected and 7.2.10 and 7.3 as fixed. In a VM, 7.0.11 panicked within 6 minutes in both runs at 8
+  tests in parallel; 7.3.9 did not in two runs of 55 minutes. On an older kernel, run single tests, or
+  the suite in a VM.
   Most containers run no systemd: `integrationtests/fake_systemd` answers on its private socket.
   `TestDaemon_VaultServiceFollowsTheDaemon` boots a real one, with only the units it names.
   Tests run in parallel, up to six at a time or half the CPUs: `APPLISTENER_TEST_PARALLEL=<n>` (or
