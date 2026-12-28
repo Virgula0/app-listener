@@ -165,6 +165,21 @@ func (s *IntegrationSuite) requireCatBlocked(events []guardEvent) {
 		"expected a blocked OPEN or STAT from cat, got %v", events)
 }
 
+// awaitCatBlocked is requireCatBlocked on the events since before, and returns the log: the guard logs
+// a denial after the denied call has returned.
+func (s *IntegrationSuite) awaitCatBlocked(c testcontainers.Container, before string) string {
+	blocked := func(e guardEvent) bool { return e.Comm == "cat" && e.Blocked && (e.Type == "OPEN" || e.Type == "STAT") }
+	log := s.readGuardLog(c)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); log = s.readGuardLog(c) {
+		if slices.ContainsFunc(guardDeltaEvents(before, log), blocked) {
+			return log
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	s.requireCatBlocked(guardDeltaEvents(before, log))
+	return log
+}
+
 // requireNoBlockedEvent: no program, or none of comms if given, was refused that event.
 func (s *IntegrationSuite) requireNoBlockedEvent(events []guardEvent, unexpectedType string, comms ...string) {
 	for _, e := range events {
@@ -220,8 +235,7 @@ func (s *IntegrationSuite) TestGuard_InodeReuse_StaleEntryOutsideTree() {
 
 	// The in-tree positive control must have produced a blocked OPEN event
 	// from cat.
-	logAfter := s.readGuardLog(c)
-	s.requireCatBlocked(guardDeltaEvents(logBefore, logAfter))
+	s.awaitCatBlocked(c, logBefore)
 
 	s.stopGuard(c)
 }
@@ -273,8 +287,7 @@ func (s *IntegrationSuite) TestGuard_InodeReuse_StaleEntryOutsideTree_Deep() {
 
 	// The in-tree positive control must still have produced a blocked OPEN
 	// event from cat.
-	logAfter := s.readGuardLog(c)
-	s.requireCatBlocked(guardDeltaEvents(logBefore, logAfter))
+	s.awaitCatBlocked(c, logBefore)
 
 	s.stopGuard(c)
 }
@@ -392,8 +405,7 @@ func (s *IntegrationSuite) TestGuard_PathUnlinkEvictsInodeImmediately() {
 
 	// The in-tree positive control must still have produced a blocked OPEN
 	// event from cat.
-	logAfter := s.readGuardLog(c)
-	s.requireCatBlocked(guardDeltaEvents(logBefore, logAfter))
+	s.awaitCatBlocked(c, logBefore)
 
 	s.stopGuard(c)
 }
@@ -519,8 +531,7 @@ func (s *IntegrationSuite) TestGuard_PathRmdirEvictsInodeImmediately() {
 	code, out = s.exec(c, []string{"sh", "-c", lookupCmd})
 	s.Require().NotEqualf(0, code, "the removed directory's inode must be evicted from guard_inodes immediately: %s", out)
 
-	logAfter := s.readGuardLog(c)
-	s.requireCatBlocked(guardDeltaEvents(logBefore, logAfter))
+	s.awaitCatBlocked(c, logBefore)
 
 	s.stopGuard(c)
 }

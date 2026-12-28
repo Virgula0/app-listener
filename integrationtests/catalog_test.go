@@ -554,10 +554,13 @@ func (s *IntegrationSuite) TestCatalog_EverySecretScopeProtected() {
 	var script strings.Builder
 	for _, p := range programs {
 		for _, it := range items {
+			// A dead keyring makes every lookup wait D-Bus's 120 s activation timeout.
+			script.WriteString("pgrep -u 1000 gnome-keyring >/dev/null || { echo KEYRING-DIED; cat /tmp/gk.log; exit; }\n")
 			fmt.Fprintf(&script, "printf '%%s\\t' %s %s; %s get probe %s 2>&1 | tr '\\n' ' '; echo\n", shQuote(p), it.tag, shQuote(p), it.tag)
 		}
 	}
 	_, out = user("", script.String())
+	s.Require().NotContains(out, "KEYRING-DIED", "gnome-keyring crashed: nothing was proven")
 	got := map[string]string{}
 	for line := range strings.Lines(out) {
 		if f := strings.SplitN(strings.TrimSpace(line), "\t", 3); len(f) == 3 {

@@ -551,8 +551,7 @@ func (s *IntegrationSuite) TestGuard_Bypass_SymlinkAliasAccess_File() {
 	code, out := s.exec(c, []string{"sh", "-c", "cat /tmp/alias > /dev/null 2>&1"})
 	s.Require().NotEqualf(0, code, "reading the watch root through a pre-existing symlink alias must be denied: %s", out)
 
-	logAfter := s.readGuardLog(c)
-	s.requireCatBlocked(guardDeltaEvents(logBefore, logAfter))
+	s.awaitCatBlocked(c, logBefore)
 
 	s.stopGuard(c)
 }
