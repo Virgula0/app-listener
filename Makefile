@@ -385,9 +385,11 @@ clean-build-cache:
 	rm -rf "$(BUILD_CACHE)"
 .PHONY: clean-build-cache
 
+# Empties build/ whole, test caches and scratch files included; only the tracked .gitkeep stays.
 clean:
-	rm -rf $(OUTPUT_DIR) build/test build/pprof \
-		internal/bpf/vmlinux.h \
+	@mkdir -p build
+	find build -mindepth 1 -maxdepth 1 ! -name .gitkeep -exec rm -rf {} +
+	rm -rf internal/bpf/vmlinux.h \
 		internal/monitor/monitor_bpf.go internal/monitor/embeds/ \
 		internal/guard/guard_bpf.go internal/guard/embeds/ \
 		internal/networkmonitor/networkmonitor_bpf.go internal/networkmonitor/embeds/ \

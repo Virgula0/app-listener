@@ -21,7 +21,7 @@ Contributor-oriented notes (architecture, the BPF verifier budget, test conventi
 | `make catalog-verify` | Check that the embedded catalog is a signed release (CI and every release build run it) |
 | `make vuln` | govulncheck over the module (`GUI=1` scans the GUI build; run `make generate` first) |
 | `make pprof` | Save CPU, heap, allocation and goroutine profiles of a daemon started with `--pprof` |
-| `make clean` | Remove build artifacts |
+| `make clean` | Empty `build/` (binaries, test caches and anything else you left there) and remove the generated eBPF files |
 
 The eBPF is compiled against the build host's BTF, so builds are native only: build arm64 on an
 arm64 host.
