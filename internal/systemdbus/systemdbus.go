@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"golang.org/x/sys/unix"
 )
 
 // The sockets are fixed: DBUS_SYSTEM_BUS_ADDRESS is the caller's to set, and an answer from another
@@ -65,16 +67,50 @@ func helloWithin(ctx context.Context, conn *dbus.Conn) error {
 }
 
 func dialSocket(ctx context.Context, path, uid string) (*dbus.Conn, error) {
-	conn, err := dbus.Dial("unix:path=" + dbus.EscapeBusAddressValue(path))
+	sock, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s: %w", path, err)
 	}
-	auth := func() error { return conn.Auth([]dbus.Auth{dbus.AuthExternal(uid)}) }
+	conn, err := dbus.NewConn(sock)
+	if err != nil {
+		sock.Close()
+		return nil, fmt.Errorf("connecting to %s: %w", path, err)
+	}
+	auth := func() error {
+		if err := conn.Auth([]dbus.Auth{dbus.AuthExternal(uid)}); err != nil {
+			return err
+		}
+		return awaitRead(ctx, sock)
+	}
 	if err := closeOnDone(ctx, conn, auth); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("authenticating to %s: %w", path, err)
 	}
 	return conn, nil
+}
+
+// awaitRead waits until the peer has read all that was sent. systemd leaves a request it reads along
+// with the BEGIN that ends the login in its buffer, unanswered until more arrives.
+func awaitRead(ctx context.Context, sock *net.UnixConn) error {
+	raw, err := sock.SyscallConn()
+	if err != nil {
+		return err
+	}
+	for {
+		var unread int
+		var ioErr error
+		if err := raw.Control(func(fd uintptr) { unread, ioErr = unix.IoctlGetInt(int(fd), unix.SIOCOUTQ) }); err != nil {
+			return err
+		}
+		if ioErr != nil || unread == 0 {
+			return ioErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
 
 // closeOnDone runs f, which takes no context, and closes conn under it once ctx ends.

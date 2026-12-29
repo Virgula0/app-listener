@@ -112,7 +112,7 @@ ExecStart=/bin/sh -c 'echo up >> ` + netLog + `'
 WantedBy=multi-user.target
 EOF
 /usr/local/sbin/app-listener daemon-unit > /etc/systemd/system/app-listener-daemon.service
-printf '[Service]\nEnvironment=APPLISTENER_ASSUME_BPF_LSM=1\n' > /etc/systemd/system/app-listener-daemon.service.d/test.conf
+printf '[Service]\nEnvironment=APPLISTENER_ASSUME_BPF_LSM=1\nStandardError=append:/daemon.log\n' > /etc/systemd/system/app-listener-daemon.service.d/test.conf
 systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.harnessMigrate(c, nordVault)
@@ -121,7 +121,8 @@ systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`}
 
 	journal := func() string {
 		_, out := s.exec(c, []string{"sh", "-c", "journalctl -o cat --no-pager 2>&1 | grep -v 'level=debug' | tail -80; systemctl list-jobs --no-pager; " +
-			"systemctl status --no-pager -n 15 app-listener-daemon nordvpnd nordvpnd-killswitch net; cat " + nordLog})
+			"systemctl status --no-pager -n 15 app-listener-daemon nordvpnd nordvpnd-killswitch net; cat " + nordLog +
+			"; grep -v level=debug /daemon.log | tail -40"})
 		return out
 	}
 	state := func(unit, want string, timeout time.Duration) {

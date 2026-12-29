@@ -73,6 +73,64 @@ func TestUnreachableIsAnError(t *testing.T) {
 	}
 }
 
+// A request systemd reads along with BEGIN stays in its buffer, unanswered.
+func TestNothingIsSentBeforeBeginIsRead(t *testing.T) {
+	serve(t, nil)
+	l, err := net.Listen("unix", privateSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	got := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 4096)
+		reply := ""
+		for {
+			n, err := c.Read(b)
+			if err != nil {
+				return
+			}
+			switch in := string(b[:n]); {
+			case strings.Contains(in, "BEGIN"):
+				got <- in
+				return
+			case strings.Contains(in, "NEGOTIATE_UNIX_FD"):
+				reply = "ERROR\r\n"
+			case strings.Contains(in, "AUTH EXTERNAL"):
+				reply = "OK 0123456789abcdef0123456789abcdef\r\n"
+			case strings.Contains(in, "AUTH"):
+				reply = "REJECTED EXTERNAL\r\n"
+			default:
+				continue
+			}
+			_, _ = c.Write([]byte(reply))
+			if !strings.HasPrefix(reply, "REJECTED") {
+				time.Sleep(200 * time.Millisecond) // a busy systemd
+			}
+		}
+	}()
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- DaemonReload() }()
+	defer func() {
+		if err := <-reloaded; err == nil {
+			t.Error("a reload never answered must not pass")
+		}
+	}()
+	select {
+	case in := <-got:
+		if in != "BEGIN\r\n" {
+			t.Errorf("BEGIN was read together with %d more bytes", len(in)-len("BEGIN\r\n"))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no BEGIN")
+	}
+}
+
 func TestDialGivesUpOnASilentSocket(t *testing.T) {
 	serve(t, nil)
 	l, err := net.Listen("unix", privateSocket)
