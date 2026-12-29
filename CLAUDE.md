@@ -190,6 +190,10 @@ shrinking the ancestor-walk bound from 16 to 4 changed `path_link` by ~1% and no
 else at all. **Look at inlined helper expansions before touching traversal bounds** —
 bounds cost real coverage and, here, bought nothing.
 
+**A tracked scalar that differs per path is the other big one.** `fill_path`'s write offset, kept in a
+local, forked every step of its walk; kept in its scratch map (the verifier forgets a map value) it took
+`path_rename` from 590k to 100k and made 6.1 load.
+
 **Measure, never guess.** Neither object size nor intuition predicts verifier cost (a
 22%-smaller object still blew the budget). `tools/bpfstats` loads each program
 separately, prints the real `processed N insns`, diffs two objects per program, and
@@ -251,9 +255,13 @@ after the decision goes in `rename_allowed`, and nothing below `check_and_emit_a
   it does **not** verify that body once: since kernel 6.7 the verifier re-simulates the
   callback until its state converges. Precisely tracked stack scalars in the callback's
   context may never converge; keep carried state in a per-CPU map and re-look it up inside
-  the callback (see `symlink_scan_step`). It sets the guard's kernel floor at **5.17**.
+  the callback (see `symlink_scan_step`).
   A `bpf_loop` that won't verify is usually *not* why a program is over budget — measure
   before assuming it is, which here was wrong twice.
+- **The kernel floor is 6.1** (5.17 and 5.19 reject `inode_rename`), and CI's oldest runner is 6.17: older
+  verifiers know less, so load a BPF change on a 6.1, 6.8 and 6.12 kernel too (a VM: `bpfstats` as root).
+  Return a verdict through `deny_if` (`verdict.h`): clang folds `x ? -EPERM : 0` to `-(x)`, unbounded
+  before 6.17. They also round each stack frame up to 32 bytes, and miss a mask clang dropped as redundant.
 - `daemon check` is the gate: it loads every guard program into this kernel's verifier.
   Rootless Docker **cannot** load BPF at all (capabilities do not cross the user
   namespace), so verifier work needs host root or rootful Docker.
@@ -349,9 +357,9 @@ nothing, so the process refuses to start instead.
   them a snapshot copies a guarded tree unguarded) are mandatory, the rest are best-effort
   (a missing hook logs a warning, enforcement continues). A stacked filesystem (overlayfs) reaches only the `inode_*`
   hooks, so every name change is judged by one `judge_*` body from its `path_*` hook and again from its `inode_*` one;
-  an exchange runs `inode_rename` twice, in both directions, with no flag. `file_ioctl_compat` (6.8+) is
-  swapped for an inert program on kernels whose BTF lacks `bpf_lsm_file_ioctl_compat`
-  (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
+  an exchange runs `inode_rename` twice, in both directions, with no flag. A hook newer than the
+  floor (`file_ioctl_compat`, the ACL and file-flag ones) goes in `newerHooks` (`guard_spec.go`): swapped for an
+  inert program where the kernel's BTF lacks it (not by version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused
   inode number (`exe_supersede.h`, shared by the guard and trust objects).
 - **The guard and trust programs are verified in parallel** (`loadCollection`): every map is created first and each program

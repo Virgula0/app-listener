@@ -131,6 +131,27 @@ func (s *IntegrationSuite) TestNetworkGuard_Integrity_Ptrace() {
 	s.awaitNetGuardLine(c, 8*time.Second, "NETGUARD|TRACED_EXEC|inject|", "|true|tracer=")
 }
 
+// TestNetworkGuard_Bypass_LaunderedTracer: a tracer that runs a whitelisted program just while its tracee
+// execs another keeps that one's memory afterwards, whatever it runs itself by then.
+func (s *IntegrationSuite) TestNetworkGuard_Bypass_LaunderedTracer() {
+	c := s.netIntegrityContainer()
+	const reader, launcher = netIntDir + "/reader", netIntDir + "/launcher"
+	s.exec(c, []string{"sh", "-c", "printf TRACE-NET-5B1D > /tmp/key"})
+	for _, p := range []string{launderTool, reader, launcher} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/trace_launder"), p, 0o755))
+	}
+	_, out := s.exec(c, []string{launderTool, "launder", "/tmp/key", reader, launcher})
+	s.Require().Contains(out, "LEAKED|TRACE-NET-5B1D", "control: works with no guard")
+
+	s.startNetworkGuardStd(c, "-w", guardBinaryFlag(reader), "-w", guardBinaryFlag(launcher))
+	defer s.stopNetGuard(c)
+	_, out = s.exec(c, []string{launderTool, "launder", "/tmp/key", reader, launcher})
+	s.Require().NotContains(out, "LEAKED|", "a laundered tracer reads a whitelisted process")
+	s.Require().Contains(out, "READER_EXEC|Operation not permitted")
+	s.Require().Contains(out, "LAUNCHER_EXEC|Operation not permitted", "a whitelisted tracer took its tracee along")
+	s.awaitNetGuardLine(c, 8*time.Second, "NETGUARD|TRACED_EXEC|", "|true|tracer=")
+}
+
 // TestNetworkGuard_Integrity_PreexistingProcesses: a whitelisted process started before the guard,
 // with LD_PRELOAD, is judged from /proc at start and refused; a clean one keeps its access.
 func (s *IntegrationSuite) TestNetworkGuard_Integrity_PreexistingProcesses() {

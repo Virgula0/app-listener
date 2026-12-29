@@ -98,7 +98,7 @@ A binary line whitelists one program: `<binary> [EVENT[,EVENT...]]`.
 | Event | Allows |
 |---|---|
 | `OPEN` | opening a file or directory; executing a program stored in the tree |
-| `READ` | reading, listing a directory, `splice`/`sendfile`/`copy_file_range` out of a file |
+| `READ` | reading, listing a directory, watching it or a file with `inotify` or `fanotify`, `splice`/`sendfile`/`copy_file_range` out of a file |
 | `WRITE` | writing, truncating an open file, copying into a file |
 | `MMAP` | mapping a file into memory |
 | `DELETE` | removing a file or directory, including the guarded directory itself once it is empty |
@@ -107,8 +107,8 @@ A binary line whitelists one program: `<binary> [EVENT[,EVENT...]]`.
 | `HARDLINK` | creating a hard link into, inside or out of the tree |
 | `MKDIR` | creating a directory |
 | `MKNOD` | creating a file, FIFO or socket; on a port, listening on it |
-| `ATTR` | `chmod`, `chown`, timestamps, truncating by path, setting or removing extended attributes |
-| `STAT` | `stat`, `readlink`, reading or listing extended attributes |
+| `ATTR` | `chmod`, `chown`, timestamps, truncating by path, setting or removing extended attributes and ACLs, changing file flags with `file_setattr` |
+| `STAT` | `stat`, `readlink`, reading or listing extended attributes, reading ACLs, `file_getattr` |
 | `CONNECT` | connecting, sending or receiving on a unix socket bound inside the tree; on a port, connecting to it |
 
 Which events a section takes: `[watch]` all of them, `[port]` `CONNECT` and `MKNOD`, `[secret]`

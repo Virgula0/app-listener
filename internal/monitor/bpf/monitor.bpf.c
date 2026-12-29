@@ -72,6 +72,12 @@ enum probe_id {
 	PROBE_VFS_RENAME_VICTIM,
 	// vfs_open inside do_handle_open (fexit_vfs_open).
 	PROBE_OPEN_BY_HANDLE_AT,
+	PROBE_SECURITY_INODE_SET_ACL,
+	PROBE_SECURITY_INODE_GET_ACL,
+	PROBE_SECURITY_INODE_REMOVE_ACL,
+	PROBE_SECURITY_INODE_FILE_GETATTR,
+	PROBE_SECURITY_INODE_FILE_SETATTR,
+	PROBE_SECURITY_PATH_NOTIFY,
 };
 
 struct event {
@@ -769,6 +775,7 @@ int trace_security_file_mprotect(struct pt_regs *ctx)
 // opens and regular-file mknod (vfs_mknod sees only devices/FIFOs/sockets). file_permission:
 // writev, pwritev, splice/sendfile/copy_file_range destinations. file_truncate: ftruncate and
 // O_TRUNC opens, which the guard judges as WRITE. inode_getxattr/listxattr: judged as STAT.
+// inode_*_acl, inode_file_[gs]etattr: STAT to read, ATTR to change. path_notify: READ.
 #define MON_MAY_WRITE 0x2
 
 static __always_inline int emit_dentry(__u32 type, struct dentry *dentry, __u32 probe)
@@ -812,6 +819,46 @@ SEC("kprobe/security_inode_listxattr")
 int trace_security_inode_listxattr(struct pt_regs *ctx)
 {
 	return emit_dentry(EVENT_STAT, (struct dentry *)PT_REGS_PARM1(ctx), PROBE_SECURITY_INODE_LISTXATTR);
+}
+
+SEC("kprobe/security_inode_set_acl")
+int trace_security_inode_set_acl(struct pt_regs *ctx)
+{
+	return emit_dentry(EVENT_ATTR, (struct dentry *)PT_REGS_PARM2(ctx), PROBE_SECURITY_INODE_SET_ACL);
+}
+
+SEC("kprobe/security_inode_get_acl")
+int trace_security_inode_get_acl(struct pt_regs *ctx)
+{
+	return emit_dentry(EVENT_STAT, (struct dentry *)PT_REGS_PARM2(ctx), PROBE_SECURITY_INODE_GET_ACL);
+}
+
+SEC("kprobe/security_inode_remove_acl")
+int trace_security_inode_remove_acl(struct pt_regs *ctx)
+{
+	return emit_dentry(EVENT_ATTR, (struct dentry *)PT_REGS_PARM2(ctx), PROBE_SECURITY_INODE_REMOVE_ACL);
+}
+
+SEC("kprobe/security_inode_file_getattr")
+int trace_security_inode_file_getattr(struct pt_regs *ctx)
+{
+	return emit_dentry(EVENT_STAT, (struct dentry *)PT_REGS_PARM1(ctx), PROBE_SECURITY_INODE_FILE_GETATTR);
+}
+
+SEC("kprobe/security_inode_file_setattr")
+int trace_security_inode_file_setattr(struct pt_regs *ctx)
+{
+	return emit_dentry(EVENT_ATTR, (struct dentry *)PT_REGS_PARM1(ctx), PROBE_SECURITY_INODE_FILE_SETATTR);
+}
+
+SEC("kprobe/security_path_notify")
+int trace_security_path_notify(struct pt_regs *ctx)
+{
+	struct path *path = (struct path *)PT_REGS_PARM1(ctx);
+	struct dentry *dentry = NULL;
+	if (!path || bpf_probe_read_kernel(&dentry, sizeof(dentry), &path->dentry))
+		return 0;
+	return emit_dentry(EVENT_READ, dentry, PROBE_SECURITY_PATH_NOTIFY);
 }
 
 // AF_UNIX connect/sendto: the guard's CONNECT, judged on the listener's bound dentry.

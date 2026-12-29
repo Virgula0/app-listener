@@ -61,8 +61,8 @@ type engine struct {
 	rd         *ringbuf.Reader
 	done       chan struct{}
 	started    bool
-	// ioctlCompat: this kernel has file_ioctl_compat (6.8+), so guard_file_ioctl_compat attaches.
-	ioctlCompat bool
+	// missingHooks: the newerHooks this kernel lacks.
+	missingHooks map[string]bool
 	// busPidNS: guard_bus_pidns holds the daemon's pid namespace, so bus rows are keyed by the
 	// pids its pidfds report (setBusPidNSLocked). False refuses every bus client.
 	busPidNS bool
@@ -257,7 +257,7 @@ func (e *engine) loadLocked() error {
 	if err != nil {
 		return err
 	}
-	spec, ioctlCompat, err := guardSpec()
+	spec, missing, err := guardSpec()
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,7 @@ func (e *engine) loadLocked() error {
 		return fmt.Errorf("loading guard BPF objects: %w", err)
 	}
 	e.objs = objs
-	e.ioctlCompat = ioctlCompat
+	e.missingHooks = missing
 	e.inodeCapDefault = inodeCapDefault
 	return nil
 }
@@ -354,7 +354,7 @@ func (e *engine) startLocked() error {
 // attachLocked attaches every LSM program, pinning each at pinPrefix+<hook> when enabled. A pin
 // failure degrades (pinDegraded, CRITICAL log) and drops the pins rather than aborting.
 func (e *engine) attachLocked() (failedRequired []string, total int) {
-	attachments := guardLSMHooks(&e.objs, e.ioctlCompat)
+	attachments := guardLSMHooks(&e.objs, e.missingHooks)
 	for _, a := range attachments {
 		l, attachErr := link.AttachLSM(link.LSMOptions{Program: a.prog})
 		if attachErr != nil {

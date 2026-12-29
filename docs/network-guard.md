@@ -46,8 +46,9 @@ children inherit the mark.
 
 Other processes can't inject into a whitelisted one either. Attaching to it, writing into its
 memory, or opening its `/proc/<pid>/mem` (`ptrace`, `process_vm_writev`, `pidfd_getfd`) is refused
-to every process the whitelist doesn't admit (`NETGUARD|PTRACE|...`), and so is exec'ing a
-whitelisted binary under such a tracer (`NETGUARD|TRACED_EXEC|...`).
+to every process the whitelist doesn't admit (`NETGUARD|PTRACE|...`). Starting a whitelisted binary
+under any tracer is refused, and so is starting another program from a whitelisted one that is tracing
+a process (`NETGUARD|TRACED_EXEC|...`).
 
 Processes already running when the guard starts are judged once from `/proc` (environment, a tracer
 on any thread, mapped libraries), also when their main thread has exited. One that can't be judged is

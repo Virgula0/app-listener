@@ -153,10 +153,10 @@ else
 	else
 		fail "kernel $KERNEL_RELEASE < 5.10 — network guard needs BPF-LSM bpf_link"
 	fi
-	if version_at_least "5.17" "$KVER"; then
-		pass "kernel $KERNEL_RELEASE (>= 5.17, guard / daemon)"
+	if version_at_least "6.1" "$KVER"; then
+		pass "kernel $KERNEL_RELEASE (>= 6.1, guard / daemon)"
 	else
-		fail "kernel $KERNEL_RELEASE < 5.17 — guard / daemon need the bpf_loop helper (their eBPF would not load)"
+		fail "kernel $KERNEL_RELEASE < 6.1 — its verifier rejects the guard / daemon eBPF (they would not start)"
 	fi
 	version_at_least "6.2" "$KVER" || warn "kernel < 6.2 — the file_truncate LSM hook is unavailable (ftruncate on a pre-opened fd is not denied; path truncate still is)"
 	# BPF-LSM programs attach through the BPF trampoline, which arm64 gained only in 6.0.

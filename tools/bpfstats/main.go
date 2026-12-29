@@ -20,6 +20,8 @@ import (
 
 	cilium "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/rlimit"
+
+	"github.com/Virgula0/app-listener/internal/guard"
 )
 
 var processedRe = regexp.MustCompile(`processed (\d+) insns`)
@@ -82,6 +84,9 @@ func measure(path string) map[string]int {
 			// the kernel lacks BPF-LSM, and must fail.
 			out[name] = 0
 			fmt.Printf("  %-32s SKIPPED   %v\n", name, loadErr)
+		case spec.Programs[name].Type == cilium.LSM && lacksOnlyHook(spec.Programs[name].AttachTo):
+			out[name] = 0
+			fmt.Printf("  %-32s SKIPPED   this kernel has no such LSM hook\n", name)
 		case loadErr != nil:
 			out[name] = -1
 			fmt.Printf("  %-32s REJECTED  %s\n", name, short(loadErr))
@@ -95,6 +100,12 @@ func measure(path string) map[string]int {
 		}
 	}
 	return out
+}
+
+// lacksOnlyHook: the kernel has BPF-LSM but not this hook, whose program the loader swaps for an inert
+// one (guard.newerHooks) or refuses to run without: either way not a verifier verdict.
+func lacksOnlyHook(hook string) bool {
+	return guard.KernelHasFunc("bpf_lsm_file_open") && !guard.KernelHasFunc("bpf_lsm_"+hook)
 }
 
 // resizeMaps applies "map=n,map=n" max_entries overrides; a map the object lacks is skipped.

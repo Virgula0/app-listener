@@ -440,6 +440,14 @@ ptrace check, and an event stays attached when the program execs. With `kernel.p
 
 Each refusal is logged as `op=PERF`. Programs with no protected content can be profiled as before.
 
+## Tracing
+
+A program that traces another (`strace`, `gdb`) reads its memory with no further check once attached.
+So the guard refuses to start a whitelisted program under any tracer, a whitelisted one included, and
+refuses to let a whitelisted program that is tracing a process start another program. Both are logged
+as `op=TRACED_EXEC`. To debug a whitelisted app, stop the daemon or run a copy of the app that no
+whitelist names.
+
 ## Quiet metadata denials
 
 Some desktop components routinely look at other processes: a compositor or audio server reading

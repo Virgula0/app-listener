@@ -4,6 +4,7 @@
 #include <bpf/bpf_endian.h>
 #include <errno.h>
 #include "inode_dev.h"
+#include "verdict.h"
 
 #define AF_INET      2
 #define AF_INET6     10
@@ -824,7 +825,7 @@ static __always_inline int net_supersede(struct inode *inode)
 	struct inode_key k = {};
 	if (!exe_last_link_key(inode, &k) || !net_member(&k))
 		return 0;
-	return exe_note_supersede(&k, 0) ? -EPERM : 0;
+	return deny_if(exe_note_supersede(&k, 0));
 }
 
 SEC("lsm/inode_unlink")
@@ -1041,7 +1042,7 @@ static __noinline int judge_code(struct file *file)
 		return 0;
 	struct proc_key k;
 	proc_key_of(task, &k);
-	return suspect_set(&k, NETG_REASON_CODE) ? -EPERM : 0;
+	return deny_if(suspect_set(&k, NETG_REASON_CODE));
 }
 
 SEC("lsm/mmap_file")
@@ -1268,8 +1269,9 @@ int netg_ptrace_access_check(unsigned long long *ctx)
 }
 
 // A tracer attached before the exec (PTRACE_TRACEME, or to a process that then execs a protected
-// image) gets the new image's memory with no further check: the exec is refused unless the tracer
-// is admitted. ->parent is the tracer of a traced task.
+// image) gets the new image's memory with no further check, and may itself exec any program meanwhile:
+// the exec is refused whoever traces. A protected process that traces doesn't exec either: its tracees
+// would go to the next image. ->parent is the tracer of a traced task.
 SEC("lsm/bprm_check_security")
 int netg_bprm_check(unsigned long long *ctx)
 {
@@ -1278,6 +1280,14 @@ int netg_bprm_check(unsigned long long *ctx)
 	struct inode *inode = NULL;
 	if (!bprm)
 		return 0;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!task)
+		return 0;
+	struct list_head *tracee = BPF_CORE_READ(task, ptraced.next);
+	if (tracee && tracee != __builtin_preserve_access_index(&task->ptraced) && task_protected(task)) {
+		emit_gate(NET_TRACED_EXEC, BPF_CORE_READ(task, tgid));
+		return -EPERM;
+	}
 	bpf_probe_read_kernel(&file, sizeof(file), &bprm->file);
 	if (file)
 		bpf_probe_read_kernel(&inode, sizeof(inode), &file->f_inode);
@@ -1288,21 +1298,11 @@ int netg_bprm_check(unsigned long long *ctx)
 	__u8 *action = bpf_map_lookup_elem(&guard_net_exe_actions, &k);
 	if (!(mc && (*mc & MC_HAS_ALLOW)) && !(action && *action == GUARD_ALLOW))
 		return 0;
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	__u32 ptrace_flags = 0;
-	if (!task)
-		return 0;
 	bpf_probe_read_kernel(&ptrace_flags, sizeof(ptrace_flags), &task->ptrace);
 	if (!ptrace_flags)
 		return 0;
-	struct task_struct *tracer = NULL;
-	bpf_probe_read_kernel(&tracer, sizeof(tracer), &task->parent);
-	if (tracer && task_admitted(tracer))
-		return 0;
-	__u32 ttgid = 0;
-	if (tracer)
-		bpf_probe_read_kernel(&ttgid, sizeof(ttgid), &tracer->tgid);
-	emit_gate(NET_TRACED_EXEC, ttgid);
+	emit_gate(NET_TRACED_EXEC, BPF_CORE_READ(task, parent, tgid));
 	return -EPERM;
 }
 

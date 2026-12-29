@@ -74,7 +74,13 @@ func (s *IntegrationSuite) TestDaemon_PerfEventsRefused() {
 		}
 	}
 	s.Require().Contains(s.readDaemonLog(c), "op=PERF")
-	_, out := s.exec(c, []string{"sh", "-c", app + " hold " + secret + " 0; echo code=$?; touch /go; sleep 1; cat /tmp/early.log"})
+	// The kernel refuses another user's open only after the guard's hook: it must leave no trace that
+	// keeps the target from starting a whitelisted program.
+	_, out := s.exec(c, []string{"sh", "-c", "exec 2>&1; sh -c 'sleep 1; exec " + app + " hold " + secret + " 0' & v=$!; sleep 0.3; " +
+		"setpriv --reuid=65534 --regid=65534 --clear-groups " + perf + " attach $v; wait $v; echo victim=$?"})
+	s.Require().Contains(out, "perf_event_open: ", "fixture: another user's perf open is refused")
+	s.Require().Containsf(out, "victim=0", "another user's refused perf open kept app from starting:\n%s", s.readDaemonLog(c))
+	_, out = s.exec(c, []string{"sh", "-c", app + " hold " + secret + " 0; echo code=$?; touch /go; sleep 1; cat /tmp/early.log"})
 	s.Require().Contains(out, "code=0", "control: app reads its resource")
 	s.Require().Containsf(out, "hold: ", "an app sampled since before the daemon kept its access:\n%s", s.readDaemonLog(c))
 }

@@ -20,6 +20,8 @@ var parityOps = []struct{ op, key string }{
 	{"rename", "RENAME"}, {"rename_out", "RENAME"}, {"rename_in", "RENAME"},
 	{"link", "HARDLINK"}, {"link_out", "HARDLINK"}, {"link_in", "HARDLINK"}, {"symlink", "SYMLINK"},
 	{"chmod", "ATTR"}, {"chown", "ATTR"}, {"utimes", "ATTR"}, {"setxattr", "ATTR"}, {"removexattr", "ATTR"},
+	{"setacl", "ATTR"}, {"delacl", "ATTR"}, {"getacl", "STAT"}, {"setflags", "ATTR"}, {"getflags", "STAT"},
+	{"inotify", "READ"},
 	{"getxattr", "STAT"}, {"listxattr", "STAT"}, {"stat", "STAT"}, {"readlink", "STAT"},
 	{"splice_in", "READ"}, {"splice_out", "WRITE"}, {"sendfile_in", "READ"}, {"sendfile_out", "WRITE"},
 	{"cfr_in", "READ"}, {"cfr_out", "WRITE"},
@@ -29,7 +31,7 @@ var parityOps = []struct{ op, key string }{
 // parityReadOnly ops never write under the target: a WRITE in their mask is over-proposed. Earlier
 // ops unlink files there, so a new file outside may reuse a watched inode number.
 var parityReadOnly = []string{"open", "read", "readv", "pread", "readdir", "mmap_read", "stat",
-	"getxattr", "listxattr", "readlink", "splice_in", "sendfile_in", "cfr_in", "unix_connect", "unix_sendto"}
+	"getxattr", "listxattr", "getacl", "getflags", "inotify", "readlink", "splice_in", "sendfile_in", "cfr_in", "unix_connect", "unix_sendto"}
 
 const (
 	parityRec = "/rec"    // the recorded, then guarded, tree: one subdirectory per op

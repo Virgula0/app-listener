@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -786,12 +787,14 @@ const (
 	hookInodeRename   = "inode_rename"
 	hookTaskAlloc     = "task_alloc"
 	hookTaskFree      = "task_free"
+
+	hookFileIoctlCompat = "file_ioctl_compat"
 )
 
 var requiredHooks = map[string]bool{
 	hookFileOpen: true, "file_permission": true,
 	hookInodeUnlink: true, hookInodeRename: true, hookBprmCommitted: true,
-	"file_ioctl": true, "file_ioctl_compat": true,
+	"file_ioctl": true, hookFileIoctlCompat: true,
 	"task_prctl": true, "unix_stream_connect": true, "unix_may_send": true,
 	"socket_sendmsg": true, "socket_recvmsg": true, "socket_connect": true, "socket_listen": true,
 	"socket_bind": true, "socket_accept": true, "sock_graft": true, "socket_getsockopt": true, hookMmapFile: true,
@@ -863,8 +866,8 @@ type lsmHook struct {
 	hook string
 }
 
-// guardLSMHooks lists the LSM programs to attach; ioctlCompat adds file_ioctl_compat (see guardSpec).
-func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
+// guardLSMHooks lists the LSM programs to attach, without the hooks in missing (see guardSpec).
+func guardLSMHooks(o *GuardObjects, missing map[string]bool) []lsmHook {
 	hooks := []lsmHook{
 		{o.GuardFileOpen, hookFileOpen},
 		{o.GuardFilePermission, "file_permission"},
@@ -879,6 +882,12 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardInodeSetattr, "inode_setattr"},
 		{o.GuardInodeSetxattr, "inode_setxattr"},
 		{o.GuardInodeRemovexattr, "inode_removexattr"},
+		{o.GuardInodeSetAcl, "inode_set_acl"},
+		{o.GuardInodeGetAcl, "inode_get_acl"},
+		{o.GuardInodeRemoveAcl, "inode_remove_acl"},
+		{o.GuardInodeFileGetattr, "inode_file_getattr"},
+		{o.GuardInodeFileSetattr, "inode_file_setattr"},
+		{o.GuardPathNotify, "path_notify"},
 		{o.GuardPathMknod, "path_mknod"},
 		{o.GuardPathRmdir, "path_rmdir"},
 		{o.GuardInodeGetattr, "inode_getattr"},
@@ -905,6 +914,7 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardInodeRmdir, "inode_rmdir"},
 		{o.GuardInodeLink, "inode_link"},
 		{o.GuardFileIoctl, "file_ioctl"},
+		{o.GuardFileIoctlCompat, hookFileIoctlCompat},
 		{o.GuardUnixStreamConnect, "unix_stream_connect"},
 		{o.GuardUnixMaySend, "unix_may_send"},
 		{o.GuardSocketSendmsg, "socket_sendmsg"},
@@ -916,10 +926,7 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardSockGraft, "sock_graft"},
 		{o.GuardSocketGetsockopt, "socket_getsockopt"},
 	}
-	if ioctlCompat {
-		hooks = append(hooks, lsmHook{o.GuardFileIoctlCompat, "file_ioctl_compat"})
-	}
-	return hooks
+	return slices.DeleteFunc(hooks, func(h lsmHook) bool { return missing[h.hook] })
 }
 
 func modeString(mode Mode) string {

@@ -27,7 +27,7 @@ catches a prebuilt binary that this kernel rejects.
 |---|---|---|---|
 | **Arch Linux** | rolling (6.x) | ✅ **Fully supported**: every LSM hook attaches | Add `bpf` to the `lsm=` list on your boot entry's kernel cmdline, reboot |
 | **Ubuntu 24.04 LTS** | 6.8 | ✅ **Fully supported** | Append `lsm=landlock,lockdown,yama,integrity,apparmor,bpf` to `GRUB_CMDLINE_LINUX_DEFAULT`, `sudo update-grub`, reboot |
-| **Ubuntu 22.04 LTS** | 6.x (HWE) | 🟡 **HWE kernel only**. On the 5.15 GA kernel `guard` and `daemon` do not load (they need `bpf_loop`, kernel ≥ 5.17); `monitor` and `network guard -b` still work there (`network guard -w` needs 5.17 too). Install the HWE kernel (`linux-generic-hwe-22.04`, 6.x) for full support | same as 24.04 |
+| **Ubuntu 22.04 LTS** | 6.x (HWE) | 🟡 **HWE kernel only**. On the 5.15 GA kernel `guard` and `daemon` do not load (they need kernel ≥ 6.1); `monitor` and `network guard -b` still work there (`network guard -w` needs 5.17 too). Install the HWE kernel (`linux-generic-hwe-22.04`, 6.x) for full support | same as 24.04 |
 
 Ubuntu 20.04 (kernel 5.4) is not supported.
 
@@ -51,8 +51,8 @@ cat /sys/kernel/security/lsm    # must contain "bpf"
 | `network monitor` | 5.8 | BPF ring buffer |
 | `network guard -b` | 5.10 | BPF-LSM |
 | `network guard -w` | 5.17 | its code-integrity hooks use `bpf_loop` |
-| `guard`, `daemon` | 5.17 | BPF-LSM plus the `bpf_loop` helper |
-| `forensics` | 5.17 | it runs in the daemon |
+| `guard`, `daemon` | 6.1 | BPF-LSM, and a verifier that accepts their programs: 5.19 still rejects one |
+| `forensics` | 6.1 | it runs in the daemon |
 
 The [forensics models](forensics.md#models) also need Landlock: `landlock` in
 `/sys/kernel/security/lsm`. Without it their [worker](daemon.md#the-model-workers) doesn't start, so
@@ -77,8 +77,14 @@ These must attach or the guard refuses to start:
   `socket_listen`, `socket_bind`, `socket_accept`, `sock_graft`, `socket_getsockopt`, `mmap_file` (unix sockets
   bound inside a guarded tree, and [port sections](config-reference.md#port-tcpn))
 
-Every other LSM hook is best-effort: a kernel that lacks one logs a warning and keeps enforcing the
-rest.
+Every other LSM hook is best-effort: a kernel that lacks one keeps enforcing the rest. What older
+kernels lack:
+
+| Kernel | Without it |
+|---|---|
+| before 6.2 | `file_truncate`: truncating through a file descriptor opened before the guard started isn't denied (truncating by path is) |
+| before 6.2 | `inode_set_acl`, `inode_get_acl`, `inode_remove_acl`: nothing, ACLs pass the extended attribute hooks there |
+| before 6.17 | `inode_file_getattr`, `inode_file_setattr`: nothing, their system calls don't exist there |
 
 ## Architectures
 

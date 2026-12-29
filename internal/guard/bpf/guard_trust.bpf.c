@@ -30,6 +30,7 @@
 #include <bpf/bpf_core_read.h>
 #include <errno.h>
 #include "inode_dev.h"
+#include "verdict.h"
 
 #define MAX_PATH 256
 #define PROT_EXEC 0x4
@@ -1295,7 +1296,7 @@ static __always_inline int mark_code_suspect(void)
 	__u32 why = suspect_of((struct task_struct *)bpf_get_current_task());
 	if (why && why != SUSPECT_UNJUDGED)
 		return 0; // already marked; a launch mark keeps its reason
-	return mark_current(SUSPECT_PRELOAD) ? -EPERM : 0;
+	return deny_if(mark_current(SUSPECT_PRELOAD));
 }
 
 #define ROOT_SECRET 1 // whitelist-mode: holds secrets
@@ -1360,7 +1361,7 @@ __noinline int trust_suspect_denied(__u64 dir, int change)
 
 static __always_inline int suspect_denied(struct dentry *dentry, int change)
 {
-	return trust_suspect_denied((__u64)dentry, change) ? -EPERM : 0;
+	return deny_if(trust_suspect_denied((__u64)dentry, change));
 }
 
 // creds_overridden: the kernel acts with other creds on the task's behalf. overlayfs opens a file's
@@ -1948,6 +1949,8 @@ static __noinline __u64 *argv_rule_at(struct launch_scan *s, __u32 kind)
 	int cut = kind == ARGV_ENV || ((kind == ARGV_WORD || fold) && s->buf[0] == '-');
 	s->akey.set = s->set;
 	s->akey.kind = kind;
+	// Unrolled: clang enters the rolled loop in its middle, a shape verifiers before 6.8 refuse.
+#pragma clang loop unroll(full)
 	for (int j = 0; j < ARGV_KEY; j++) {
 		char c = 0;
 		if (!done) {
@@ -2486,7 +2489,7 @@ static __always_inline int trust_supersede(struct inode *inode)
 	struct inode_key k = {};
 	if (!exe_last_link_key(inode, &k) || !bpf_map_lookup_elem(&guard_trusted_files, &k))
 		return 0;
-	return exe_note_supersede(&k, 0) ? -EPERM : 0;
+	return deny_if(exe_note_supersede(&k, 0));
 }
 
 SEC("lsm/inode_unlink")

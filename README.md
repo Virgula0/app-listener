@@ -35,7 +35,7 @@ sudo app-listener install
 The first command checks that your system is compatible, verifies the release signature and
 installs the binary, without touching your files. **The second installs the protection daemon**: a
 wizard lists the sensitive directories found on your system, encrypts the ones you pick, writes
-their whitelists and enables a systemd service that guards them from boot. You need Linux 5.17 or
+their whitelists and enables a systemd service that guards them from boot. You need Linux 6.1 or
 newer with BPF-LSM enabled; Arch Linux and Ubuntu 24.04 are fully supported (Ubuntu needs one
 kernel boot parameter), on `x86_64` and `aarch64`. See [Compatibility](docs/compatibility.md) and
 [Installation](docs/installation.md).
