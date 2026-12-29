@@ -253,8 +253,10 @@ vuln:
 	CGO_ENABLED=1 go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(if $(GUI),-tags gui,) ./...
 .PHONY: vuln
 
+# Packages tested at once; each links and runs its own test binary, so more costs memory.
+TEST_PARALLEL ?= 4
 test:
-	CGO_ENABLED=1 go test $$(go list ./... | grep -v /integrationtests) --count=1 -p 1
+	CGO_ENABLED=1 go test $$(go list ./... | grep -v /integrationtests) --count=1 -p $(TEST_PARALLEL)
 .PHONY: test
 
 # GUI end to end (-tags gui,e2e): renders every page and the README walkthrough off-screen, no root

@@ -391,10 +391,13 @@ func TestForensicsService_AutoResumesAcrossRestart(t *testing.T) {
 }
 
 // longHandler works until its request is canceled, reporting progress like a fit does.
-type longHandler struct{ ended chan error }
+type longHandler struct {
+	ended chan error
+	steps int // of 10 ms
+}
 
 func (h longHandler) Handle(ctx context.Context, _ *wire.Request) (*wire.Response, error) {
-	for i := range 200 {
+	for i := range h.steps {
 		select {
 		case <-ctx.Done():
 			h.ended <- ctx.Err()
@@ -413,7 +416,10 @@ func TestControl_ClientGoneCancelsTraining(t *testing.T) {
 		wire.OpDatasetStop: nil} {
 		t.Run(op, func(t *testing.T) {
 			t.Parallel()
-			h := longHandler{make(chan error, 1)}
+			h := longHandler{make(chan error, 1), 200}
+			if want == nil {
+				h.steps = 30 // runs to its end
+			}
 			c, r := serveAuthed(t, forensicsCS(h))
 			send(t, c, "AUTH\nright\n")
 			if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "OK") {

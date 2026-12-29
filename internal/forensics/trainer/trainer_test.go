@@ -222,6 +222,7 @@ func TestTrain_RateHoldsOnNewEpisodes(t *testing.T) {
 		"subset":       {caps{fit: 300, held: 100}, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c, _ := inProcess(t, func(in io.Reader, out io.Writer) error { return serveWith(in, out, tc.limits) })
 			p := params()
 			p.PerDay = tc.perDay

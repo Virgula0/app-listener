@@ -279,7 +279,7 @@ func TestScorer_TimeoutKillsWorker(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
 	cl, starts, stops := fakeClient(crashOn("ep0", func() { <-block }))
-	cl.sampleTimeout = 50 * time.Millisecond
+	cl.sampleTimeout = 500 * time.Millisecond // the second worker must answer within it on a busy CI runner
 	begin := time.Now()
 	res := cl.Score(t.Context(), c, corpusOf(2, 7))
 	if res[0].Unscored == "" || res[1].Unscored != "" {

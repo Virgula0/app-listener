@@ -85,7 +85,8 @@ with RAM.
 
 ## Tests
 
-- `make test` runs the unit tests. They never need root.
+- `make test` runs the unit tests, four packages at a time (`TEST_PARALLEL=<n>` changes that). They never
+  need root.
 - The forensics worker's jail is C (`internal/forensics/sandbox/jail.c`): a constructor that runs
   before the Go runtime, only when `argv[0]` starts with `app-listener-worker:`. Its tests need root
   and run in a container through `TestScorer_RunsUnprivileged`. A Go or glibc upgrade can need a new

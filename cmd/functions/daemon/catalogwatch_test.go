@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -346,37 +347,41 @@ func TestWatchSetSystemDepartureDoesNotTrigger(t *testing.T) {
 }
 
 func TestDebouncerCoalescesAndBoundsWait(t *testing.T) {
-	var runs atomic.Int32
-	d := &debouncer{quiet: 50 * time.Millisecond, maxWait: 200 * time.Millisecond, minGap: 0,
-		fire: func() { runs.Add(1) }}
-	defer d.stop()
-	start := time.Now()
-	for time.Since(start) < 400*time.Millisecond {
-		d.poke()
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if n := runs.Load(); n < 2 || n > 4 {
-		t.Fatalf("400ms of constant pokes ran %d time(s): want a run per maxWait, not one per poke or none", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var runs atomic.Int32
+		d := &debouncer{quiet: 50 * time.Millisecond, maxWait: 200 * time.Millisecond, minGap: 0,
+			fire: func() { runs.Add(1) }}
+		defer d.stop()
+		start := time.Now()
+		for time.Since(start) < 400*time.Millisecond {
+			d.poke()
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if n := runs.Load(); n < 2 || n > 4 {
+			t.Fatalf("400ms of constant pokes ran %d time(s): want a run per maxWait, not one per poke or none", n)
+		}
+	})
 }
 
 func TestDebouncerMinGap(t *testing.T) {
-	var runs atomic.Int32
-	d := &debouncer{quiet: time.Millisecond, maxWait: time.Millisecond, minGap: 300 * time.Millisecond,
-		fire: func() { runs.Add(1) }}
-	defer d.stop()
-	d.now()
-	time.Sleep(50 * time.Millisecond)
-	d.now()
-	time.Sleep(100 * time.Millisecond)
-	if n := runs.Load(); n != 1 {
-		t.Fatalf("a second run within minGap: %d runs, want 1", n)
-	}
-	time.Sleep(300 * time.Millisecond)
-	if n := runs.Load(); n != 2 {
-		t.Fatalf("the deferred run must happen after minGap: %d runs, want 2", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var runs atomic.Int32
+		d := &debouncer{quiet: time.Millisecond, maxWait: time.Millisecond, minGap: 300 * time.Millisecond,
+			fire: func() { runs.Add(1) }}
+		defer d.stop()
+		d.now()
+		time.Sleep(50 * time.Millisecond)
+		d.now()
+		time.Sleep(100 * time.Millisecond)
+		if n := runs.Load(); n != 1 {
+			t.Fatalf("a second run within minGap: %d runs, want 1", n)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if n := runs.Load(); n != 2 {
+			t.Fatalf("the deferred run must happen after minGap: %d runs, want 2", n)
+		}
+	})
 }
 
 func TestDebouncerPendingCoversWaitAndRun(t *testing.T) {

@@ -162,6 +162,7 @@ func TestBridgeStdLog(t *testing.T) {
 	log.StandardLogger().SetOutput(&bytes.Buffer{}) // keep test output clean
 	log.StandardLogger().AddHook(hook)
 
+	prev := stdlog.Writer() // not os.Stderr under go test -json
 	restore := BridgeStdLog()
 	stdlog.Printf("stdlib-bridge-line %d", 42)
 	restore()
@@ -169,8 +170,8 @@ func TestBridgeStdLog(t *testing.T) {
 	if !strings.Contains(buf.String(), "stdlib-bridge-line 42") {
 		t.Fatalf("stdlib line missing from logrus stream: %q", buf.String())
 	}
-	if stdlog.Writer() != os.Stderr {
-		t.Fatalf("restore did not put back stderr, got %T", stdlog.Writer())
+	if stdlog.Writer() != prev {
+		t.Fatalf("restore did not put back the previous writer, got %T", stdlog.Writer())
 	}
 }
 

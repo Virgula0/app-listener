@@ -625,6 +625,7 @@ func TestDaemonUseCaseStopNotEncryptedDoesNotBlockForever(t *testing.T) {
 }
 
 func TestDaemonUseCaseStopBlocksUntilAllLocked(t *testing.T) {
+	t.Parallel()
 	vault := newFakeVault("/vault")
 	// A process holds files open in the vault for an unbounded time: every
 	// Lock returns ErrKeyBusy until the test "closes" the files.
@@ -1243,6 +1244,7 @@ func TestDaemonUseCaseReloadRollbackOrderLocksWhileGuarded(t *testing.T) {
 // still-unlocked resource) and must be retired by the daemon's Stop, so an
 // unlocked-and-unguarded state is unreachable.
 func TestDaemonUseCaseReloadRollbackBusyPinKeepsGuardsAttached(t *testing.T) {
+	t.Parallel()
 	vault := newFakeVault("/a", "/b")
 	old := newFakeGuardRepo()
 	d := startDaemon(t, vault, []daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{old})
@@ -1299,6 +1301,7 @@ func TestDaemonUseCaseReloadRollbackBusyPinKeepsGuardsAttached(t *testing.T) {
 // rollbackReload must treat repository.ErrNotEncrypted like a stuck busy key: the new guard stays
 // attached (orphaned), denying access, or the resource ends up both unencrypted AND unguarded.
 func TestDaemonUseCaseReloadRollbackNotEncryptedKeepsGuardsAttached(t *testing.T) {
+	t.Parallel()
 	vault := newFakeVault("/a", "/b")
 	old := newFakeGuardRepo()
 	d := startDaemon(t, vault, []daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{old})
@@ -1508,6 +1511,7 @@ func slicesClone(in [][]string) [][]string { return append([][]string(nil), in..
 // A lockdown blocked by open files names the processes holding them, in the log and to the
 // reporter, and reports Done only once the vault locked: never before the guard could detach.
 func TestDaemonUseCaseStopNamesWhatHoldsAVault(t *testing.T) {
+	t.Parallel()
 	hook := logtest.NewGlobal()
 	defer hook.Reset()
 	vault := newFakeVault("/vault")

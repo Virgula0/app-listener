@@ -260,8 +260,10 @@ after the decision goes in `rename_allowed`, and nothing below `check_and_emit_a
 
 ## Test
 
-- `make test` → `CGO_ENABLED=1 go test $(go list ./... | grep -v /integrationtests) --count=1 -p 1`.
-  Package-parallelism is forced to `-p 1` (BPF/global state); keep new tests serial-safe.
+- `make test` → `CGO_ENABLED=1 go test $(go list ./... | grep -v /integrationtests) --count=1 -p 4`
+  (`TEST_PARALLEL`). Packages run side by side, in CI too: a test uses no fixed port or path, no other
+  host-wide state, and no deadline a busy runner could miss. Timer waits go in `testing/synctest` (fake
+  time) where they can. After changing a test with goroutines, run its package with `-race`.
 - Single unit test: `CGO_ENABLED=1 go test ./internal/guard/ -run TestName -count=1`.
 - **Unit tests must not need root.** A test that needs root (BPF, fscrypt, chown to another uid) is
   an integration test, never a unit test that skips unless run with `sudo go test`. When it must
@@ -301,7 +303,8 @@ A deliberate hit goes in `tools/codecheck/allow.txt` with its reason; a stale en
 module including the fyne GUI, so CI installs `libgl1-mesa-dev xorg-dev libwayland-dev
 libxkbcommon-dev` — a bare box will report GUI typecheck failures that aren't your change.
 
-CI (`.github/workflows/ci.yml`) runs `make lint` and `make test` on non-draft PRs only;
+CI (`.github/workflows/ci.yml`) runs `make lint` and `make test` on non-draft PRs only, on the eBPF
+bindings its `bindings` job builds once (keep their `!cancelled()`: a skipped required check passes);
 `vuln.yml` runs `make vuln` (default + GUI build) on non-draft PRs and weekly on main.
 `verifier.yml` loads the PR's and the base's guard objects into the verifier of three runners
 (`ubuntu-24.04`: 6.17, `ubuntu-26.04`: 7.0, `ubuntu-26.04-arm`: arm64) with `bpfstats` and
