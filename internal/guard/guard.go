@@ -591,7 +591,7 @@ func VerifyLoad() error {
 }
 
 func verifyCollection(spec *cilium.CollectionSpec) error {
-	coll, err := cilium.NewCollection(spec)
+	coll, err := loadCollection(spec, nil)
 	if err != nil {
 		// Dump the FULL verifier log (%+v) to a file; the wrapped error is truncated.
 		if ve, ok := errors.AsType[*cilium.VerifierError](err); ok {

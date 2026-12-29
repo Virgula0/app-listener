@@ -133,7 +133,12 @@ func NewTrustGuard() (*TrustGuard, error) {
 		return nil, err
 	}
 	t.memfd = memfd
-	if err := spec.LoadAndAssign(&t.objs, &cilium.CollectionOptions{MapReplacements: shared}); err != nil {
+	coll, err := loadCollection(spec, shared)
+	if err != nil {
+		return nil, fmt.Errorf("loading trust BPF objects: %w", err)
+	}
+	defer coll.Close() // what Assign leaves: everything when it fails
+	if err := coll.Assign(&t.objs); err != nil {
 		return nil, fmt.Errorf("loading trust BPF objects: %w", err)
 	}
 	if err := t.recordHostRoot(); err != nil {

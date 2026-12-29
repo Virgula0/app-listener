@@ -351,6 +351,9 @@ nothing, so the process refuses to start instead.
   (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused
   inode number (`exe_supersede.h`, shared by the guard and trust objects).
+- **The guard and trust programs are verified in parallel** (`loadCollection`): every map is created first and each program
+  gets that one set; it returns with all programs or none and attaches nothing, and the serial load decides any failure. Keep
+  it a drop-in for the serial call: no attach, unlock or row write may move into it, and no map there may name a program.
 - **A tracing program (tp_btf, fexit, kprobe) can be skipped**: the kernel drops a run while the same program is
   active on that CPU, and since 7.0 tracepoints are preemptible, so overlapping execs do it (`recursion_misses`).
   An LSM program never is. A decision made in one needs an LSM hook to set the refusing state first

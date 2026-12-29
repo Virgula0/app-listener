@@ -265,8 +265,13 @@ func (e *engine) loadLocked() error {
 	if err != nil {
 		return err
 	}
+	coll, err := loadCollection(spec, shared)
+	if err != nil {
+		return fmt.Errorf("loading guard BPF objects: %w", err)
+	}
+	defer coll.Close() // what Assign leaves: everything when it fails
 	var objs GuardObjects
-	if err := spec.LoadAndAssign(&objs, &cilium.CollectionOptions{MapReplacements: shared}); err != nil {
+	if err := coll.Assign(&objs); err != nil {
 		return fmt.Errorf("loading guard BPF objects: %w", err)
 	}
 	e.objs = objs

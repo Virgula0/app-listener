@@ -2457,6 +2457,15 @@ func (s *IntegrationSuite) TestGuard_SlotReuse_DoesNotInheritWhitelist() {
 	s.runGuardTest(c, "TestStoppedResourceWhitelistNotInheritedBySlotReuse")
 }
 
+// The guard and trust programs verified in parallel are the ones a serial load gives, on one set of maps.
+func (s *IntegrationSuite) TestGuard_ParallelLoad() {
+	c := s.newGuardTestContainer()
+	// pooled: terminated at suite end
+
+	s.runGuardTest(c, "TestLoadParallelMatchesSerial")
+	s.runGuardTest(c, "TestLoadParallelRejectedProgram")
+}
+
 // The GUI's live policy edit (Guard.SetBinaries): rows change on the running guard, each step
 // enforced by a real exec, in both modes; a re-added or shared-inode entry keeps its row; a
 // stopped guard refuses and writes nothing.

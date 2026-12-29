@@ -135,6 +135,9 @@ systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`}
 	_, ok := s.awaitOut(c, "systemctl show -p After,PartOf nordvpnd; ls /etc/systemd/system/app-listener-daemon.service.wants",
 		"\nnordvpnd.service", 30*time.Second)
 	s.Require().Truef(ok, "the daemon must order NordVPN's units after itself:\n%s", journal())
+	// The files come before systemd's reload: a stop in between doesn't take the service down.
+	_, ok = s.awaitOut(c, "systemctl show -p PartOf nordvpnd", "app-listener-daemon.service", 30*time.Second)
+	s.Require().Truef(ok, "systemd never loaded the ordering:\n%s", journal())
 	state("nordvpnd", "active", 30*time.Second)
 
 	// Stopping the daemon stops the service holding the vault open, so the lockdown ends.
