@@ -17,10 +17,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Built once for lint and test, which never load the objects into a kernel (verifier.yml does).
+  bindings:
+    runs-on: ubuntu-26.04
+    if: github.event.pull_request.draft != true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Generated eBPF bindings are no longer committed (issue #45: a stale
+      # object shipped in a release and crashed a newer kernel). Regenerate
+      # them inside the pinned builder image against the runner's BTF.
+      - name: Regenerate eBPF bindings (pinned builder image)
+        run: |
+          set -euo pipefail
+          test -r /sys/kernel/btf/vmlinux || { echo "::error::runner has no readable BTF"; exit 1; }
+          make build-image
+          # clang < ~17 emits a guard_path_rename that overflows the verifier's
+          # 1M-insn budget on modern kernels (issue #45); the image pins clang 22.
+          docker run --rm app-listener-builder:local clang --version
+          docker run --rm \
+            -v /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro \
+            -v "$PWD:/app/app-listener:rw" \
+            -e HOME=/tmp -e GOCACHE=/tmp/.gocache -e GOPATH=/tmp/gopath -e GOMODCACHE=/tmp/gopath/pkg/mod \
+            -w /app/app-listener \
+            app-listener-builder:local \
+            make generate
+
+      - name: Upload the eBPF bindings
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ebpf-bindings
+          # Stored relative to internal/, the paths' common directory: download into internal.
+          path: |
+            internal/*/*_bpf.go
+            internal/*/embeds/*_bpf.o
+          if-no-files-found: error
+          overwrite: true # a re-run of all jobs uploads it again
+          retention-days: 7
+
   lint:
     runs-on: ubuntu-26.04
-    # Lint runs only on non-draft pull requests (and on pushes to main).
-    if: github.event.pull_request.draft != true
+    needs: bindings
+    # Non-draft pull requests only. !cancelled(): when bindings fails, run and fail at the download,
+    # since a skipped required check counts as passed.
+    if: ${{ !cancelled() && github.event.pull_request.draft != true }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,24 +100,11 @@ jobs:
             go.sum
             tools/codecheck/go.sum
 
-      # Generated eBPF bindings are no longer committed (issue #45: a stale
-      # object shipped in a release and crashed a newer kernel). Regenerate
-      # them inside the pinned builder image against the runner's BTF.
-      - name: Regenerate eBPF bindings (pinned builder image)
-        run: |
-          set -euo pipefail
-          test -r /sys/kernel/btf/vmlinux || { echo "::error::runner has no readable BTF"; exit 1; }
-          make build-image
-          # clang < ~17 emits a guard_path_rename that overflows the verifier's
-          # 1M-insn budget on modern kernels (issue #45); the image pins clang 22.
-          docker run --rm app-listener-builder:local clang --version
-          docker run --rm \
-            -v /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro \
-            -v "$PWD:/app/app-listener:rw" \
-            -e HOME=/tmp -e GOCACHE=/tmp/.gocache -e GOPATH=/tmp/gopath -e GOMODCACHE=/tmp/gopath/pkg/mod \
-            -w /app/app-listener \
-            app-listener-builder:local \
-            make generate
+      - name: Download the eBPF bindings
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ebpf-bindings
+          path: internal
 
       - name: Install golangci-lint
         run: make install-linter
@@ -89,7 +117,8 @@ jobs:
 
   test:
     runs-on: ubuntu-26.04
-    if: github.event.pull_request.draft != true
+    needs: bindings
+    if: ${{ !cancelled() && github.event.pull_request.draft != true }} # see lint
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,24 +145,11 @@ jobs:
       - name: The embedded catalog is a signed release
         run: make catalog-verify
 
-      # Generated eBPF bindings are no longer committed (issue #45: a stale
-      # object shipped in a release and crashed a newer kernel). Regenerate
-      # them inside the pinned builder image against the runner's BTF.
-      - name: Regenerate eBPF bindings (pinned builder image)
-        run: |
-          set -euo pipefail
-          test -r /sys/kernel/btf/vmlinux || { echo "::error::runner has no readable BTF"; exit 1; }
-          make build-image
-          # clang < ~17 emits a guard_path_rename that overflows the verifier's
-          # 1M-insn budget on modern kernels (issue #45); the image pins clang 22.
-          docker run --rm app-listener-builder:local clang --version
-          docker run --rm \
-            -v /sys/kernel/btf/vmlinux:/sys/kernel/btf/vmlinux:ro \
-            -v "$PWD:/app/app-listener:rw" \
-            -e HOME=/tmp -e GOCACHE=/tmp/.gocache -e GOPATH=/tmp/gopath -e GOMODCACHE=/tmp/gopath/pkg/mod \
-            -w /app/app-listener \
-            app-listener-builder:local \
-            make generate
+      - name: Download the eBPF bindings
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ebpf-bindings
+          path: internal
 
       - name: Test
         run: make test
