@@ -766,6 +766,9 @@ func (s *IntegrationSuite) TestDaemon_ForgingSeccompFilterRefused() {
 	check := func(when string) {
 		for _, launcher := range []string{"", forge + " sandbox"} {
 			out := read(launcher)
+			if !strings.Contains(out, "STOLEN|"+launchMarker) {
+				time.Sleep(time.Second) // the denial's log line
+			}
 			s.Require().Containsf(out, "STOLEN|"+launchMarker, "%s: %q must read its resource: %s\ndaemon log:\n%s", when, launcher,
 				out, s.readDaemonLog(c))
 		}

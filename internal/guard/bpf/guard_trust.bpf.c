@@ -952,7 +952,7 @@ static __noinline int foreign_root(void)
 #define CLASS_JMP 0x05
 #define CLASS_JMP32 0x06
 #define REGS(dst, src) ((dst) | (src) << 4)
-#define REG_AX 11 // the JIT's blinding register
+#define REG_AX 11 // the JIT's blinding register; 12 since 7.2. A filter's own code uses neither
 
 struct filter_scan {
 	__u64 filter; // struct seccomp_filter to walk after this one
@@ -989,10 +989,11 @@ static __always_inline int forged_exit(struct filter_scan *s, __u32 i)
 		return INSN_IMM(set) == SECCOMP_FORGED;
 	if (INSN_OP(set) == OP(INSN_XOR32_X, REGS(0, 0)) || INSN_OP(set) == OP(INSN_XOR64_X, REGS(0, 0)))
 		return 0; // SECCOMP_RET_KILL_THREAD
-	if (INSN_OP(set) != OP(INSN_MOV32_X, REGS(0, REG_AX)) || i < 3)
+	__u32 ax = INSN_OP(set) == OP(INSN_MOV32_X, REGS(0, REG_AX + 1)) ? REG_AX + 1 : REG_AX;
+	if (INSN_OP(set) != OP(INSN_MOV32_X, REGS(0, ax)) || i < 3)
 		return 1;
 	__u64 key = filter_insn(s, i - 2), val = filter_insn(s, i - 3);
-	if (INSN_OP(key) != OP(INSN_XOR32_K, REGS(REG_AX, 0)) || INSN_OP(val) != OP(INSN_MOV32_K, REGS(REG_AX, 0)))
+	if (INSN_OP(key) != OP(INSN_XOR32_K, REGS(ax, 0)) || INSN_OP(val) != OP(INSN_MOV32_K, REGS(ax, 0)))
 		return 1;
 	return (INSN_IMM(key) ^ INSN_IMM(val)) == SECCOMP_FORGED;
 }
