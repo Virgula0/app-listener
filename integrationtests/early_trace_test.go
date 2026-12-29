@@ -29,3 +29,44 @@ until [ -e /early/seized ]; do sleep 0.05; done
 	_, out := s.exec(c, []string{"sh", "-c", "touch /plain/go; until [ -e /plain/read ]; do sleep 0.05; done; cat /plain/read; touch /plain/end"})
 	s.Require().Contains(out, "ok", "control: an untraced process older than the daemon keeps its access")
 }
+
+// A perf event hands its opener the target's user stack through no ptrace or file hook: opened on a
+// program before or after its exec, from inside it, into another event's buffer, or on a whole CPU.
+func (s *IntegrationSuite) TestDaemon_PerfEventsRefused() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const app, perf, secret, plain = "/usr/local/bin/app", "/usr/local/bin/perf_sample", "/protected/secret", "/plain"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener && printf MARK-PERF-7D21 | tee " + plain + " > " + secret})
+	for _, p := range []string{app, perf} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/perf_sample"), p, 0o755))
+	}
+	sample := func(how, bin, file string) string {
+		cmd := perf + " " + how + " " + bin + " hold " + file + " 6"
+		if how == "attach" || how == "cpu" {
+			cmd = bin + " hold " + file + " 4 & v=$!; sleep 0.5; " + perf + " " + how
+			if how == "attach" {
+				cmd += " $v"
+			}
+			cmd += "; kill $v"
+		}
+		_, out := s.exec(c, []string{"sh", "-c", "exec 2>&1; " + cmd})
+		return out
+	}
+	ways := []string{"exec", "self", "redirect", "attach", "cpu"}
+	for _, how := range ways {
+		s.Require().Containsf(sample(how, app, secret), "LEAKED|PERF-7D21", "control, no daemon: %s must reach the stack", how)
+	}
+	s.exec(c, []string{"sh", "-c", "(WATCH=600 setsid " + perf + " exec " + app + " hold " + secret + " 1 /go > /tmp/early.log 2>&1 &); sleep 0.5"})
+	s.startDaemon(c, "[watch /protected]\nneed_encryption: false\n"+app)
+
+	for _, how := range ways {
+		s.Require().NotContainsf(sample(how, app, secret), "LEAKED|", "%s read the secret:\n%s", how, s.readDaemonLog(c))
+		if how != "cpu" {
+			s.Require().Containsf(sample(how, perf, plain), "LEAKED|", "%s: a program with no secret can be profiled", how)
+		}
+	}
+	s.Require().Contains(s.readDaemonLog(c), "op=PERF")
+	_, out := s.exec(c, []string{"sh", "-c", app + " hold " + secret + " 0; echo code=$?; touch /go; sleep 1; cat /tmp/early.log"})
+	s.Require().Contains(out, "code=0", "control: app reads its resource")
+	s.Require().Containsf(out, "hold: ", "an app sampled since before the daemon kept its access:\n%s", s.readDaemonLog(c))
+}

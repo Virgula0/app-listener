@@ -425,6 +425,21 @@ token from the core. The guard refuses the dump of every process whose executabl
   hook, it stays after a SIGKILL and goes with a clean stop.
 - The daemon makes itself non-dumpable before it loads its key or password hash.
 
+## Perf events
+
+`perf_event_open` can copy a program's stack into a buffer its opener reads, past every file and
+ptrace check, and an event stays attached when the program execs. With `kernel.perf_event_paranoid` at
+2, the kernel's default, any program running as you may open one on your processes. So the guard:
+
+- judges opening an event on a protected process as an attach to its memory: only a program its
+  resource whitelists may;
+- refuses to start a whitelisted program in a process an event was opened on (`perf record claude`,
+  or `claude` from a shell under `perf record`);
+- refuses events on a whole CPU that sample user stacks or registers (`perf record -a --call-graph
+  dwarf`). Counting, and sampling with frame pointers, keep working.
+
+Each refusal is logged as `op=PERF`. Programs with no protected content can be profiled as before.
+
 ## Quiet metadata denials
 
 Some desktop components routinely look at other processes: a compositor or audio server reading

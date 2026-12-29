@@ -35,6 +35,7 @@ func (s *guardUnitTest) policyTools() (a, b BinaryEntry) {
 	var out [2]BinaryEntry
 	for i := range out {
 		tool := filepath.Join("/tmp", fmt.Sprintf("guard-policy-tool-%d-%d", os.Getpid(), i))
+		os.Remove(tool) // a tool of an earlier round may still be exiting: overwriting it is ETXTBSY
 		s.Require().NoError(copySelf(tool))
 		s.T().Cleanup(func() { os.Remove(tool) })
 		entry, err := ComputeBinaryEntry(tool)

@@ -165,10 +165,13 @@ func FromNetEvent(ev *ebpf.NetEvent, env *Env) forensics.Record {
 	return r
 }
 
+const hookPtrace = "ptrace"
+
 // gateHooks names the syscall path behind a gate denial: the rules' bypass classes key on it
 // (rules.BypassClass), and a guard event knows only its gate.
 var gateHooks = map[string]string{
-	"PTRACE": "ptrace", "TRACED_EXEC": "ptrace", "PROC_MEM": "process_vm_readv", "COREDUMP": "cred_prepare",
+	"PTRACE": hookPtrace, "TRACED_EXEC": hookPtrace, "PROC_MEM": "process_vm_readv", "COREDUMP": "cred_prepare",
+	"PERF":                       hookPtrace,
 	guard.RawDeviceResourceLabel: "file_open", guard.BtrfsIoctlResourceLabel: "file_ioctl",
 }
 

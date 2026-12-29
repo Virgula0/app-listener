@@ -909,6 +909,7 @@ struct {
 } netg_dev_seq SEC(".maps");
 
 #define PROT_EXEC 0x4
+#define MAP_DENYWRITE 0x0800 // set by glibc's loader on every library segment, see guard_trust.bpf.c
 #define FMODE_WRITE 0x2
 #define O_CREAT 00000100
 #define O_EXCL 00000200
@@ -1048,7 +1049,7 @@ int netg_mmap_file(unsigned long long *ctx)
 {
 	struct file *file = (struct file *)ctx[0];
 	unsigned long prot = (unsigned long)ctx[2];
-	if (!file || !(prot & PROT_EXEC))
+	if (!file || (!(prot & PROT_EXEC) && !((unsigned long)ctx[3] & MAP_DENYWRITE)))
 		return 0;
 	return judge_code(file);
 }

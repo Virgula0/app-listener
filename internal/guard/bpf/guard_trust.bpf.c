@@ -33,6 +33,9 @@
 
 #define MAX_PATH 256
 #define PROT_EXEC 0x4
+// Ignored by the kernel, but glibc's loader sets it on every segment of a library and on no data file. A
+// library with no executable segment still runs code: init_array pointers into libc, IFUNC relocations.
+#define MAP_DENYWRITE 0x0800
 #define FMODE_WRITE 0x2
 #define FMODE_CREATED (1 << 20) // set by the open that created the inode, before file_open runs
 #define S_IWGRP 00020
@@ -846,6 +849,7 @@ static __always_inline __u64 current_writer_bits(void)
 #define WHY_UID 0
 #define WHY_MOUNTNS 1
 #define WHY_CHROOT 2
+#define WHY_SECCOMP 3
 
 static __always_inline int mark_current(__u32 why)
 {
@@ -870,6 +874,8 @@ static __noinline int mark_argv(__u32 why)
 		__builtin_memcpy(e->path, "mount-namespace", 16);
 	else if (why == WHY_CHROOT)
 		__builtin_memcpy(e->path, "chroot", 7);
+	else if (why == WHY_SECCOMP)
+		__builtin_memcpy(e->path, "seccomp-filter", 15);
 	else
 		__builtin_memcpy(e->path, "uid", 4);
 	bpf_ringbuf_submit(e, 0);
@@ -931,6 +937,108 @@ static __noinline int foreign_root(void)
 	__u32 z = 0;
 	struct inode_key *host = bpf_map_lookup_elem(&trust_host_root, &z);
 	return !host || host->ino != k.ino || host->dev != k.dev;
+}
+
+// SECCOMP_RET_ERRNO with errno 0: the syscall isn't run and returns 0, for an open the caller's stdin.
+#define SECCOMP_FORGED 0x00050000
+#define FILTER_STEPS (1 << 18) // instructions of all filters; past it they count as forging
+#define INSN_EXIT 0x95
+#define INSN_MOV32_K 0xb4
+#define INSN_XOR32_K 0xa4
+#define INSN_MOV32_X 0xbc
+#define INSN_XOR32_X 0xac
+#define INSN_XOR64_X 0xaf
+#define INSN_CALL 0x85
+#define CLASS_JMP 0x05
+#define CLASS_JMP32 0x06
+#define REGS(dst, src) ((dst) | (src) << 4)
+#define REG_AX 11 // the JIT's blinding register
+
+struct filter_scan {
+	__u64 filter; // struct seccomp_filter to walk after this one
+	__u64 insns;
+	__u32 len;
+	__u32 i;
+	__u32 clean;
+	__u32 pad;
+};
+
+// An instruction: code in bits 0-7, registers 8-15, offset 16-31, immediate 32-63. An unreadable one
+// reads as an exit, which forged_exit then refuses.
+static __always_inline __u64 filter_insn(struct filter_scan *s, __u32 i)
+{
+	__u64 insn = 0;
+	if (i >= s->len || bpf_probe_read_kernel(&insn, sizeof(insn), (void *)(s->insns + (__u64)i * sizeof(insn))))
+		return INSN_EXIT;
+	return insn;
+}
+
+#define INSN_OP(insn) ((__u32)(insn) & 0xffff) // code and registers
+#define OP(code, regs) ((code) | (regs) << 8)
+#define INSN_IMM(insn) ((__u32)((insn) >> 32))
+
+// forged_exit: the exit at i may return SECCOMP_FORGED. The kernel converts BPF_RET|BPF_K to a move
+// into r0 right before the exit (blinded: two constants xored in ax); anything else returns the
+// accumulator, whose value can't be told.
+static __always_inline int forged_exit(struct filter_scan *s, __u32 i)
+{
+	if (!i)
+		return 1;
+	__u64 set = filter_insn(s, i - 1);
+	if (INSN_OP(set) == OP(INSN_MOV32_K, REGS(0, 0)))
+		return INSN_IMM(set) == SECCOMP_FORGED;
+	if (INSN_OP(set) == OP(INSN_XOR32_X, REGS(0, 0)) || INSN_OP(set) == OP(INSN_XOR64_X, REGS(0, 0)))
+		return 0; // SECCOMP_RET_KILL_THREAD
+	if (INSN_OP(set) != OP(INSN_MOV32_X, REGS(0, REG_AX)) || i < 3)
+		return 1;
+	__u64 key = filter_insn(s, i - 2), val = filter_insn(s, i - 3);
+	if (INSN_OP(key) != OP(INSN_XOR32_K, REGS(REG_AX, 0)) || INSN_OP(val) != OP(INSN_MOV32_K, REGS(REG_AX, 0)))
+		return 1;
+	return (INSN_IMM(key) ^ INSN_IMM(val)) == SECCOMP_FORGED;
+}
+
+static long filter_step(__u32 n, struct filter_scan *s)
+{
+	if (s->i >= s->len) {
+		struct seccomp_filter *f = (void *)s->filter;
+		if (!f) {
+			s->clean = 1;
+			return 1;
+		}
+		struct bpf_prog *prog = BPF_CORE_READ(f, prog);
+		if (BPF_CORE_READ(f, notif) || !prog)
+			return 1;
+		s->filter = (__u64)BPF_CORE_READ(f, prev);
+		s->insns = (__u64)&prog->insnsi;
+		s->len = BPF_CORE_READ(prog, len);
+		s->i = 0;
+		return !s->len;
+	}
+	__u32 i = s->i++;
+	__u64 insn = filter_insn(s, i);
+	__u8 code = insn;
+	if (code == INSN_EXIT)
+		return forged_exit(s, i);
+	// A jump straight to an exit skips the move before it: that exit returns the accumulator.
+	if (((code & 7) == CLASS_JMP || (code & 7) == CLASS_JMP32) && code != INSN_CALL)
+		return (__u8)filter_insn(s, i + 1 + (__s16)(insn >> 16)) == INSN_EXIT;
+	return 0;
+}
+
+// forged_syscalls: a seccomp filter the current process was started under can answer its syscalls in the
+// kernel's place: through a listener, which puts its own file behind an open, or by returning success.
+// Its caller then decides what root's files say. A filter that only refuses or kills (containers,
+// Flatpak) passes. At exec only: later filters are the program's own.
+static __noinline int forged_syscalls(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!bpf_core_type_exists(struct seccomp_filter))
+		return 0;
+	struct filter_scan s = {.filter = (__u64)BPF_CORE_READ(task, seccomp.filter)};
+	if (!s.filter)
+		return 0;
+	bpf_loop(FILTER_STEPS, filter_step, &s, 0);
+	return !s.clean;
 }
 
 // own_mounts: exe's app builds the container it runs in (Steam's pressure-vessel).
@@ -1308,7 +1416,7 @@ static __noinline int trust_profile_anchor(struct dentry *dir, struct dentry *de
 	return 0;
 }
 
-// #2 library load allowlist: a whitelisted binary may map executable code only from a trusted
+// #2 library load allowlist: a whitelisted binary may map a library or executable code only from a trusted
 // library (allow_lib), an auto-trusted system file (root-owned, root-only-writable dir), a guarded
 // tree, its own JIT output or one of its app's reserved library names. An
 // untrusted exec-map is the shape of an LD_PRELOAD/dlopen of attacker code: logged and denied. Any
@@ -1320,7 +1428,7 @@ int trust_mmap(unsigned long long *ctx)
 	unsigned long prot = (unsigned long)ctx[2];
 	if (!file)
 		return 0;
-	if (!(prot & PROT_EXEC))
+	if (!(prot & PROT_EXEC) && !((unsigned long)ctx[3] & MAP_DENYWRITE))
 		return 0;
 
 	struct inode *inode;
@@ -1432,13 +1540,11 @@ static __always_inline void origin_taint_foreign(struct inode *inode)
 	__sync_val_compare_and_swap(&o->tainted, 0, 1);
 }
 
-SEC("lsm/path_unlink")
-int trust_path_unlink(unsigned long long *ctx)
+// Each judge_* body runs from its path_* hook and again from the inode_* one, the only one a change made
+// through a stacked filesystem reaches (guard.bpf.c, judge_unlink).
+static __always_inline int judge_unlink(struct dentry *dir, struct dentry *dentry)
 {
-	struct dentry *dentry = (struct dentry *)ctx[1];
-	if (!dentry)
-		return 0;
-	int r = suspect_denied(path_dentry((void *)ctx[0]), 1);
+	int r = suspect_denied(dir, 1);
 	if (r)
 		return r;
 	struct inode *inode;
@@ -1446,14 +1552,18 @@ int trust_path_unlink(unsigned long long *ctx)
 	return deny_if_protected(inode, dentry);
 }
 
-SEC("lsm/path_rename")
-int trust_path_rename(unsigned long long *ctx)
+SEC("lsm/path_unlink")
+int trust_path_unlink(unsigned long long *ctx)
+{
+	struct dentry *dentry = (struct dentry *)ctx[1];
+	return dentry ? judge_unlink(path_dentry((void *)ctx[0]), dentry) : 0;
+}
+
+static __always_inline int judge_rename(struct dentry *old_dir, struct dentry *old_dentry, struct dentry *new_dir,
+					struct dentry *new_dentry, unsigned int flags)
 {
 	// Deny a non-app caller renaming a protected binary AWAY (old_dentry) or anything OVER one
 	// (new_dentry victim).
-	struct dentry *old_dentry = (struct dentry *)ctx[1];
-	struct dentry *new_dentry = (struct dentry *)ctx[3];
-
 	if (old_dentry) {
 		struct inode *oi;
 		bpf_probe_read_kernel(&oi, sizeof(oi), &old_dentry->d_inode);
@@ -1473,14 +1583,11 @@ int trust_path_rename(unsigned long long *ctx)
 
 	// #3: the new name, and a directory arriving under roots it wasn't under. RENAME_EXCHANGE also
 	// moves new_dentry's inode to the old name, so it is checked both ways.
-	struct dentry *old_dir = path_dentry((void *)ctx[0]);
-	struct dentry *new_dir = path_dentry((void *)ctx[2]);
 	int sr = suspect_denied(old_dir, 1);
 	if (!sr)
 		sr = suspect_denied(new_dir, 1);
 	if (sr)
 		return sr;
-	unsigned int flags = (unsigned int)ctx[4];
 	if (glob_denied(new_dir, new_dentry))
 		return deny_plant(new_dentry);
 	if (dentry_is_dir(old_dentry) && glob_move_denied(old_dir, new_dir))
@@ -1496,14 +1603,32 @@ int trust_path_rename(unsigned long long *ctx)
 	return 0;
 }
 
+SEC("lsm/path_rename")
+int trust_path_rename(unsigned long long *ctx)
+{
+	return judge_rename(path_dentry((void *)ctx[0]), (struct dentry *)ctx[1], path_dentry((void *)ctx[2]),
+			    (struct dentry *)ctx[3], (unsigned int)ctx[4]);
+}
+
+static __always_inline int judge_rmdir(struct dentry *dir, struct dentry *dentry)
+{
+	// A reserved child removed, like one renamed away (glob_child_denied).
+	if (glob_child_denied(dir, dentry))
+		return deny_plant(dentry);
+	return 0;
+}
+
 SEC("lsm/path_rmdir")
 int trust_path_rmdir(unsigned long long *ctx)
 {
-	// A reserved child removed, like one renamed away (glob_child_denied).
+	return judge_rmdir(path_dentry((void *)ctx[0]), (struct dentry *)ctx[1]);
+}
+
+SEC("lsm/inode_rmdir")
+int trust_inode_rmdir(unsigned long long *ctx)
+{
 	struct dentry *dentry = (struct dentry *)ctx[1];
-	if (glob_child_denied(path_dentry((void *)ctx[0]), dentry))
-		return deny_plant(dentry);
-	return 0;
+	return dentry ? judge_rmdir(dentry_parent(dentry), dentry) : 0;
 }
 
 SEC("lsm/file_open")
@@ -1558,12 +1683,8 @@ int trust_file_open(unsigned long long *ctx)
 	return 0;
 }
 
-SEC("lsm/path_mknod")
-int trust_path_mknod(unsigned long long *ctx)
+static __always_inline int judge_new(struct dentry *dir, struct dentry *dentry)
 {
-	// Also regular-file creation: open(O_CREAT) reaches it via may_o_create().
-	struct dentry *dentry = (struct dentry *)ctx[1];
-	struct dentry *dir = path_dentry((void *)ctx[0]);
 	int r = suspect_denied(dir, 1);
 	if (r)
 		return r;
@@ -1572,17 +1693,47 @@ int trust_path_mknod(unsigned long long *ctx)
 	return 0;
 }
 
+static __always_inline int inode_new(struct dentry *dentry)
+{
+	return dentry ? judge_new(dentry_parent(dentry), dentry) : 0;
+}
+
+SEC("lsm/path_mknod")
+int trust_path_mknod(unsigned long long *ctx)
+{
+	// Also regular-file creation: open(O_CREAT) reaches it via may_o_create().
+	return judge_new(path_dentry((void *)ctx[0]), (struct dentry *)ctx[1]);
+}
+
+SEC("lsm/inode_create")
+int trust_inode_create(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1]);
+}
+
+SEC("lsm/inode_mknod")
+int trust_inode_mknod(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1]);
+}
+
+SEC("lsm/inode_mkdir")
+int trust_inode_mkdir(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1]);
+}
+
+// No profile anchor: the program's own view of its profile is what path_symlink judged.
+SEC("lsm/inode_symlink")
+int trust_inode_symlink(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1]);
+}
+
 SEC("lsm/path_mkdir")
 int trust_path_mkdir(unsigned long long *ctx)
 {
-	struct dentry *dentry = (struct dentry *)ctx[1];
-	struct dentry *dir = path_dentry((void *)ctx[0]);
-	int r = suspect_denied(dir, 1);
-	if (r)
-		return r;
-	if (glob_denied(dir, dentry))
-		return deny_plant(dentry);
-	return 0;
+	return judge_new(path_dentry((void *)ctx[0]), (struct dentry *)ctx[1]);
 }
 
 // Chromium's profile lock (SingletonLock) is a symlink: this hook runs before the filesystem can
@@ -1602,21 +1753,28 @@ int trust_path_symlink(unsigned long long *ctx)
 	return 0;
 }
 
-SEC("lsm/path_link")
-int trust_path_link(unsigned long long *ctx)
+static __always_inline int judge_link(struct dentry *old_dentry, struct dentry *dir, struct dentry *new_dentry)
 {
-	struct dentry *old_dentry = (struct dentry *)ctx[0];
-	struct dentry *new_dentry = (struct dentry *)ctx[2];
-	struct dentry *dir = path_dentry((void *)ctx[1]);
-	int r = suspect_denied(dir, 1);
+	int r = judge_new(dir, new_dentry);
 	if (r)
 		return r;
-	if (glob_denied(dir, new_dentry))
-		return deny_plant(new_dentry);
 	// A second name for a not-yet-whitelisted match would let it be rewritten under that name.
 	if (old_dentry && glob_denied(dentry_parent(old_dentry), old_dentry))
 		return deny_plant(old_dentry);
 	return 0;
+}
+
+SEC("lsm/path_link")
+int trust_path_link(unsigned long long *ctx)
+{
+	return judge_link((struct dentry *)ctx[0], path_dentry((void *)ctx[1]), (struct dentry *)ctx[2]);
+}
+
+SEC("lsm/inode_link")
+int trust_inode_link(unsigned long long *ctx)
+{
+	struct dentry *new_dentry = (struct dentry *)ctx[2];
+	return new_dentry ? judge_link((struct dentry *)ctx[0], dentry_parent(new_dentry), new_dentry) : 0;
 }
 
 // memfd_create() allocates its file without security_file_open(), so a memfd's provenance is
@@ -2172,7 +2330,7 @@ static __always_inline void launch_clean(void)
 // (any other exe's positional argv, `steam steam://...`, would mark it). A whitelisted binary with
 // argv/env rules (guard_bin_rules) is scanned too, and a matched deny rule marks it SUSPECT_ARGV.
 // A TRUSTED_BUNFIG image is marked SUSPECT_BUNFIG unscanned, and a whitelisted one whose caller
-// decides what root's paths hold (foreign_mounts, foreign_root) SUSPECT_ARGV.
+// decides what root's paths hold (foreign_mounts, foreign_root, forged_syscalls) SUSPECT_ARGV.
 SEC("tp_btf/sched_process_exec")
 int trust_exec_launch(unsigned long long *ctx)
 {
@@ -2204,6 +2362,8 @@ int trust_exec_launch(unsigned long long *ctx)
 			why = unadmitted || own_mounts(&k) ? 0 : WHY_MOUNTNS;
 		else if (foreign_root())
 			why = WHY_CHROOT;
+		if (!why && forged_syscalls())
+			why = WHY_SECCOMP;
 		if (why) {
 			if (mark_argv(why))
 				bpf_send_signal(9); // SIGKILL
@@ -2334,6 +2494,9 @@ int trust_inode_unlink(unsigned long long *ctx)
 	struct dentry *dentry = (struct dentry *)ctx[1];
 	if (!dentry)
 		return 0;
+	int r = judge_unlink(dentry_parent(dentry), dentry);
+	if (r)
+		return r;
 	struct inode *inode = NULL;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
 	return trust_supersede(inode);
@@ -2343,9 +2506,13 @@ int trust_inode_unlink(unsigned long long *ctx)
 SEC("lsm/inode_rename")
 int trust_inode_rename(unsigned long long *ctx)
 {
+	struct dentry *old_dentry = (struct dentry *)ctx[1];
 	struct dentry *new_dentry = (struct dentry *)ctx[3];
-	if (!new_dentry)
+	if (!old_dentry || !new_dentry)
 		return 0;
+	int r = judge_rename(dentry_parent(old_dentry), old_dentry, dentry_parent(new_dentry), new_dentry, 0);
+	if (r)
+		return r;
 	struct inode *victim = NULL;
 	bpf_probe_read_kernel(&victim, sizeof(victim), &new_dentry->d_inode);
 	return trust_supersede(victim);

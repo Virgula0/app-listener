@@ -11,7 +11,7 @@ import (
 )
 
 // noteAllowUntraced is noteAllow for a row about to admit exe. The first time any resource admits it,
-// processes already running it under a tracer are refused (guard_refuse_traced), before the caller
+// processes already running it under a tracer or perf event are refused (guard_refuse_traced), before the caller
 // writes the row. Serialized: a guard admitting the same exe meanwhile waits for that.
 func (e *engine) noteAllowUntraced(res uint32, exe GuardInodeKey, action uint8) error {
 	e.tracedMu.Lock()
@@ -33,10 +33,10 @@ func refuseTraced(prog *cilium.Program) error {
 	for ; len(b) >= 4; b = b[4:] {
 		v := binary.LittleEndian.Uint32(b)
 		if v&failed != 0 {
-			return fmt.Errorf("tgid %d runs a newly whitelisted binary under a tracer and can't be marked: stop it first",
+			return fmt.Errorf("tgid %d runs a newly whitelisted binary under a tracer or perf event and can't be marked: stop it first",
 				v&^failed)
 		}
-		log.Warnf("guard: tgid %d runs a whitelisted binary under a tracer attached before that: it is refused every "+
+		log.Warnf("guard: tgid %d runs a whitelisted binary under a tracer or perf event attached before that: it is refused every "+
 			"protected file until it is restarted", v)
 	}
 	return nil

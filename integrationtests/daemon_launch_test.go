@@ -737,6 +737,50 @@ func (s *IntegrationSuite) TestDaemon_UserMadeFileViewRefused() {
 	s.exec(c, []string{"sh", "-c", "pkill -f ' await '; pkill -f 'app-listener daemon' || true"})
 }
 
+// A whitelisted program started under a seccomp filter that can answer its syscalls in the kernel's
+// place (ssh's open of its configuration returning its caller's file) reads no secret. Filters that only
+// refuse or kill, as containers install, change nothing.
+func (s *IntegrationSuite) TestDaemon_ForgingSeccompFilterRefused() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	const dir, tool, forge = "/home/u1000/.sec", "/home/u1000/bin/tool", "/exploits/seccomp_forge"
+	const secret = dir + "/secret"
+	s.exec(c, []string{"mkdir", "-p", "/exploits", "/etc/app-listener", "/home/u1000/bin", dir})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), tool, 0o755),
+		"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("."+forge), forge, 0o755))
+	code, out := s.exec(c, []string{"sh", "-c", "printf '" + launchMarker + "' > " + secret + " && chown -R 1000:1000 " + dir + " 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	read := func(launcher string) string {
+		_, out := s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c",
+			launcher + " " + tool + " read " + secret + " 2>&1"})
+		return out
+	}
+	kinds := []string{"notify", "zero", "accum", "hidden", "deep", "under"}
+	for _, k := range append(kinds, "sandbox") {
+		s.Require().Containsf(read(forge+" "+k), "STOLEN|"+launchMarker, "control, no daemon: %s must reach the file", k)
+	}
+
+	s.startDaemon(c, "[watch "+dir+"]\nneed_encryption: false\n"+tool)
+	check := func(when string) {
+		for _, launcher := range []string{"", forge + " sandbox"} {
+			out := read(launcher)
+			s.Require().Containsf(out, "STOLEN|"+launchMarker, "%s: %q must read its resource: %s\ndaemon log:\n%s", when, launcher,
+				out, s.readDaemonLog(c))
+		}
+		for _, k := range kinds {
+			s.Require().NotContainsf(read(forge+" "+k), launchMarker, "%s: %s read the secret\ndaemon log:\n%s", when, k,
+				s.readDaemonLog(c))
+		}
+	}
+	check("at start")
+	s.Require().Contains(s.readDaemonLog(c), "word=seccomp-filter")
+	s.requireDenialLogged(c, "ARGV", "secret")
+	s.reloadAndAwait(c)
+	check("after a reload")
+}
+
 // A whitelisted browser that locks or opens one of its profile anchors outside every guarded tree
 // (--profile, --user-data-dir, HOME) runs on a profile its caller made: it, and what it forks and
 // execs, are refused the secret. Inside the tree, under another binary's name or with a name no

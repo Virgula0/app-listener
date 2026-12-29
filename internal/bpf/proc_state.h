@@ -39,7 +39,7 @@ static __always_inline __u64 leader_start(struct task_struct *task)
 	return start;
 }
 
-static __noinline __attribute__((unused)) int proc_key_of(struct task_struct *task, struct proc_key *k)
+static __always_inline int proc_key_of(struct task_struct *task, struct proc_key *k)
 {
 	struct task_struct *leader = task_leader(task);
 	k->start = 0;
@@ -151,7 +151,7 @@ static __always_inline int stamp_settle_row(struct stamp_pend *p, struct proc_ke
 // (trust_mmap judges only new mappings, so a reload whitelisting the exe would not catch it).
 // SUSPECT_LAUNCH: a runtime started with env/argv that run its caller's code (trust_exec_launch).
 // SUSPECT_ARGV: a whitelisted binary started with argv/env one of its rules names (trust_argv), or
-// where its caller decides what root's paths hold (foreign_mounts, foreign_root).
+// where its caller decides what root's paths hold (foreign_mounts, foreign_root, forged_syscalls).
 // SUSPECT_PROFILE: a browser that locked or opened a profile outside every secret root
 // (trust_profile_anchor). Kept across exec: the profile, not the image, is the caller's.
 // SUSPECT_UNJUDGED: exec'd, its launch not judged clean yet (trust_bprm_committed).

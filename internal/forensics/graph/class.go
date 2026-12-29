@@ -44,6 +44,7 @@ const (
 var gateLabels = map[string]string{
 	GatePtrace: GatePtrace, GateTracedExec: GateTracedExec, GateProcMem: GateProcMem,
 	GateCoredump: GateCoredump, GateRawDevice: GateRawDevice, GateBtrfsIoctl: GateBtrfsIoctl,
+	"PERF": GatePtrace, // memory read through a perf event
 	// guard.RawDeviceResourceLabel / BtrfsIoctlResourceLabel, as a gate denial's Resource.
 	"raw-block-device": GateRawDevice, "btrfs-ioctl": GateBtrfsIoctl,
 }

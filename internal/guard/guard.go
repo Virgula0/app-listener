@@ -58,7 +58,7 @@ type GuardEvent struct {
 	// FsGate labels a gate denial that names no resource (RawDeviceResourceLabel, BtrfsIoctlResourceLabel,
 	// ConfinedConnectResourceLabel, AgentOnlyResourceLabel); don't attribute it to a watched path.
 	FsGate string
-	// Process names a process-gate denial ("PTRACE", "TRACED_EXEC", "PROC_MEM"): no file involved;
+	// Process names a process-gate denial ("PTRACE", "TRACED_EXEC", "PROC_MEM", "PERF"): no file involved;
 	// Path is "pid=<n> comm=<name>" of the other task. Empty for path-keyed events.
 	Process string
 	// Scope labels a process-gate denial judged for several resources: MultipleResourceLabel (the
@@ -115,6 +115,7 @@ const (
 	guardReasonAgentOnly  = 9
 	guardReasonCoredump   = 10
 	guardReasonOffline    = 11
+	guardReasonPerf       = 12
 
 	guardReasonGateMask     = 0xff
 	guardReasonSuspectShift = 8
@@ -157,6 +158,8 @@ func processGateLabel(reason uint32) string {
 		return "PROC_MEM"
 	case guardReasonCoredump:
 		return "COREDUMP"
+	case guardReasonPerf:
+		return "PERF"
 	default:
 		return ""
 	}
@@ -770,6 +773,7 @@ func (g *Guard) PinDegraded() bool { return SharedPinDegraded() }
 // borrows its identity, so the guard's inode-keyed policy is bypassable; without the socket ones,
 // anyone can talk to an agent socket bound inside a guarded tree or a guarded loopback port;
 // without cred_prepare, any same-uid process SIGSEGVs a whitelisted app and reads its core dump;
+// without perf_event_alloc, one samples its stack;
 // without task_alloc, a child whose fork tracepoint the kernel skips loses its parent's taint and
 // stamp, and without task_free a reused task address or a full map mixes processes up; without
 // sb_delete, a file on a new filesystem under an unmounted one's device passes for its binary.
@@ -791,7 +795,7 @@ var requiredHooks = map[string]bool{
 	"task_prctl": true, "unix_stream_connect": true, "unix_may_send": true,
 	"socket_sendmsg": true, "socket_recvmsg": true, "socket_connect": true, "socket_listen": true,
 	"socket_bind": true, "socket_accept": true, "sock_graft": true, "socket_getsockopt": true, hookMmapFile: true,
-	"cred_prepare": true, hookTaskAlloc: true, hookTaskFree: true, "sb_delete": true,
+	"cred_prepare": true, "perf_event_alloc": true, hookTaskAlloc: true, hookTaskFree: true, "sb_delete": true,
 }
 
 // ExeActionsPinName/ExeEventsPinName are the pin suffixes of guard_exe_actions/guard_exe_events
@@ -884,6 +888,7 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardSbMount, "sb_mount"},
 		{o.GuardTaskPrctl, "task_prctl"},
 		{o.GuardPtraceAccessCheck, "ptrace_access_check"},
+		{o.GuardPerfEventAlloc, "perf_event_alloc"},
 		{o.GuardCredPrepare, "cred_prepare"},
 		{o.GuardBprmCheckSecurity, "bprm_check_security"},
 		{o.GuardTaskAlloc, hookTaskAlloc},
@@ -893,6 +898,12 @@ func guardLSMHooks(o *GuardObjects, ioctlCompat bool) []lsmHook {
 		{o.GuardBprmCommitted, hookBprmCommitted},
 		{o.GuardInodeUnlink, hookInodeUnlink},
 		{o.GuardInodeRename, hookInodeRename},
+		{o.GuardInodeCreate, "inode_create"},
+		{o.GuardInodeMknod, "inode_mknod"},
+		{o.GuardInodeMkdir, "inode_mkdir"},
+		{o.GuardInodeSymlink, "inode_symlink"},
+		{o.GuardInodeRmdir, "inode_rmdir"},
+		{o.GuardInodeLink, "inode_link"},
 		{o.GuardFileIoctl, "file_ioctl"},
 		{o.GuardUnixStreamConnect, "unix_stream_connect"},
 		{o.GuardUnixMaySend, "unix_may_send"},
@@ -1701,6 +1712,9 @@ func (g *Guard) writeGuardConfig(modeKey uint64) error {
 	if putErr := g.objs().GuardResConfig.Put(g.resID, cfg); putErr != nil {
 		return fmt.Errorf("writing resource slot %d: %w", g.resID, putErr)
 	}
+	if putErr := g.objs().GuardRootNext.Put(g.resID, GuardInodeKey{}); putErr != nil {
+		return fmt.Errorf("clearing the root successor of slot %d: %w", g.resID, putErr)
+	}
 	return nil
 }
 
@@ -2307,6 +2321,11 @@ func (g *Guard) ReconcileInodes() error {
 		// Re-read: a row another resource claimed since the walk is not ours to delete.
 		var cur uint32
 		if g.objs().GuardInodes.Lookup(k, &cur) != nil || cur != g.resID {
+			continue
+		}
+		// Saved over the root since the walk: the kernel guards it, the next follow anchors it.
+		var next GuardInodeKey
+		if g.objs().GuardRootNext.Lookup(g.resID, &next) != nil || next == k {
 			continue
 		}
 		if delErr := g.objs().GuardInodes.Delete(k); delErr != nil && !errors.Is(delErr, cilium.ErrKeyNotExist) {

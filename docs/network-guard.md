@@ -37,7 +37,7 @@ A whitelist row admits the binary's **code**, not whatever ends up running insid
 whitelisted process loses network access until it execs again when:
 
 - it was started with `LD_PRELOAD` or `LD_AUDIT` (`NETGUARD|...|true|ld-preload`), or
-- it maps executable code its binary doesn't vouch for, such as a `dlopen` or `LD_LIBRARY_PATH`
+- it maps a library or executable code its binary doesn't vouch for, such as a `dlopen` or `LD_LIBRARY_PATH`
   library (`|code-suspect`).
 
 System libraries (root-owned, in a root-owned directory, on a mount without `nosuid`) are fine,

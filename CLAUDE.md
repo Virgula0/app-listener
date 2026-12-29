@@ -240,6 +240,10 @@ lookups never match, stored values are random. Both happened here and both passe
 value type fails at the first row. After changing a layout, `grep -n '(&<map>,'` every
 site and check each argument's declared type.
 
+**`path_rename` is at the stack limit, not the insn one.** Its chain (hook frame, `check_and_emit_args`, that
+body's deepest callee) is 496 of 512 bytes, and compilers differ by 8-16 bytes per frame: anything it needs
+after the decision goes in `rename_allowed`, and nothing below `check_and_emit_args` may grow a buffer.
+
 **Other levers**
 - Don't carry extra live state through a bounded walk; decide it once after the loop.
 - Shrinking a map's value type helps: it is copied at every walk step.
@@ -340,7 +344,9 @@ nothing, so the process refuses to start instead.
   keys), the `sched_process_exec` tracepoint (`guard_exec_applet`: multicall applet
   identity), and `file_ioctl` + `file_ioctl_compat` (the btrfs copy-ioctl gate; without
   them a snapshot copies a guarded tree unguarded) are mandatory, the rest are best-effort
-  (a missing hook logs a warning, enforcement continues). `file_ioctl_compat` (6.8+) is
+  (a missing hook logs a warning, enforcement continues). A stacked filesystem (overlayfs) reaches only the `inode_*`
+  hooks, so every name change is judged by one `judge_*` body from its `path_*` hook and again from its `inode_*` one;
+  an exchange runs `inode_rename` twice, in both directions, with no flag. `file_ioctl_compat` (6.8+) is
   swapped for an inert program on kernels whose BTF lacks `bpf_lsm_file_ioctl_compat`
   (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused

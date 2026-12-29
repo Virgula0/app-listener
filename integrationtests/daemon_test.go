@@ -395,6 +395,28 @@ need_encryption: false
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
+// A library with no executable segment runs code all the same (an init_array pointer into libc). A data
+// file mapped by the program itself is not a library.
+func (s *IntegrationSuite) TestDaemon_Bypass_DataOnlyLibrary() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const app = "/usr/local/bin/app"
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/dataonly_lib.so"), "/tmp/data.so", 0o755))
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/rawfsop"), app, 0o755))
+	s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener; echo x > /protected/secret; echo data > /tmp/file; chown 1000 /tmp/file /tmp/data.so"})
+	const preload = "LD_PRELOAD=/tmp/data.so /usr/bin/true a b 2>&1"
+	code, out := s.exec(c, []string{"sh", "-c", preload})
+	s.Require().Equalf(3, code, "control: its pointer did not run: %s", out)
+
+	s.startDaemon(c, "[watch /protected]\nneed_encryption: false\n/usr/bin/true\n"+app)
+	code, out = s.exec(c, []string{"sh", "-c", preload})
+	s.Require().Zerof(code, "the library's pointer ran: %s\ndaemon log:\n%s", out, s.readDaemonLog(c))
+	s.Require().Contains(s.readDaemonLog(c), "/tmp/data.so")
+	code, out = s.exec(c, []string{app, "map", "/tmp/file"})
+	s.Require().Zerof(code, "a data file mapped by a whitelisted program: %s", out)
+	s.Require().Contains(out, "mapped d")
+}
+
 // Bypass (finding #5): is_system_trusted auto-trusts any library reported as root-owned in a
 // root-owned directory. File ownership on a user-mountable filesystem (FUSE) is whatever the
 // unprivileged mounter's server claims, so it proves nothing about root control: a normal user can

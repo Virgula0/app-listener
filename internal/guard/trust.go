@@ -489,6 +489,12 @@ func (t *TrustGuard) hooks() []trustHook {
 		{t.objs.TrustPathRmdir, "path_rmdir", false},
 		{t.objs.TrustPathSymlink, "path_symlink", false},
 		{t.objs.TrustPathLink, "path_link", false},
+		{t.objs.TrustInodeCreate, "inode_create", false},
+		{t.objs.TrustInodeMknod, "inode_mknod", false},
+		{t.objs.TrustInodeMkdir, "inode_mkdir", false},
+		{t.objs.TrustInodeSymlink, "inode_symlink", false},
+		{t.objs.TrustInodeRmdir, "inode_rmdir", false},
+		{t.objs.TrustInodeLink, "inode_link", false},
 		// The code-suspect lifecycle (trust_code_suspect). bprm_committed_creds and task_free clear
 		// marks; without them marks go stale. Required together with the fork tracepoint
 		// (attachSuspectFork), or a suspect process's children would escape the mark.

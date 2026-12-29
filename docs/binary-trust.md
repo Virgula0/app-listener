@@ -380,6 +380,13 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   makes one for its sandboxed processes), and so does a mount namespace root made (a system
   service's `PrivateTmp=`, `snap`). The Steam client and its helpers are exempt from the first
   case, by file name: they run in a container Steam builds itself.
+- Every whitelisted binary, started under a seccomp filter that can answer its system calls in the
+  kernel's place (`word=seccomp-filter`). A filter survives the exec, so its author could hand `ssh`
+  another file when it opens its configuration. Refused: a filter with a listener
+  (`SECCOMP_RET_USER_NOTIF`), one that makes a call succeed without running it
+  (`SECCOMP_RET_ERRNO` with errno 0, as `systemd-nspawn --suppress-sync=` installs), and one whose
+  verdict is computed (`BPF_RET|BPF_A`). Filters that only fail or kill calls (Docker, Flatpak,
+  `SystemCallFilter=`) pass, and so do those a program installs on itself.
 
 A rule's words match in order anywhere in the arguments, with anything between them, so a flag's
 value can't split them (`gh auth --hostname x token`). Add your own with

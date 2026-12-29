@@ -767,6 +767,9 @@ func (e *engine) release(id uint32) {
 			if err := e.objs.GuardResConfig.Put(id, GuardResConfig{}); err != nil {
 				log.Warnf("guard: clearing resource slot %d: %v", id, err)
 			}
+			if err := e.objs.GuardRootNext.Put(id, GuardInodeKey{}); err != nil {
+				log.Warnf("guard: clearing the root successor of slot %d: %v", id, err)
+			}
 			// A later resource reusing the id must start with its allowed events reported.
 			if err := e.objs.GuardQuietAllow.Put(id, uint8(0)); err != nil {
 				log.Warnf("guard: clearing quiet-allow flag of slot %d: %v", id, err)

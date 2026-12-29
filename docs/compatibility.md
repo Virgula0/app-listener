@@ -70,6 +70,7 @@ These must attach or the guard refuses to start:
 - `cred_prepare` (core dumps)
 - the `sched_process_exec` tracepoint (launch scan of whitelisted runtimes)
 - `file_ioctl`, `file_ioctl_compat` (btrfs copy ioctls)
+- `perf_event_alloc` ([perf events](daemon.md#perf-events))
 - `task_prctl` (refuses `prctl(PR_SET_MM)` rewrites of a process's executable, which would borrow
   another binary's identity); `network guard` requires it too
 - `unix_stream_connect`, `unix_may_send`, `socket_sendmsg`, `socket_recvmsg`, `socket_connect`,
