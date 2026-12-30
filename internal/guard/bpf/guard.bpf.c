@@ -965,10 +965,14 @@ static __noinline int rename_allowed(struct inode *inode, struct inode *victim, 
 	return 0;
 }
 
-// guard_moved_dir gives a directory moved into res a row, so its new location is guarded.
-static __noinline int guard_moved_dir(struct inode *inode, __u32 res)
+// guard_moved_in gives what is moved into res a row: a directory so its new location is guarded, a
+// file for guarded_by_other_name (a link made while the rename runs would escape a check of i_nlink).
+static __noinline int guard_moved_in(struct inode *inode, __u32 res)
 {
-	if (inode && should_add_new_dir(res) && (BPF_CORE_READ(inode, i_mode) & S_IFMT) == S_IFDIR)
+	if (!inode)
+		return 0;
+	umode_t type = BPF_CORE_READ(inode, i_mode) & S_IFMT;
+	if (type == S_IFREG || (type == S_IFDIR && should_add_new_dir(res)))
 		add_inode_to_guard(inode, res);
 	return 0;
 }
@@ -1199,6 +1203,53 @@ static __noinline int disconnected_file(struct dentry *dentry, struct inode *ino
 	return (mode & S_IFMT) != S_IFDIR;
 }
 
+// linked_file: a regular file with several names (hard links).
+static __always_inline bool linked_file(struct inode *inode)
+{
+	umode_t mode = 0;
+	unsigned int nlink = 0;
+	if (!inode)
+		return false;
+	bpf_probe_read_kernel(&nlink, sizeof(nlink), &inode->i_nlink);
+	bpf_probe_read_kernel(&mode, sizeof(mode), &inode->i_mode);
+	return nlink > 1 && (mode & S_IFMT) == S_IFREG;
+}
+
+// guarded_by_other_name: the file is in a guarded tree under another of its names. No link out of a tree
+// is admitted while its guard runs, but one made before (or before the file was moved in) stays. A row
+// is no proof for a file with one name: it may have moved out, or be another file reusing the number.
+static __noinline int guarded_by_other_name(struct inode *inode, __u32 *out_res)
+{
+	__u32 res = GUARD_RES_NONE;
+	if (!out_res || !linked_file(inode) || !read_inode_guard(inode, &res) || !res_cfg(res))
+		return 0;
+	*out_res = res;
+	return 1;
+}
+
+// note_linked gives a file opened inside res a row of its own when it has other names, for
+// guarded_by_other_name: one that came in with a directory has none before the next sweep.
+static __noinline int note_linked(struct inode *inode, __u32 res)
+{
+	struct inode_key ikey = {};
+	if (res != GUARD_RES_GLOBAL && linked_file(inode) && inode_key_of(inode, &ikey) &&
+	    bpf_map_update_elem(&guard_inodes, &ikey, &res, BPF_NOEXIST) == -E2BIG)
+		count_degrade(0);
+	return 0;
+}
+
+// guarded_past_rows judges a name neither the file's nor its parent's row settles (runtime-created dir, file
+// deeper than the eager scan, map filled mid-scan, stale row): inside the guarded region = guarded, which
+// guarded_ancestor_from confines to the root itself. The name used decides before another one does: each
+// may lie in a resource of its own. Out of line for file_open's and file_permission's frames.
+static __noinline int guarded_past_rows(struct dentry *dentry, struct inode *file_inode, __u32 *out_res)
+{
+	if (!dentry || !out_res)
+		return 0;
+	return guarded_ancestor_from(dentry, 1, out_res, ANCESTOR_WALK + 1) ||
+	       guarded_by_other_name(file_inode, out_res);
+}
+
 static __always_inline int is_guarded_access(struct dentry *dentry, struct inode *file_inode,
 					     __u32 *out_res)
 {
@@ -1230,10 +1281,7 @@ static __always_inline int is_guarded_access(struct dentry *dentry, struct inode
 			*out_res = res;
 		return 1;
 	}
-	// Neither the file nor its parent has a row that holds (runtime-created dir, file deeper than the
-	// eager scan, map filled mid-scan, stale row): walk the dentry chain; inside the guarded region =
-	// guarded. guarded_ancestor_within_limit applies root confinement itself.
-	return guarded_ancestor_from(dentry, 1, out_res, ANCESTOR_WALK + 1);
+	return guarded_past_rows(dentry, file_inode, out_res);
 }
 
 // fill_path writes dentry's path from its filesystem's root to out, for the event only: no decision reads
@@ -2007,6 +2055,8 @@ int guard_file_open(unsigned long long *ctx)
 		bpf_probe_read_kernel(&f_mode, sizeof(f_mode), &file->f_mode);
 		bool is_write_open = (f_mode & FMODE_WRITE) != 0;
 		int ret = check_and_emit_ex(EVENT_OPEN, dentry, NULL, false, NULL, is_exec_open, false, is_write_open, GUARD_REASON_NONE, res);
+		if (ret == 0)
+			note_linked(inode, res);
 		if (ret == 0 && !is_readonly_mode(res))
 			mark_tainted(res);
 		return ret;
@@ -2378,7 +2428,7 @@ static __always_inline int judge_rename(struct dentry *old_parent, struct dentry
 		int ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, again, dst_res);
 		if (ret != 0)
 			return ret;  // blocked — reject the rename
-		guard_moved_dir(inode, dst_res);
+		guard_moved_in(inode, dst_res);
 	}
 	return 0;
 

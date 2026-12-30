@@ -14,8 +14,8 @@ import (
 const maxReportedOutsideLinks = 5
 
 // refuseOutsideHardlinks errors when a regular file under root has more links than names inside
-// root: another name lives outside the tree. The guard confines a hit to names whose dentry chain
-// reaches the watch root, so that outside name reads the plaintext once the key is provisioned. A
+// root: another name lives outside the tree. The guard judges that name by the file's guard_inodes row,
+// which it has only once the tree is scanned, after the unlock: it would read the plaintext until then. A
 // guard denies link() of a guarded file, but not while none is attached (daemon stopped, update),
 // and fscrypt only checks an encrypted link DESTINATION, so a locked vault's file links out fine.
 // Called before provisioning, with the guard already attached: no new name can appear meanwhile.

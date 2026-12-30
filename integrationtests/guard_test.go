@@ -1351,6 +1351,59 @@ func (s *IntegrationSuite) TestGuard_Bypass_MountOver() {
 	}
 }
 
+// Bypass: a guarded file's second name outside the tree, made while no guard ran or before a
+// whitelisted program moved the file in. Whatever is written to the file later must not be readable,
+// nor the file writable, through it.
+func (s *IntegrationSuite) TestGuard_Bypass_HardlinkFromBefore() {
+	c := s.guardContainer()
+	// pooled: terminated at suite end
+
+	const secret = "LINKED-FROM-BEFORE-SECRET"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /watch/sub /linked && cd /linked && " +
+		"for f in db sub/deep; do echo old > /watch/$f; done && ln /watch/db db && ln /watch/sub/deep deep && " +
+		"mkdir dir && for f in moving free dir/file; do echo old > $f; ln $f $(basename $f)-alias; done"})
+	defer s.exec(c, []string{"sh", "-c", "for f in /linked/*; do unlink $f; done; rmdir /linked/dir /linked"})
+	s.startGuardStd(c, "/watch", "-w", "/usr/bin/bash", "-w", "/usr/bin/mv")
+	defer s.stopGuard(c)
+
+	for from, to := range map[string]string{"/linked/moving": "/watch/moved", "/linked/dir": "/watch/dir"} {
+		code, out := s.exec(c, []string{"/usr/bin/mv", from, to})
+		s.Require().Equalf(0, code, "the whitelisted mv must move %s in: %s", from, out)
+	}
+	code, out := s.exec(c, []string{"bash", "-c", "for f in db sub/deep moved dir/file; do echo " + secret + " > /watch/$f || exit 1; done"})
+	s.Require().Equalf(0, code, "the whitelisted bash must write the tree: %s", out)
+
+	for _, tc := range []struct{ name, alias, inside string }{
+		{"linked before the guard", "/linked/db", "/watch/db"},
+		{"linked before the guard, in a subdirectory", "/linked/deep", "/watch/sub/deep"},
+		{"linked, then moved in", "/linked/moving-alias", "/watch/moved"},
+		{"linked, then moved in with its directory", "/linked/file-alias", "/watch/dir/file"},
+	} {
+		s.Run(tc.name, func() {
+			_, ids := s.exec(c, []string{"bash", "-c", "[[ " + tc.alias + " -ef " + tc.inside + " ]] && echo same"})
+			s.Require().Contains(ids, "same", "fixture: both names must be one file")
+
+			before := s.readGuardLog(c)
+			code, out := s.exec(c, []string{"cat", tc.alias})
+			s.Require().NotContains(out, secret, "the outside name read the guarded file")
+			s.Require().NotEqual(0, code)
+			s.requireCatBlocked(guardDeltaEvents(before, s.readGuardLog(c)))
+
+			s.exec(c, []string{"sh", "-c", "echo TAMPERED > " + tc.alias})
+			_, out = s.exec(c, []string{"bash", "-c", "read -r l < " + tc.inside + "; echo $l"})
+			s.Require().Contains(out, secret, "the outside name wrote the guarded file")
+
+			_, out = s.exec(c, []string{"bash", "-c", "read -r l < " + tc.alias + "; echo $l"})
+			s.Require().Contains(out, secret, "the whitelist holds through either name")
+		})
+	}
+
+	code, out = s.exec(c, []string{"cat", "/linked/free", "/linked/free-alias"})
+	s.Require().Equalf(0, code, "a hard-linked file no guard holds stays readable: %s", out)
+	code, out = s.exec(c, []string{"unlink", "/linked/db"})
+	s.Require().Equalf(0, code, "the outside name can be removed: %s", out)
+}
+
 // Bypass: process_vm_readv steals guarded content from memory without touching VFS. Blocked at
 // ptrace_access_check: any process that read a guarded file is tainted, and a non-whitelisted
 // caller gets -EPERM. If the taint/ptrace check is missing the dump succeeds (root has
@@ -2208,8 +2261,11 @@ func (s *IntegrationSuite) TestGuard_DeepRuntimeTree_AncestorWalk_Tmpfs() {
 	code, out = s.exec(c, []string{"/usr/bin/mkdir", deep + "/newdir"})
 	s.Require().NotEqualf(0, code, "mkdir at depth 20 on tmpfs should be blocked: %s", out)
 
-	logAfter := s.readGuardLog(c)
-	deltaEvents := guardDeltaEvents(logBefore, logAfter)
+	var deltaEvents []guardEvent
+	lastDenied := func(e guardEvent) bool { return e.Type == "MKDIR" && e.Comm == "mkdir" && e.Blocked }
+	for dl := time.Now().Add(10 * time.Second); time.Now().Before(dl) && !slices.ContainsFunc(deltaEvents, lastDenied); {
+		deltaEvents = guardDeltaEvents(logBefore, s.readGuardLog(c))
+	}
 	s.Require().NotEmpty(deltaEvents, "expected blocked events in guard log")
 	s.requireCatBlocked(deltaEvents)
 	s.requireBlockedEvent(deltaEvents, "DELETE", "rm")
@@ -2581,7 +2637,8 @@ func (s *IntegrationSuite) TestGuard_SweepInodes_RecreatedDirRoot() {
 	c := s.newGuardTestContainer()
 	// pooled: terminated at suite end
 
-	s.runGuardTest(c, "TestSweepInodesRecreatedDirRoot")
+	s.runGuardTest(c, "TestSweepInodesRecreatedDirRoot$")
+	s.runGuardTest(c, "TestSweepInodesRecreatedDirRootReusedNumber")
 }
 
 func (s *IntegrationSuite) TestGuard_SweepInodes_DirRootGated() {

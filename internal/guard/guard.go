@@ -1970,6 +1970,12 @@ func (g *Guard) scanRoot(root *rootHandle) error {
 // guard_config[3..4] anchor and g.rootKey, then evict oldKey. A stale anchor would stop guarding
 // the recreated resource and deny whatever reuses the freed inode number.
 func (g *Guard) reanchorRoot(oldKey GuardInodeKey, root *rootHandle) error {
+	cfg, err := g.resConfig()
+	if err != nil {
+		return err
+	}
+	// guard_inode_free zeroed the anchor and dropped the row: one at oldKey now is a new file's.
+	freed := cfg.RootIno == 0
 	if err := g.scanRoot(root); err != nil {
 		return err
 	}
@@ -1983,6 +1989,9 @@ func (g *Guard) reanchorRoot(oldKey GuardInodeKey, root *rootHandle) error {
 	// Again: a trust apply that read the anchor before it moved may have put the row back.
 	if err := releaseRootTrust(g.resID, oldKey); err != nil {
 		return fmt.Errorf("untrusting libraries under the old root of %s: %w", g.path, err)
+	}
+	if freed {
+		return nil
 	}
 	if delErr := g.objs().GuardInodes.Delete(oldKey); delErr != nil && !errors.Is(delErr, cilium.ErrKeyNotExist) {
 		log.Warnf("guard %s: evicting the stale root inode %+v: %v", g.path, oldKey, delErr)

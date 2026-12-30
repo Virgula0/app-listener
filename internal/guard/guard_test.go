@@ -813,6 +813,43 @@ func (s *guardUnitTest) TestSweepInodesRecreatedDirRoot() {
 	s.Require().Error(g.objs().GuardInodes.Lookup(oldKey, &v), "the stale old-root inode must be evicted from guard_inodes")
 }
 
+// A file of the recreated tree may get the deleted root's inode number: the re-anchor must keep its row.
+func (s *guardUnitTest) TestSweepInodesRecreatedDirRootReusedNumber() {
+	if os.Getuid() != 0 {
+		s.T().Skip("Skipping BPF test: requires root")
+	}
+	parent := s.T().TempDir()
+	watchDir, next := filepath.Join(parent, "profile"), filepath.Join(parent, "next")
+	s.Require().NoError(os.Mkdir(watchDir, 0o755))
+	s.Require().NoError(os.Mkdir(next, 0o755))
+	exe, err := os.Executable()
+	s.Require().NoError(err)
+	self, err := ComputeBinaryEntry(exe)
+	s.Require().NoError(err)
+	g := s.newGuardedTree(watchDir, []BinaryEntry{self}, nil)
+	defer g.Stop()
+
+	dev, oldIno, err := ebpf.StatInode(watchDir)
+	s.Require().NoError(err)
+	s.Require().NoError(os.Remove(watchDir))
+	reused := ""
+	for i := 0; i < 20000 && reused == ""; i++ {
+		p := filepath.Join(next, fmt.Sprintf("f%d", i))
+		s.Require().NoError(os.WriteFile(p, nil, 0o600))
+		if _, ino, statErr := ebpf.StatInode(p); statErr == nil && ino == oldIno {
+			reused = filepath.Join(watchDir, filepath.Base(p))
+		}
+	}
+	if reused == "" {
+		s.T().Skip("the filesystem did not reuse the root's inode number")
+	}
+	s.Require().NoError(os.Rename(next, watchDir))
+	s.Require().NoError(g.SweepInodes())
+	var v uint32
+	s.Require().NoErrorf(g.objs().GuardInodes.Lookup(GuardInodeKey{Dev: dev, Ino: oldIno}, &v),
+		"%s lost its row to the re-anchor", reused)
+}
+
 // A root its whitelisted app renamed aside still exists, yet the sweep must re-anchor on the
 // recreated path: the allowed rename released it (guard_root_moved).
 func (s *guardUnitTest) TestSweepInodesRootRenamedAsideReanchors() {

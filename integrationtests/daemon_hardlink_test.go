@@ -72,6 +72,44 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkOutOfLockedVault() {
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 }
 
+// TestDaemon_Bypass_HardlinkBeforeSectionAdded: a file of a tree no section covers yet is linked
+// elsewhere, then a reload adds the section. No unlock audits an unencrypted (or already unlocked)
+// tree: the guards must hold the outside name, over the next reload too.
+func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkBeforeSectionAdded() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.exec(c, []string{"sh", "-c", "mkdir -p /r1 /r2 /drop /etc/app-listener && echo old > /r2/token && ln /r2/token /drop/alias"})
+
+	const cfg = "/tmp/links.conf" // outside /etc/app-listener, which the daemon guards
+	write := func(sections ...string) {
+		conf := ""
+		for _, p := range sections {
+			conf += "[watch " + p + "]\nneed_encryption: false\n/usr/bin/bash\n\n"
+		}
+		code, out := s.exec(c, []string{"sh", "-c", "cat > " + cfg + " <<'EOF'\n" + conf + "EOF"})
+		s.Require().Equalf(0, code, "writing the config: %s", out)
+	}
+	write("/r1")
+	code, out := s.exec(c, []string{"sh", "-c", "nohup /app-listener daemon --config " + cfg + " --headless > /tmp/daemon.log 2>&1 &"})
+	s.Require().Equalf(0, code, "starting the daemon: %s", out)
+	s.awaitDaemonUp(c, "[watch /r1]")
+	defer s.sigDaemon(c, "TERM")
+	write("/r1", "/r2")
+
+	for i, reload := range []string{"the one adding the section", "the next"} {
+		s.reloadAndAwait(c)
+		s.Require().Contains(s.readDaemonLog(c), "guard started — guarding: /r2")
+		marker := fmt.Sprintf("LINKED-BEFORE-SECTION-%d", i)
+		code, out := s.exec(c, []string{"bash", "-c", "echo " + marker + " > /r2/token"})
+		s.Require().Equalf(0, code, "after %s: the whitelisted bash writes the file: %s", reload, out)
+		_, out = s.exec(c, []string{"sh", "-c", "cat /drop/alias 2>&1"})
+		s.Require().NotContainsf(out, marker, "after %s: the outside name read the guarded file", reload)
+		s.exec(c, []string{"sh", "-c", "echo TAMPERED > /drop/alias"})
+		_, out = s.exec(c, []string{"bash", "-c", "read -r l < /r2/token; echo $l"})
+		s.Require().Containsf(out, marker, "after %s: the outside name wrote the guarded file", reload)
+	}
+}
+
 // awaitDaemonUpOrDead waits for the daemon either to start guarding resource (true) or to exit
 // (false). Not any "guard started": the self-protection guards log theirs before a vault unlocks.
 func (s *IntegrationSuite) awaitDaemonUpOrDead(c testcontainers.Container, resource string) bool {
