@@ -65,12 +65,17 @@ func (v *Vault) remember(path string, u *unlockedVault) error {
 	return nil
 }
 
-func (v *Vault) rememberDir(path string, policy *actions.Policy) error {
+func (v *Vault) rememberDir(path string, policy *actions.Policy, held func(*os.File) error) error {
 	d, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
+	if held != nil {
+		if refusal := held(d); refusal != nil {
+			return refusal
+		}
+	}
 	now, err := metadata.GetPolicy(procFD(d))
 	if err != nil {
 		return err
@@ -86,12 +91,18 @@ func (v *Vault) rememberDir(path string, policy *actions.Policy) error {
 }
 
 // unlockFile unlocks the file vault at path. A file needs no policy, so its directory is what stays the same.
-func (v *Vault) unlockFile(path string) error {
+func (v *Vault) unlockFile(path string, held func(*os.File) error) error {
 	parent, err := os.OpenFile(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
 	u := &unlockedVault{parent: parent, name: filepath.Base(path)}
+	f, err := openVaultFile(u.file(), held)
+	if err != nil {
+		parent.Close()
+		return fmt.Errorf("file vault %s: %w", path, err)
+	}
+	defer f.Close()
 	if u.ref, err = ebpf.RefDir(parent); err == nil {
 		u.ref.Name = u.name
 	} else if !errors.Is(err, ebpf.ErrNoInodeGen) {
@@ -102,10 +113,19 @@ func (v *Vault) unlockFile(path string) error {
 		parent.Close()
 		return err
 	}
-	if err := v.unlockFileInPlace(u.file()); err != nil {
+	if err := unlockFileInPlace(f, u.file()); err != nil {
 		return fmt.Errorf("file vault %s: %w", path, err)
 	}
 	return nil
+}
+
+func lockFile(path string) error {
+	f, err := openVaultFile(path, nil)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return lockFileInPlace(f, path)
 }
 
 // Recall has Lock, Unlocked and VaultDir act on the vault a killed process recorded for path. ebpf.ErrDirGone: it no
@@ -182,7 +202,7 @@ func (v *Vault) lockUnlocked(path string, u *unlockedVault) (done bool, err erro
 		if _, err = os.Lstat(u.file()); errors.Is(err, os.ErrNotExist) {
 			return true, nil // its app deleted it: nobody else may
 		}
-		if err = v.lockFileInPlace(u.file()); err != nil {
+		if err = lockFile(u.file()); err != nil {
 			return true, fmt.Errorf("file vault %s: %w", path, err)
 		}
 		return true, nil

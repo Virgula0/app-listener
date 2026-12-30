@@ -528,10 +528,17 @@ func newBoundedKeyFn(masterKey []byte) actions.KeyFunc {
 
 // Unlock provisions path's policy key so contents become readable (directories), or decrypts the
 // file-vault ciphertext in place (regular files; filevault.go). No-op if already
-// unlocked/plaintext.
-func (v *Vault) Unlock(path string) error {
+// unlocked/plaintext. For a vault no guard is on; else UnlockHeld.
+func (v *Vault) Unlock(path string) error { return v.unlock(path, nil) }
+
+// UnlockHeld is Unlock for a guarded vault: held (guard.Guard.HoldsRoot) gets what path names now, opened, and an
+// error leaves it locked. The guard is on an inode, and until the unlock its owner may put another there: a copy
+// of a file vault would be unsealed with no guard on it.
+func (v *Vault) UnlockHeld(path string, held func(*os.File) error) error { return v.unlock(path, held) }
+
+func (v *Vault) unlock(path string, held func(*os.File) error) error {
 	if isRegularFileTarget(path) {
-		return v.unlockFile(path)
+		return v.unlockFile(path, held)
 	}
 	fsctx, err := actions.NewContextFromPath(path, nil)
 	if err != nil {
@@ -542,6 +549,9 @@ func (v *Vault) Unlock(path string) error {
 		if !isLockedRegularFileErr(err) {
 			return fmt.Errorf("get policy for %s: %w", path, err)
 		}
+		if held != nil {
+			return fmt.Errorf("unlock %s: a locked file was put there", path) // it can't be opened to judge it
+		}
 		// Locked file: unopenable, so fall back to provisionLockedFile.
 		if linkErr := refuseOutsideHardlinks(path); linkErr != nil {
 			return fmt.Errorf("unlock %s: %w", path, linkErr)
@@ -551,7 +561,7 @@ func (v *Vault) Unlock(path string) error {
 		}
 		return nil
 	}
-	if err = v.rememberDir(path, policy); err != nil {
+	if err = v.rememberDir(path, policy, held); err != nil {
 		return fmt.Errorf("unlock %s: %w", path, err)
 	}
 	if policy.IsProvisionedByTargetUser() {
@@ -593,7 +603,7 @@ func (v *Vault) Lock(path string, forceFlush bool) error {
 		}
 	}
 	if isRegularFileTarget(path) {
-		return v.lockFileInPlace(path)
+		return lockFile(path)
 	}
 	policy, err := policyAt(path)
 	if err != nil {

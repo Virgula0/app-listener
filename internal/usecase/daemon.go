@@ -384,6 +384,7 @@ func (d *daemonUseCase) verifyEncryptionStates() error {
 // unlockDir unlocks the vault at root once its guard knows every file in it. A section inside a vault was
 // resolved after unlockPendingGroupRoots did the same.
 func (d *daemonUseCase) unlockDir(root string) error {
+	held := onlyDir
 	for i := range d.resources {
 		if d.resources[i].Path != root {
 			continue
@@ -391,8 +392,28 @@ func (d *daemonUseCase) unlockDir(root string) error {
 		if err := d.guards[i].ClaimLockedTree(); err != nil {
 			return err
 		}
+		held = d.guards[i].HoldsRoot
 	}
-	return d.vault.Unlock(root)
+	return d.vault.UnlockHeld(root, held)
+}
+
+// onlyDir is UnlockHeld's check for the root of sections inside a vault: none guards the root itself, and it is no
+// file vault, whose content would be unsealed with no guard on it.
+func onlyDir(f *os.File) error {
+	if info, err := f.Stat(); err != nil || !info.IsDir() {
+		return errors.Join(fmt.Errorf("%s is no longer a directory", f.Name()), err)
+	}
+	return nil
+}
+
+// unlockFile unlocks the file vault at root, once its guard says that it is on what root names.
+func (d *daemonUseCase) unlockFile(root string) error {
+	for i := range d.resources {
+		if encryptionRootOf(&d.resources[i]) == root {
+			return vaultOpForGuard(d.guards[i], root, func() error { return d.vault.UnlockHeld(root, d.guards[i].HoldsRoot) })
+		}
+	}
+	return fmt.Errorf("no guard holds %s", root)
 }
 
 func (d *daemonUseCase) startGuards() error {
@@ -404,7 +425,7 @@ func (d *daemonUseCase) startGuards() error {
 	// Directories and file-vault files unlock in two passes (partitionEncryptionRoots); guards for
 	// BOTH kinds are already attached, so there is no unlocked-and-unprotected window. Within a
 	// pass, unlocks are independent and concurrent (unlockRoots). A file root's self access is
-	// widened only for the call itself (vaultOpOnRoot -> guard.WithSelfVaultAccess), since the
+	// widened only for the call itself (unlockFile -> guard.WithSelfVaultAccess), since the
 	// in-place unlock rewrites the file's bytes, beyond the baseline open/read/stat mask.
 	//
 	// An Unlock failure means the key/policy pairing is wrong (missing key, wrong key, unsupported
@@ -414,9 +435,7 @@ func (d *daemonUseCase) startGuards() error {
 	if err := unlockRoots(dirRoots, d.unlockDir); err != nil {
 		return err
 	}
-	if err := unlockRoots(fileRoots, func(root string) error {
-		return vaultOpOnRoot(d.resources, d.guards, root, func() error { return d.vault.Unlock(root) })
-	}); err != nil {
+	if err := unlockRoots(fileRoots, d.unlockFile); err != nil {
 		return err
 	}
 
@@ -761,7 +780,11 @@ func (d *daemonUseCase) prepareAddedResource(r *daemonconfig.Resource, g reposit
 	if err := g.ClaimLockedTree(); err != nil {
 		return fmt.Errorf("reload: unlocking %s: %w", root, err)
 	}
-	if err := vaultOpForGuard(g, root, func() error { return d.vault.Unlock(root) }); err != nil {
+	held := g.HoldsRoot
+	if root != r.Path {
+		held = onlyDir
+	}
+	if err := vaultOpForGuard(g, root, func() error { return d.vault.UnlockHeld(root, held) }); err != nil {
 		return fmt.Errorf("reload: unlocking %s: %w", root, err)
 	}
 	*unlocked = append(*unlocked, root)

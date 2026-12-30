@@ -5,6 +5,7 @@ package fscrypt
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -194,7 +195,7 @@ func TestUnlockLockFileInPlaceRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatalf("lockFileInPlace: %v", err)
 	}
 	locked, err := os.ReadFile(path)
@@ -208,7 +209,7 @@ func TestUnlockLockFileInPlaceRoundTrip(t *testing.T) {
 		t.Error("plaintext is still visible in the locked file")
 	}
 
-	if err := v.unlockFileInPlace(path); err != nil {
+	if err := v.Unlock(path); err != nil {
 		t.Fatalf("unlockFileInPlace: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -235,14 +236,14 @@ func TestUnlockLockFileInPlacePreservesInode(t *testing.T) {
 
 	before := inode(t, path)
 
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatalf("lockFileInPlace: %v", err)
 	}
 	if got := inode(t, path); got != before {
 		t.Fatalf("inode changed across lockFileInPlace: %d -> %d", before, got)
 	}
 
-	if err := v.unlockFileInPlace(path); err != nil {
+	if err := v.Unlock(path); err != nil {
 		t.Fatalf("unlockFileInPlace: %v", err)
 	}
 	if got := inode(t, path); got != before {
@@ -261,18 +262,18 @@ func TestLockUnlockFileInPlaceIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := v.unlockFileInPlace(path); err != nil {
+	if err := v.Unlock(path); err != nil {
 		t.Fatalf("unlock on already-plaintext file should no-op, got: %v", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "plain" {
 		t.Errorf("no-op unlock must not touch content: %q", got)
 	}
 
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatalf("lockFileInPlace: %v", err)
 	}
 	locked, _ := os.ReadFile(path)
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatalf("lock on already-locked file should no-op, got: %v", err)
 	}
 	again, _ := os.ReadFile(path)
@@ -292,14 +293,14 @@ func TestUnlockFileInPlaceWrongKeyFails(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatal(err)
 	}
 
 	// Swap in a different master key.
 	withMasterKeyBytes(t, bytes.Repeat([]byte{0x01}, FscryptKeySize))
 
-	if err := v.unlockFileInPlace(path); err == nil {
+	if err := v.Unlock(path); err == nil {
 		t.Fatal("unlock with the wrong master key must fail")
 	}
 	// The file must be left exactly as it was (still valid ciphertext) — a
@@ -338,7 +339,7 @@ func TestUnlockFileInPlaceRecoversFromInterruptedTransform(t *testing.T) {
 
 	// The next unlock call (whatever the caller intended) must self-heal
 	// before doing anything else.
-	if err := v.unlockFileInPlace(path); err != nil {
+	if err := v.Unlock(path); err != nil {
 		t.Fatalf("unlockFileInPlace after simulated crash: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -357,6 +358,115 @@ func TestUnlockFileInPlaceRecoversFromInterruptedTransform(t *testing.T) {
 	}
 	if got := inode(t, path); got != before {
 		t.Errorf("recovery must not change the live path's inode: %d -> %d", before, got)
+	}
+}
+
+// An interrupted lock left the plaintext in the sidecar only: the next lock seals that, not what was half written.
+func TestLockRecoversFromInterruptedLock(t *testing.T) {
+	for _, original := range []string{"pre-crash content", ""} {
+		withMasterKey(t)
+		v := New()
+		path := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(path, []byte("garbage-mid-write"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := stageRecovery(path, []byte(original)); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.Lock(path, false); err != nil {
+			t.Fatal(err)
+		}
+		if sealed, err := isFileVaultCiphertext(path); err != nil || !sealed {
+			t.Fatalf("after the lock: sealed %v, %v", sealed, err)
+		}
+		if err := v.Unlock(path); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != original {
+			t.Errorf("got %q, %v; want %q", got, err, original)
+		}
+	}
+}
+
+// `daemon lockdown` locks with no guard on: a copy of the vault planted as its sidecar must not be decrypted into it.
+func TestLockNeverWritesRecoveredPlaintext(t *testing.T) {
+	key := withMasterKey(t)
+	v := New()
+	path := filepath.Join(t.TempDir(), "token")
+	const secret = "the vault's secret"
+	if err := os.WriteFile(path, []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Lock(path, false); err != nil {
+		t.Fatal(err)
+	}
+	record, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileVaultRecoverPath(path), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readMasterKey = func() ([]byte, error) { // every seal comes after the recovery: what is on disk by then?
+		if now, err := os.ReadFile(path); err != nil || bytes.Contains(now, []byte(secret)) {
+			t.Errorf("the file held %q, %v while it was locked", now, err)
+		}
+		return bytes.Clone(key), nil
+	}
+	if err := v.Lock(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if sealed, err := isFileVaultCiphertext(path); err != nil || !sealed {
+		t.Errorf("after the lock: sealed %v, %v", sealed, err)
+	}
+}
+
+// Whoever owns a directory above a file vault can put a copy at its path: only the file held approved is unsealed.
+func TestUnlockHeldUnsealsOnlyTheJudgedFile(t *testing.T) {
+	withMasterKey(t)
+	v := New()
+	dir := t.TempDir()
+	path, moved, spare := filepath.Join(dir, "app", "token"), filepath.Join(dir, "moved"), filepath.Join(dir, "spare")
+	const secret = "the vault's secret"
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Lock(path, false); err != nil {
+		t.Fatal(err)
+	}
+	record, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refused := errors.New("not the guarded file")
+	if err := v.UnlockHeld(path, func(*os.File) error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("UnlockHeld = %v, want the check's error", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, record) {
+		t.Errorf("a refused file was changed (%v)", err)
+	}
+	if v.unlockedAt(path) != nil {
+		t.Error("a refused file must not be recorded as this vault")
+	}
+
+	if err := os.WriteFile(spare, record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = v.UnlockHeld(path, func(*os.File) error {
+		return errors.Join(os.Rename(path, moved), os.Rename(spare, path)) // right after it was judged
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, record) {
+		t.Errorf("the copy put at the path was unsealed: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(moved); err != nil || string(got) != secret {
+		t.Errorf("the judged file: %q, %v; want it unsealed", got, err)
 	}
 }
 
@@ -468,7 +578,7 @@ func TestIsEncryptedDispatchesToFileVaultForRegularFiles(t *testing.T) {
 		t.Error("a plain file must not report as encrypted")
 	}
 
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatal(err)
 	}
 	encrypted, err = v.IsEncrypted(path)
@@ -496,7 +606,7 @@ func TestIsProvisionedForFile(t *testing.T) {
 		t.Error("a plaintext file is, by definition, currently readable/provisioned")
 	}
 
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatal(err)
 	}
 	provisioned, err = v.IsProvisioned(path)
@@ -520,7 +630,7 @@ func TestVerifyKeyForFile(t *testing.T) {
 		t.Errorf("VerifyKey on an unencrypted file should be a no-op, got: %v", err)
 	}
 
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.VerifyKey(path); err != nil {

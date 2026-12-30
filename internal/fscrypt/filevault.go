@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"golang.org/x/sys/unix"
 )
 
 // readMasterKey is the seam for reading the master key; a package var only so tests can supply a
@@ -265,99 +267,117 @@ func clearRecovery(path string) error {
 	return nil
 }
 
-// recoverFileInPlace restores path from a non-empty recovery sidecar, i.e. a previous unlock/lock
-// was interrupted mid-transform. Both unlockFileInPlace and lockFileInPlace call it first. No-op
-// when the sidecar is empty or missing (shouldn't happen once a guard exists). Needs the master key
-// like a normal unlock (the sidecar is sealed); the restore is an in-place same-inode write
-// (transformFileInPlace).
-func recoverFileInPlace(path string) error {
+// openVaultFile opens the file vault at path for a transform: everything then goes through the returned file
+// (procFD), so one put at path meanwhile is never the one unsealed or written. held, unless nil, judges it first.
+func openVaultFile(path string, held func(*os.File) error) (*os.File, error) {
+	if err := classifyRegularFileTarget(path); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
+	}
+	if err == nil && held != nil {
+		err = held(f)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// readRecovery returns what path held before an unlock/lock that was interrupted mid-transform, from its sidecar;
+// pending false: nothing to recover (empty, or missing, which shouldn't happen once a guard exists). Needs the master
+// key like a normal unlock: the sidecar is sealed. The caller wipes it.
+func readRecovery(path string) (backup []byte, pending bool, err error) {
 	sidecar := fileVaultRecoverPath(path)
-	if err := rejectSidecarSymlink(sidecar); err != nil {
-		return err
+	if linkErr := rejectSidecarSymlink(sidecar); linkErr != nil {
+		return nil, false, linkErr
 	}
 	sealed, err := os.ReadFile(sidecar)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return nil, false, nil
 		}
-		return fmt.Errorf("reading recovery sidecar for %s: %w", path, err)
+		return nil, false, fmt.Errorf("reading recovery sidecar for %s: %w", path, err)
 	}
 	if len(sealed) == 0 {
-		return nil
+		return nil, false, nil
 	}
-	backup, err := openFileVaultWithMasterKey(sealed)
-	if err != nil {
-		return fmt.Errorf("opening recovery sidecar for %s: %w", path, err)
+	if backup, err = openFileVaultWithMasterKey(sealed); err != nil {
+		return nil, false, fmt.Errorf("opening recovery sidecar for %s: %w", path, err)
 	}
-	defer wipe(backup)
-	if err := transformFileInPlace(path, backup); err != nil {
-		return fmt.Errorf("restoring %s from its recovery sidecar: %w", path, err)
-	}
-	return clearRecovery(path)
+	return backup, true, nil
 }
 
-// unlockFileInPlace decrypts the ciphertext at path back to plaintext in place
+// currentContent is what the vault f at path holds, or held before an interrupted transform (recovered).
+func currentContent(f *os.File, path string) (content []byte, recovered bool, err error) {
+	if content, recovered, err = readRecovery(path); err != nil || recovered {
+		return content, recovered, err
+	}
+	if content, err = os.ReadFile(procFD(f)); err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return content, false, nil
+}
+
+// unlockFileInPlace decrypts the ciphertext of f, the file vault at path, back to plaintext in place
 // (transformFileInPlace). No-op if already plaintext (like the directory Unlock's "already
 // provisioned"). A failed decrypt (wrong key, tampering) leaves the file untouched, never treats it
 // as plaintext.
-func (v *Vault) unlockFileInPlace(path string) error {
-	if err := classifyRegularFileTarget(path); err != nil {
-		return err
-	}
-	if err := recoverFileInPlace(path); err != nil {
-		return err
-	}
-	current, err := os.ReadFile(path)
+func unlockFileInPlace(f *os.File, path string) error {
+	current, recovered, err := currentContent(f, path)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
+		return err
 	}
-	if !looksLikeFileVaultRecord(current) {
+	defer wipe(current)
+	plaintext := current
+	if looksLikeFileVaultRecord(current) {
+		if plaintext, err = openFileVaultWithMasterKey(current); err != nil {
+			return fmt.Errorf("unlock %s: %w", path, err)
+		}
+		defer wipe(plaintext)
+	} else if !recovered {
 		return nil
 	}
-
-	plaintext, err := openFileVaultWithMasterKey(current)
-	if err != nil {
-		return fmt.Errorf("unlock %s: %w", path, err)
-	}
-	defer wipe(plaintext)
-
-	if err := stageRecovery(path, current); err != nil {
-		return err
-	}
-	if err := transformFileInPlace(path, plaintext); err != nil {
-		return err
-	}
-	return clearRecovery(path)
+	return replaceContent(f, path, current, plaintext, recovered)
 }
 
-// lockFileInPlace encrypts the plaintext at path in place with a fresh random nonce. No-op if
+// lockFileInPlace encrypts the plaintext of f, the file vault at path, in place with a fresh random nonce. No-op if
 // already ciphertext (re-sealing would rotate the nonce for nothing; same idempotence as the
-// directory Lock).
-func (v *Vault) lockFileInPlace(path string) error {
-	if err := classifyRegularFileTarget(path); err != nil {
-		return err
-	}
-	if err := recoverFileInPlace(path); err != nil {
-		return err
-	}
-	current, err := os.ReadFile(path)
+// directory Lock). What it recovers is never written back as plaintext: `daemon lockdown` runs this with no guard
+// on, and whoever owns the directory can have put a copy of any file vault there as the sidecar.
+func lockFileInPlace(f *os.File, path string) error {
+	current, recovered, err := currentContent(f, path)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
+		return err
 	}
-	if looksLikeFileVaultRecord(current) {
+	defer wipe(current)
+	record := current
+	if !looksLikeFileVaultRecord(current) {
+		if record, err = sealFileVaultWithMasterKey(current); err != nil {
+			return fmt.Errorf("lock %s: %w", path, err)
+		}
+	} else if !recovered {
 		return nil
 	}
+	return replaceContent(f, path, current, record, recovered)
+}
 
-	record, err := sealFileVaultWithMasterKey(current)
-	if err != nil {
-		return fmt.Errorf("lock %s: %w", path, err)
+// replaceContent writes content over current in f, the vault at path; staged: the sidecar holds current already.
+func replaceContent(f *os.File, path string, current, content []byte, staged bool) error {
+	if !staged {
+		if err := stageRecovery(path, current); err != nil {
+			return err
+		}
 	}
-
-	if err := stageRecovery(path, current); err != nil {
-		return err
-	}
-	if err := transformFileInPlace(path, record); err != nil {
-		return err
+	if err := transformFileInPlace(procFD(f), content); err != nil {
+		return fmt.Errorf("file vault %s: %w", path, err)
 	}
 	return clearRecovery(path)
 }

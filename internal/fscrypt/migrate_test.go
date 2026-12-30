@@ -477,7 +477,7 @@ func TestRestoreBackupWorksOnFileVaultCiphertext(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatal(err)
 	}
 

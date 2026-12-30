@@ -146,7 +146,11 @@ func (e *engine) repinLocked(prefix string) {
 		}{
 			{ExeActionsPinName, e.objs.GuardExeActions},
 			{ExeEventsPinName, e.objs.GuardExeEvents},
+			{ownerPinName, e.objs.GuardOwner},
 		} {
+			if spec.name == ownerPinName && !e.objs.GuardOwner.IsPinned() {
+				continue // without its row it would tell of a dead owner (pinSharedMaps)
+			}
 			if err := spec.m.Pin(prefix + spec.name); err != nil {
 				log.Errorf("guard: moving pinned %s to %s failed (%v) — 'daemon lockdown' loses "+
 					"self-access widening for this generation", spec.name, prefix, err)
@@ -1140,6 +1144,15 @@ func (e *engine) pinSharedMaps() {
 		}
 	}
 	e.mapsPinned = true
+	// Only with this process's row in it: an empty one says that the owner is gone.
+	err := runSyscall(e.objs.GuardOwn, nil)
+	if err == nil {
+		err = e.objs.GuardOwner.Pin(e.pinPrefix + ownerPinName)
+	}
+	if err != nil {
+		log.Errorf("guard: recording the owner of the pinned guards failed (%v) — if the daemon is killed and then updated, "+
+			"it can't start before a reboot", err)
+	}
 }
 
 // unpinSharedMaps drops the shared map pins on clean shutdown.
@@ -1147,7 +1160,7 @@ func (e *engine) unpinSharedMaps() {
 	if !e.mapsPinned {
 		return
 	}
-	for _, name := range []string{ExeActionsPinName, ExeEventsPinName} {
+	for _, name := range []string{ExeActionsPinName, ExeEventsPinName, ownerPinName} {
 		if err := os.Remove(e.pinPrefix + name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Errorf("guard: removing pinned %s failed (%v) — remove it manually under %s*",
 				name, err, e.pinPrefix)

@@ -241,6 +241,15 @@ crash. The pins outlive the lockdown: they last until the next start replaces th
 reboots, and until then the folders can't be moved, replaced or decrypted. If the daemon can't start
 again, see [The daemon crashes at every start](troubleshooting.md#the-daemon-crashes-at-every-start).
 
+The pins let only the binary that made them read the daemon's own files. If that binary is updated after
+the crash, the new one (at a start or a lockdown) is let in once the daemon that made the pins no longer
+exists, which the kernel records beside them. While that daemon still runs, a second copy gets no access.
+Pins left by a version without this record can't be taken over: the start is refused and says so; reboot, or
+start the version that crashed.
+
+A vault is unlocked only if its path still names the file or directory its guard was attached to. If
+something else was put there in between, the vault stays locked and the start is refused.
+
 A clean stop (`systemctl stop` or `restart`, `update`, the GUI's Daemon page) keeps the
 [runtime sections](#runtime-sections-at-login) guarded: their pins stay, while every other tree's guard
 detaches as before. Otherwise a program could, while the daemon is down, remove an agent's socket

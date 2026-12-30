@@ -826,6 +826,7 @@ const (
 	// shared and keyed by (res_id, inode), so a process with no live Guard needs the id to find
 	// this resource's rows in them.
 	ResIDPinName = "res-id"
+	ownerPinName = "owner" // guard_owner
 )
 
 // pinSelfMaps pins guard_exe_actions/guard_exe_events when a self binary is registered and pinning
@@ -2177,6 +2178,23 @@ func (g *Guard) RootAnchor() (GuardInodeKey, bool, error) {
 	g.mu.Unlock()
 	alive, err := g.anchorAlive(key)
 	return key, alive, err
+}
+
+// HoldsRoot refuses f unless it is the root this guard was attached to: until then a path can be given another
+// file or directory, which nothing guards. For whoever is about to unlock what f is.
+func (g *Guard) HoldsRoot(f *os.File) error {
+	st, err := statFD(int(f.Fd()))
+	if err != nil {
+		return fmt.Errorf("stating what is at %s: %w", g.path, err)
+	}
+	g.mu.Lock()
+	key := g.rootKey
+	g.mu.Unlock()
+	if st.key != key {
+		return fmt.Errorf("%s is not what its guard was attached to (inode %d, now inode %d): another one was put there",
+			g.path, key.Ino, st.key.Ino)
+	}
+	return nil
 }
 
 // OwnsRootInode reports whether guard_inodes maps this guard's root inode to its own resource. A

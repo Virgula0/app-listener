@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"errors"
+	"os"
 	"sync"
 	"testing"
 
@@ -58,6 +59,7 @@ type fakeGuardRepo struct {
 	resolveErr       error
 	editGranted      bool
 	editGrantErr     error
+	holdsErr         error // HoldsRoot
 	vaultAccessCalls int
 	runtimeGrants    int
 	ownerGrants      int
@@ -151,6 +153,8 @@ func (f *fakeGuardRepo) SetEventTap(fn func(guard.GuardEvent)) {
 	f.tap = fn
 	f.mu.Unlock()
 }
+
+func (f *fakeGuardRepo) HoldsRoot(*os.File) error { return f.holdsErr }
 
 func (f *fakeGuardRepo) WithSelfVaultAccess(fn func() error) error {
 	f.mu.Lock()

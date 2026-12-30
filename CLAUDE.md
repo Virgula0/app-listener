@@ -49,7 +49,11 @@ every change to enforcement paths as security-sensitive:
   without a live guard attached. Keep the `attach → claim → unlock → populate → resolve →
   re-sync` order (claim: `ClaimLockedTree`, every locked file's row and a mark on
   each file missing since the stop, `vaultfiles.go`, else no unlock); never move an unlock earlier
-  or a detach earlier.
+  or a detach earlier. A guard is on an inode, a vault is named by a path: unlock through `UnlockHeld` +
+  `Guard.HoldsRoot`, and never write a file vault's plaintext in a lock (`daemon lockdown` has no guard on).
+- **A new daemon binary under a killed one's pins** (`admitUnderLeftGuards`, `guard.LeftGuards`) is admitted only
+  once `guard_owner`, which the kernel empties when the owner is gone, or an openable ledger proves that no daemon
+  runs; never on a pid file.
 - **Identity stays inode-based.** Any new policy check must key on `dev:ino` of the
   executable, never on path, name, comm, argv, or a caller-supplied string — those are
   all attacker-controlled.

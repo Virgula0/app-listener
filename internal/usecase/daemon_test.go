@@ -95,6 +95,42 @@ func TestDaemonUseCaseWidensGuardSelfAccessForFileVaultResource(t *testing.T) {
 	}
 }
 
+// Between a guard's attach and the unlock a path can be given another file or directory: it stays locked.
+func TestDaemonUseCaseUnlocksOnlyWhatItsGuardHolds(t *testing.T) {
+	base := t.TempDir()
+	dir, file := filepath.Join(base, "ssh"), filepath.Join(base, "token")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{dir, file} {
+		vault, repo := newFakeVault(root), newFakeGuardRepo()
+		repo.holdsErr = errBoom
+		d, err := NewDaemonUseCase([]daemonconfig.Resource{resource(root)}, vault, []repository.GuardRepository{repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Start(); !errors.Is(err, errBoom) || !errors.Is(err, constants.ErrCriticalStartup) {
+			t.Errorf("%s: Start = %v, want the guard's refusal", root, err)
+		}
+		if len(vault.unlockCalls) != 0 {
+			t.Errorf("%s was unlocked", root)
+		}
+		d.Stop()
+	}
+
+	// No guard is on the root of a group: a file there is another vault.
+	group := resource(filepath.Join(file, "keys"))
+	group.EncryptionRoot = file
+	vault := newFakeVault(file)
+	uc := &daemonUseCase{vault: vault, resources: []daemonconfig.Resource{group}, guards: []repository.GuardRepository{newFakeGuardRepo()}}
+	if err := uc.unlockDir(file); err == nil || len(vault.unlockCalls) != 0 {
+		t.Errorf("a file at a group's root: %v, unlocked %v", err, vault.unlockCalls)
+	}
+}
+
 type fakeVault struct {
 	mu sync.Mutex
 
@@ -163,7 +199,13 @@ func (f *fakeVault) IsProvisioned(path string) (bool, error) {
 	return f.unlocked[path], nil
 }
 
-func (f *fakeVault) Unlock(path string) error {
+func (f *fakeVault) UnlockHeld(path string, held func(*os.File) error) error {
+	if file, err := os.Open(path); err == nil { // most tests' paths don't exist
+		defer file.Close()
+		if err := held(file); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 

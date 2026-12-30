@@ -4320,6 +4320,25 @@ static long carry_pending(struct bpf_map *map, __u64 *k, struct stamp_pend *p, s
 	return 0;
 }
 
+// guard_owner: the process that attached these guards, while it exists. Pinned with them: a later process
+// admits itself under what a killed daemon left only once this is empty (guard.LeftGuards). By the kernel's
+// own key: a pid means nothing to a reader in another pid namespace, or once it is reused.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1);
+	__type(key, struct proc_key);
+	__type(value, __u8);
+} guard_owner SEC(".maps");
+
+SEC("syscall")
+int guard_own(void *ctx)
+{
+	struct proc_key k;
+	__u8 one = 1;
+	current_key(&k);
+	return bpf_map_update_elem(&guard_owner, &k, &one, BPF_ANY) ? 1 : 0;
+}
+
 SEC("syscall")
 int guard_carry_taint(struct taint_carry *arg)
 {
@@ -4347,6 +4366,7 @@ int guard_task_free(unsigned long long *ctx)
 	bpf_map_delete_elem(&guard_tainted_pids, &k);
 	bpf_map_delete_elem(&exe_stamps, &k);
 	bpf_map_delete_elem(&guard_perf_watched, &k);
+	bpf_map_delete_elem(&guard_owner, &k);
 	// Keyed by host tgid only while the daemon is in the init pid namespace; otherwise a dead
 	// process's row stays until its key's next connect, and its htgid's stamp no longer matches.
 	__u32 tgid = k.tgid;

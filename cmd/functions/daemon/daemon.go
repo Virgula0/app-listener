@@ -487,19 +487,38 @@ func prepareDaemonStart() (configPath string, cat *install.Catalog, cfg *daemonc
 	return configPath, cat, cfg, pin, nil
 }
 
-// admitUnderLeftGuards lets this binary, an update's new inode, look at what a stop that failed left guarded: a
-// section the parser can't stat is skipped, and stays unguarded. Only a binary that can open the ledger: a daemon
-// that runs or was killed seals it, and a copy admitted under its guards could be overwritten with any code.
+// ownerExitWait covers the kernel freeing a daemon killed a moment ago.
+const ownerExitWait = 3 * time.Second
+
+// admitUnderLeftGuards lets this binary, an update's new inode, take over from what a killed daemon, or a stop that
+// failed, left guarded: the ledger is sealed to it, and a section the parser can't stat is skipped, and stays
+// unguarded. Only once no daemon owns those guards: a copy admitted beside one could be overwritten with any code.
 func admitUnderLeftGuards(base string) error {
-	if !guard.HasStalePins(base, nil) {
-		return nil
-	}
-	l, err := binledger.Open(binledger.DefaultPath)
+	left, err := guard.FindLeftGuards(base)
 	if err != nil {
 		return err
 	}
-	defer l.Close()
-	return guard.AdmitSelfInStale(base, daemonSelfBaselineEvents)
+	if known, err := left.Knows(); known || err != nil {
+		return err
+	}
+	if err := ownerGone(left); err != nil {
+		return err
+	}
+	return left.AdmitSelf(daemonSelfBaselineEvents, selfGuardNames())
+}
+
+// ownerGone: an open ledger proves it too, as a daemon that runs or was killed seals it. It is all that tells of
+// guards a version without the kernel's record left.
+func ownerGone(left *guard.LeftGuards) error {
+	l, ledgerErr := binledger.Open(binledger.DefaultPath)
+	if ledgerErr == nil {
+		return l.Close()
+	}
+	err := left.OwnerGone(ownerExitWait)
+	if errors.Is(err, guard.ErrOwnerUnknown) {
+		return fmt.Errorf("%w: reboot, or start the version that was killed (%w)", err, ledgerErr)
+	}
+	return err
 }
 
 // Plain log lines (no ANSI colors) for journald.
@@ -609,6 +628,7 @@ func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *f
 	d, ucErr := usecase.NewDaemonUseCase(cfg.Resources, vault, guards,
 		usecase.WithLockdownReporter(newLockdownReporter()), usecase.WithVaultHoldRelease(guard.ReleaseUnixRolesWithin),
 		usecase.WithEventTaps(daemonTaps), usecase.WithBeforeDetach(vet.left.beforeDetach))
+	awaitUnlockGate()
 	if ucErr != nil {
 		for _, g := range guards {
 			g.Stop()
@@ -837,7 +857,7 @@ func unlockClaimed(cfg *daemonconfig.Config, vault *fscrypt.Vault, g *guard.Guar
 			return fmt.Errorf("saving the files taken out of it: %w", err)
 		}
 	}
-	return vault.Unlock(root)
+	return vault.UnlockHeld(root, g.HoldsRoot)
 }
 
 // takenOutSection is the section of the vault at root to guard its missing files: one anyone may read (lib_dir,
@@ -865,7 +885,11 @@ func takenOutSection(cfg *daemonconfig.Config, root string) (string, error) {
 // guard.pinSelfMaps, guard.WithPinnedSelfVaultAccess).
 func runLockdown() {
 	configureDaemonLogging()
-	stripTempJournal("lockdown", guard.ResolvePinBase(bpffsMount))
+	pinBase := guard.ResolvePinBase(bpffsMount)
+	if err := admitUnderLeftGuards(pinBase); err != nil { // the binary may have been updated under the daemon
+		log.Warnf("lockdown: this binary is not admitted under the guards of the last run: %v", err)
+	}
+	stripTempJournal("lockdown", pinBase)
 
 	configPath, err := resolveConfigPath()
 	if err != nil {
@@ -878,7 +902,6 @@ func runLockdown() {
 		return
 	}
 
-	pinBase := guard.ResolvePinBase(bpffsMount)
 	rec := recoverPinState("lockdown")
 
 	vault := fscrypt.New()

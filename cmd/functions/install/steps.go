@@ -512,7 +512,7 @@ func unlockUnderGuard(vault *fscrypt.Vault, path string) (*guard.Guard, error) {
 	}
 	unlockErr := ephemeral.ClaimLockedTree()
 	if unlockErr == nil {
-		unlockErr = vaultOpUnderGuard(ephemeral, path, func() error { return vault.Unlock(path) })
+		unlockErr = vaultOpUnderGuard(ephemeral, path, func() error { return vault.UnlockHeld(path, ephemeral.HoldsRoot) })
 	}
 	if unlockErr != nil {
 		ephemeral.Stop()
