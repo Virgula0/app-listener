@@ -53,6 +53,8 @@ type fakeGuardRepo struct {
 	resyncErr        error
 	startErr         error
 	populateErr      error
+	claims           int
+	claimErr         error
 	resolveErr       error
 	editGranted      bool
 	editGrantErr     error
@@ -80,6 +82,11 @@ func (f *fakeGuardRepo) PopulateInodes() error {
 	}
 	f.populated = true
 	return nil
+}
+
+func (f *fakeGuardRepo) ClaimLockedTree() error {
+	f.claims++
+	return f.claimErr
 }
 
 func (f *fakeGuardRepo) ResolvePendingBinaries() error {

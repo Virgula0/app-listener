@@ -60,16 +60,22 @@ Attach the guards, then unlock the vaults, then populate the protected inodes, t
 binaries that didn't exist yet, then re-sync. Nothing is ever unlocked before its guard is
 attached.
 
-A vault holding a file with a hard link outside it is never unlocked: the guard learns such names
-only when it scans the unlocked tree, and a link can be made while the daemon is stopped (fscrypt
-allows linking a locked file into an unencrypted directory). The start (or the reload that unlocks it)
-fails and names the files; remove their outside names (`find / -xdev -samefile <file>`) and start again.
+A vault holding a file with a hard link outside it is never unlocked: a link can be made while the
+daemon is stopped (fscrypt allows linking a locked file into an unencrypted directory). The start (or
+the reload that unlocks it) fails and names the files; remove their outside names
+(`find / -xdev -samefile <file>`) and start again.
+
+A program can also keep such a link open and remove it, which leaves nothing to find. So the guard
+records every file of a locked vault before it unlocks it, and denies those files whatever name or open
+descriptor is used. If it can't record them all, the vault stays locked and the start or reload fails,
+for example when the vaults hold more files than [`max_inodes`](config-reference.md#max_inodes): raise it.
 
 In a tree that is not encrypted, or is already unlocked when its section is added, the outside name
 stays, but it is judged like the file inside: a program that isn't whitelisted is denied through
 either name. It stays so after the app deletes the file inside or saves a new one over it, which
 leaves the old content under the outside name alone, and over a restart of the daemon, which keeps
-the list of such files in `binaries.db`. Programs that look at a file before removing it (`rm`) are
+the list of such files in `binaries.db`. A program that opened the outside name before it was removed is
+denied too. A directory the app moves out of the tree stays guarded for up to 30 seconds. Programs that look at a file before removing it (`rm`) are
 denied as well; `unlink <name>` removes the outside name.
 
 ### Boot ordering

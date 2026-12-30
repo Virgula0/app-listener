@@ -96,6 +96,14 @@ func (t *TrustGuard) CreatedByUpdater(f *os.File, nk GuardInodeKey, res string, 
 // write-protection, library allowlist and writer bits until the next reload; a row that can't be
 // copied refuses it.
 func (t *TrustGuard) AllowReplacement(path string, f *os.File, old, newKey GuardInodeKey) bool {
+	if !t.allowReplacement(path, f, old, newKey) {
+		return false
+	}
+	t.noteJudged(newKey)
+	return true
+}
+
+func (t *TrustGuard) allowReplacement(path string, f *os.File, old, newKey GuardInodeKey) bool {
 	nk := GuardTrustInodeKey{Dev: newKey.Dev, Ino: newKey.Ino}
 	if t.updaterCreated(path, old, nk) {
 		liftSuperseded(newKey)

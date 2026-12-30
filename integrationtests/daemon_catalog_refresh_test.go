@@ -347,3 +347,51 @@ need_encryption: false
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
+
+// With the daemon stopped, `install catalog refresh` unlocks the vault under a guard of its own to look for the
+// programs in it, and locks it again: a link opened and removed before must not read it meanwhile.
+func (s *IntegrationSuite) TestInstall_CatalogRefreshUnlocksVaultGuarded() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.copyFscryptHarness(c)
+	const marker, home = "REFRESH-VAULT-SECRET-77D0", "/home/ubuntu"
+	const vault, secret = home + "/.config/discord", home + "/.config/discord/Local Storage/db"
+	s.setupFscryptDirFilesystem(c, home) // skips the test if unsupported here
+	defer s.exec(c, []string{"sh", "-c", "umount " + home + " 2>/dev/null; " + s.loopDetach() + "; true"})
+	s.exec(c, []string{"sh", "-c", "mkdir -p /exploits /etc/app-listener " + home + "/drop '" + vault + "/Local Storage' " + vault + "/app-1.0.1" +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key" +
+		" && echo " + marker + " > '" + secret + "' && cp /usr/bin/dash " + vault + "/app-1.0.1/Discord && chmod 1777 " + home + "/drop"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/held_alias"), "/exploits/held_alias", 0o755))
+	s.harnessMigrate(c, vault)
+	s.exec(c, []string{"sh", "-c", "chown -R 1000:1000 " + home + "/.config; cat > /etc/app-listener/daemon.conf <<'EOF'\n[watch " + vault +
+		"]\nneed_encryption: true\nwatch: " + vault + "/Local Storage\n/usr/bin/true\nEOF"})
+
+	// No name tells which locked file is the secret: hold each.
+	code, out := s.exec(c, []string{"sh", "-c", "i=0; find " + vault + " -type f | while read -r f; do i=$((i+1)); ln \"$f\" " + home +
+		"/drop/$i && chown 1000:1000 " + home + "/drop/$i || exit 1; done; ls " + home + "/drop | wc -l"})
+	s.Require().Equalf(0, code, "fixture: %s", out)
+	s.Require().Equal("2", strings.TrimSpace(out), "fixture: the vault holds two files")
+	for _, i := range []string{"1", "2"} {
+		s.holdAlias(c, false, "path", "unlink", home+"/drop/"+i, "/tmp/ctl-"+i, marker, false)
+	}
+
+	// The held files keep the key busy, and the refresh retries its lock with the guard on: let them go once it has.
+	s.exec(c, []string{"sh", "-c", "(/app-listener install catalog refresh --yes > /tmp/refresh.log 2>&1; echo \"exit=$?\" >> /tmp/refresh.log) &"})
+	refreshLog := func(want string) func() bool {
+		return func() bool {
+			_, out = s.exec(c, []string{"cat", "/tmp/refresh.log"})
+			return strings.Contains(out, want)
+		}
+	}
+	s.Require().Eventuallyf(refreshLog("is still unlocked"), 90*time.Second, 200*time.Millisecond, "the refresh never reached its lock: %s", out)
+	for _, i := range []string{"1", "2"} {
+		s.Require().Contains(s.heldAliasResult(c, "/tmp/ctl-"+i), "read=0", "a held descriptor read the vault's plaintext")
+	}
+	// Any exit code: with no systemd here, starting the daemon again fails.
+	finished := s.Assert().Eventually(refreshLog("exit="), 60*time.Second, 200*time.Millisecond)
+	s.Require().Truef(finished, "the refresh did not finish: %s", out)
+	_, conf := s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
+	s.Require().Containsf(conf, vault+"/app-1.0.1/Discord", "the refresh must have looked into the unlocked vault: %s", out)
+	_, names := s.exec(c, []string{"ls", vault})
+	s.Require().NotContains(names, "app-1.0.1", "the vault must be locked again")
+}

@@ -297,7 +297,7 @@ func runDaemonUndumpable(cmd *cobra.Command) error {
 	defer d.Stop()
 
 	// Returning here runs d.Stop, which re-locks what was just unlocked.
-	if err := trust.afterUnlock(cat, cfg); err != nil {
+	if err := trust.afterUnlock(cat, cfg, d.ResyncBinaries); err != nil {
 		return err
 	}
 
@@ -357,6 +357,7 @@ func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cat *instal
 		login.setReload(rl.run)
 	}
 	control.setConfigEditor(&configEditor{path: configPath, reload: rl.run})
+	stopLate := trust.setLate(rl.admitLate)
 	resync := func() {
 		d.ResyncBinaries()
 		trust.resyncInspectors()
@@ -365,6 +366,7 @@ func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cat *instal
 	if err != nil {
 		log.Errorf("daemon: %v — new app versions wait for a reload", err)
 		return func() { _, _ = rl.run() }, func() {
+			stopLate()
 			login.close()
 			keeper.close()
 		}
@@ -380,6 +382,7 @@ func startCatalogRefresh(d usecase.DaemonUseCase, configPath string, cat *instal
 	}
 	return reload, func() {
 		login.close()
+		stopLate()
 		guard.SetSupersedeHold(nil)
 		refresher.stop()
 		keeper.close()
@@ -744,7 +747,7 @@ func unlockPendingGroupRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin
 				continue
 			}
 		}
-		if unlockErr := vault.Unlock(root); unlockErr != nil {
+		if unlockErr := unlockClaimed(vault, g, root); unlockErr != nil {
 			p.lockRoots(vault)
 			p.stop()
 			return nil, fmt.Errorf("unlocking vault %s for grouped watch paths: %w (vault left locked)", root, unlockErr)
@@ -753,6 +756,13 @@ func unlockPendingGroupRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin
 		log.Infof("daemon: unlocked encryption root %s for grouped watch paths (under an ephemeral guard)", root)
 	}
 	return p, nil
+}
+
+func unlockClaimed(vault *fscrypt.Vault, g *guard.Guard, root string) error {
+	if err := g.ClaimLockedTree(); err != nil {
+		return err
+	}
+	return vault.Unlock(root)
 }
 
 // runLockdown force-locks every encryption root in the resolved config and exits: the systemd

@@ -72,6 +72,55 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkOutOfLockedVault() {
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 }
 
+// TestDaemon_Bypass_HeldHardlinkOutOfLockedVault: HardlinkOutOfLockedVault with the outside name opened, then
+// removed before the next start: the audit of the link counts has nothing to find. The descriptor must not read
+// the plaintext at any moment, from the unlock on: it tries every millisecond.
+func (s *IntegrationSuite) TestDaemon_Bypass_HeldHardlinkOutOfLockedVault() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.copyFscryptHarness(c)
+
+	const marker = "HELD-HARDLINK-VAULT-SECRET-91C7"
+	const mnt = "/mnt/fscrypt-dir"
+	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
+	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
+
+	// single: the section is the vault. group: watch: paths in it, unlocked under an ephemeral guard first.
+	const vaults, drop = mnt + "/vaults", mnt + "/drop"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /exploits /etc/app-listener " + drop + " && chmod 1777 " + drop +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key" +
+		" && for v in single group; do mkdir -p " + vaults + "/$v/keys && echo " + marker + " > " + vaults + "/$v/keys/id; done"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/held_alias"), "/exploits/held_alias", 0o755))
+	for _, v := range []string{"single", "group"} {
+		s.harnessMigrate(c, vaults+"/"+v)
+		s.Require().True(s.harnessIsEncrypted(c, vaults+"/"+v), "setup: the vault must be encrypted")
+		s.exec(c, []string{"chown", "-R", "65534:65534", vaults + "/" + v})
+	}
+	config := "[watch " + vaults + "/single]\nneed_encryption: true\n/usr/bin/grep\n\n" +
+		"[watch " + vaults + "/group]\nneed_encryption: true\nwatch: " + vaults + "/group/keys\n/usr/bin/grep"
+	started := "[watch " + vaults + "/single]\n[watch " + vaults + "/group/keys]"
+	s.exec(c, []string{"sh", "-c", "cat > /etc/app-listener/daemon.conf <<'EOF'\n" + config + "\nEOF"})
+
+	// Attack, daemon stopped: the vaults' owner links each locked file out, opens that name and removes it.
+	for _, v := range []string{"single", "group"} {
+		code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "sh -c 'ln \"$(find " + vaults + "/" + v + " -type f)\" " + drop + "/" + v + "'"})
+		s.Require().Equalf(0, code, "fixture: linking out of a locked vault must work with no guard attached: %s", out)
+		s.holdAlias(c, true, "path", "unlink", drop+"/"+v, drop+"/ctl-"+v, marker, false)
+	}
+
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, started)
+	for v, path := range map[string]string{"single": "/single/keys/id", "group": "/group/keys/id"} {
+		code, out := s.exec(c, []string{"grep", "-c", marker, vaults + path})
+		s.Require().Equalf(0, code, "control: the whitelisted reader sees the unlocked secret: %s", out)
+		got := s.heldAliasResult(c, drop+"/ctl-"+v)
+		s.Assert().Containsf(got, "read=0 last=1 ", "%s: the held descriptor read the vault's plaintext (1 = EPERM); daemon log:\n%s",
+			v, s.readDaemonLog(c))
+	}
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+}
+
 // TestDaemon_Bypass_HardlinkBeforeSectionAdded: a file of a tree no section covers yet is linked
 // elsewhere, then a reload adds the section. No unlock audits an unencrypted (or already unlocked)
 // tree: the guards must hold the outside name, over the next reload too.

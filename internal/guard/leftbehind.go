@@ -117,11 +117,15 @@ func (e *engine) pathTwinLocked(id uint32) uint32 {
 }
 
 // dropMootMark forgets the mark of a file whose only name is path, in the tree (an app saved it with link +
-// unlink): none is left outside, and the guard admits no new one.
-func (g *Guard) dropMootMark(path string, key GuardInodeKey) {
+// unlink), once it has its row: a descriptor may still hold a removed outside name.
+func (g *Guard) dropMootMark(path, logical string, key GuardInodeKey) {
 	var st unix.Stat_t
 	if unix.Lstat(path, &st) != nil || st.Nlink != 1 || st.Mode&unix.S_IFMT != unix.S_IFREG ||
 		st.Ino != key.Ino || ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)) != key.Dev {
+		return
+	}
+	if err := sharedEngine.claimInode(g, logical, path, key, false); err != nil {
+		log.Warnf("guard %s: keeping the left-behind mark of inode %d: %v", g.path, key.Ino, err)
 		return
 	}
 	if err := g.objs().GuardLeftBehind.Delete(key); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {

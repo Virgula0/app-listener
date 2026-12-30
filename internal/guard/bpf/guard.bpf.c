@@ -517,6 +517,15 @@ static __always_inline struct res_config *res_cfg(__u32 res_id)
 	return cfg;
 }
 
+// guard_rows_left: per resource, how often an allowed operation took something out of the tree and may have
+// left rows behind (rows_left). SweepInodes then runs ReconcileInodes: a row denies wherever its file is.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, GUARD_MAX_RES);
+	__type(key, __u32);
+	__type(value, __u64);
+} guard_rows_left SEC(".maps");
+
 // inode_key_of fills the (dev, ino) identity of an inode.
 static __always_inline int inode_key_of(struct inode *inode, struct inode_key *ikey)
 {
@@ -1003,7 +1012,7 @@ static __noinline int rename_allowed(struct inode *inode, struct inode *victim, 
 }
 
 // guard_moved_in gives what is moved into res a row: a directory so its new location is guarded, a
-// file for guarded_by_other_name (a link made while the rename runs would escape a check of i_nlink).
+// file for guarded_by_other_name.
 static __noinline int guard_moved_in(struct inode *inode, __u32 res)
 {
 	if (!inode)
@@ -1240,32 +1249,39 @@ static __noinline int disconnected_file(struct dentry *dentry, struct inode *ino
 	return (mode & S_IFMT) != S_IFDIR;
 }
 
-// linked_file: a regular file with several names (hard links).
-static __always_inline bool linked_file(struct inode *inode)
+static __always_inline bool regular_file(struct inode *inode)
 {
-	umode_t mode = 0;
-	unsigned int nlink = 0;
-	if (!inode)
-		return false;
-	bpf_probe_read_kernel(&nlink, sizeof(nlink), &inode->i_nlink);
-	bpf_probe_read_kernel(&mode, sizeof(mode), &inode->i_mode);
-	return nlink > 1 && (mode & S_IFMT) == S_IFREG;
+	return inode && (BPF_CORE_READ(inode, i_mode) & S_IFMT) == S_IFREG;
+}
+
+// named_elsewhere: a regular file may be reached through more than the one name at hand: a hard link, or a
+// descriptor on a name removed since (O_PATH, or opened before the guard), which leaves i_nlink at 1 and
+// its dentry an alias of the inode. An alias being unlinked from the list as we read it changes the head.
+static __noinline int named_elsewhere(struct inode *inode)
+{
+	if (!regular_file(inode))
+		return 0;
+	if (BPF_CORE_READ(inode, i_nlink) > 1)
+		return 1;
+	struct hlist_node *first = BPF_CORE_READ(inode, i_dentry.first);
+	return first && (BPF_CORE_READ(first, next) || BPF_CORE_READ(inode, i_dentry.first) != first);
 }
 
 // guarded_by_other_name: the file is in a guarded tree under another of its names, or was until that one
 // went (guard_left_behind). No link out of a tree is admitted while its guard runs, but one made before
-// (or before the file was moved in) stays. A row is no proof for a file with one name: it may have moved
-// out, or be another file reusing the number.
+// (or before the file was moved in) stays. Its row alone tells: neither i_nlink nor a hashed dentry does,
+// for a descriptor on an outside name removed since, or being removed now. So a row must go when its file
+// leaves the tree (settle_moved, guard_inode_free, ReconcileInodes).
 static __noinline int guarded_by_other_name(struct inode *inode, __u32 *out_res)
 {
 	struct inode_key ikey = {};
-	if (!out_res || !inode_key_of(inode, &ikey))
+	if (!out_res || !regular_file(inode) || !inode_key_of(inode, &ikey))
 		return 0;
 	__u32 res = GUARD_RES_NONE;
 	struct left_mark *mark = bpf_map_lookup_elem(&guard_left_behind, &ikey);
 	if (mark && (!mark->restored || mark->gen == BPF_CORE_READ(inode, i_generation)))
 		res = mark->res_id;
-	else if (!linked_file(inode) || !read_inode_guard(inode, &res))
+	else if (!read_inode_guard(inode, &res))
 		return 0;
 	if (!res_cfg(res))
 		return 0;
@@ -1273,12 +1289,12 @@ static __noinline int guarded_by_other_name(struct inode *inode, __u32 *out_res)
 	return 1;
 }
 
-// note_linked gives a file opened inside res a row of its own when it has other names, for
+// note_named gives a file opened inside res a row of its own when it is reachable otherwise, for
 // guarded_by_other_name: one that came in with a directory has none before the next sweep.
-static __noinline int note_linked(struct inode *inode, __u32 res)
+static __noinline int note_named(struct inode *inode, __u32 res)
 {
 	struct inode_key ikey = {};
-	if (res != GUARD_RES_GLOBAL && linked_file(inode) && inode_key_of(inode, &ikey) &&
+	if (res != GUARD_RES_GLOBAL && named_elsewhere(inode) && inode_key_of(inode, &ikey) &&
 	    bpf_map_update_elem(&guard_inodes, &ikey, &res, BPF_NOEXIST) == -E2BIG)
 		count_degrade(0);
 	return 0;
@@ -2102,7 +2118,7 @@ int guard_file_open(unsigned long long *ctx)
 		bool is_write_open = (f_mode & FMODE_WRITE) != 0;
 		int ret = check_and_emit_ex(EVENT_OPEN, dentry, NULL, false, NULL, is_exec_open, false, is_write_open, GUARD_REASON_NONE, res);
 		if (ret == 0)
-			note_linked(inode, res);
+			note_named(inode, res);
 		if (ret == 0 && !is_readonly_mode(res))
 			mark_tainted(res);
 		return ret;
@@ -2474,7 +2490,10 @@ static __always_inline int judge_rename(struct dentry *old_parent, struct dentry
 		int ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, again, dst_res);
 		if (ret != 0)
 			return ret;  // blocked — reject the rename
-		guard_moved_in(inode, dst_res);
+		// The path hook runs before checks that can still refuse the rename: a row it left would deny
+		// a file that never moved in.
+		if (again)
+			guard_moved_in(inode, dst_res);
 	}
 	return 0;
 
@@ -2590,17 +2609,28 @@ static __always_inline int guarded_dir(struct dentry *dir, __u32 *res)
 		       guarded_ancestor_within_limit(dir, res, ANCESTOR_WALK));
 }
 
+static __always_inline void rows_left(__u32 res)
+{
+	__u64 *n = bpf_map_lookup_elem(&guard_rows_left, &res);
+	if (n)
+		__sync_fetch_and_add(n, 1);
+}
+
 // note_left_behind: the allowed operation takes this name from its file. One of a guarded tree, and not the
-// last: see guard_left_behind. A read-only tree's content is no secret, and package stores link it a lot.
-// Nonzero: not recorded, so the operation must be refused.
+// last way to it: see guard_left_behind. A read-only tree's content is no secret, and package stores link it a
+// lot: that file is given up. Nonzero: not recorded, so the operation must be refused.
 static __noinline int note_left_behind(struct dentry *dentry)
 {
 	struct inode *inode = dentry_inode(dentry);
 	struct inode_key ikey = {};
 	__u32 res = GUARD_RES_NONE;
-	if (!linked_file(inode) || !inode_key_of(inode, &ikey) ||
-	    !(inode_is_watch_root(inode, &res) || guarded_dir(dentry_dir(dentry), &res)) || is_readonly_mode(res))
+	if (!named_elsewhere(inode) || !inode_key_of(inode, &ikey) ||
+	    !(inode_is_watch_root(inode, &res) || guarded_dir(dentry_dir(dentry), &res)))
 		return 0;
+	if (is_readonly_mode(res)) {
+		rows_left(res);
+		return 0;
+	}
 	struct left_mark mark = {.res_id = res, .gen = BPF_CORE_READ(inode, i_generation)};
 	if (!bpf_map_update_elem(&guard_left_behind, &ikey, &mark, BPF_ANY)) {
 		left_changed();
@@ -2610,16 +2640,28 @@ static __noinline int note_left_behind(struct dentry *dentry)
 	return 1;
 }
 
-// forget_left_behind: a file moved by its only name, and that one inside, has none outside to guard. Else
-// the mark would follow a file the whitelist moves out.
-static __noinline int forget_left_behind(struct dentry *dentry)
+// settle_moved: an allowed rename takes a name inside a tree to another place. A file reachable only by it needs
+// no mark, and outside the tree no row: the whitelist gave it up. The kernel can still refuse the rename, but
+// then nothing outside reaches the file. What keeps its rows out there (a directory's files, a file reachable
+// otherwise) is for ReconcileInodes to judge. A watch root's row stays (note_root_moved).
+static __noinline int settle_moved(struct dentry *dentry, struct dentry *to)
 {
 	struct inode *inode = dentry_inode(dentry);
 	struct inode_key ikey = {};
-	__u32 res = GUARD_RES_NONE;
-	if (inode_key_of(inode, &ikey) && bpf_map_lookup_elem(&guard_left_behind, &ikey) && !linked_file(inode) &&
-	    guarded_dir(dentry_dir(dentry), &res) && !bpf_map_delete_elem(&guard_left_behind, &ikey))
+	__u32 res = GUARD_RES_NONE, dst = GUARD_RES_NONE;
+	if (sb_unguarded(inode) || !guarded_dir(dentry_dir(dentry), &res) || inode_is_watch_root(inode, &dst) ||
+	    !inode_key_of(inode, &ikey))
+		return 0;
+	int inside = guarded_dir(dentry_dir(to), &dst);
+	if ((BPF_CORE_READ(inode, i_mode) & S_IFMT) == S_IFDIR || named_elsewhere(inode)) {
+		if (!inside)
+			rows_left(res);
+		return 0;
+	}
+	if (!bpf_map_delete_elem(&guard_left_behind, &ikey))
 		left_changed();
+	if (!inside)
+		bpf_map_delete_elem(&guard_inodes, &ikey);
 	return 0;
 }
 
@@ -4344,7 +4386,7 @@ int guard_inode_rename(unsigned long long *ctx)
 	int ret = judge_rename(dentry_dir(old_dentry), old_dentry, dentry_dir(new_dentry), new_dentry, 0, true);
 	if (ret)
 		return ret;
-	forget_left_behind(old_dentry);
+	settle_moved(old_dentry, new_dentry);
 	if (note_left_behind(new_dentry))
 		return -EPERM;
 	struct inode *victim = dentry_inode(new_dentry);

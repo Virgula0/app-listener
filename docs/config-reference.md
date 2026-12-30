@@ -668,7 +668,8 @@ live map: a changed value takes effect at the next restart, and the reload logs 
   the running daemon's `guard_inodes_used`.
 - When the map passes 75% the daemon logs `guard_inodes holds N of M rows`, after startup, after
   each reload and every 10 minutes. Once full, inodes it can't hold are guarded by the ancestor
-  walk alone (`degraded coverage: guard_inodes map full`): raise the value.
+  walk alone (`degraded coverage: guard_inodes map full`): raise the value. A vault with more files
+  than there are free rows is not unlocked at all.
 - It is never lowered automatically.
 
 ### `catalog_updates`

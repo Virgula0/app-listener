@@ -455,6 +455,30 @@ func TestDaemonUseCaseStartFailsBeforeAnyUnlock(t *testing.T) {
 	}
 }
 
+// A vault whose files can't all be claimed stays locked: at start, and when a reload adds it.
+func TestDaemonUseCaseUnclaimedVaultStaysLocked(t *testing.T) {
+	vault := newFakeVault("/a", "/b")
+	refusing := newFakeGuardRepo()
+	refusing.claimErr = errBoom
+	d, err := NewDaemonUseCase([]daemonconfig.Resource{resource("/a")}, vault, []repository.GuardRepository{refusing})
+	if err != nil {
+		t.Fatalf("NewDaemonUseCase: %v", err)
+	}
+	if err := d.Start(); !errors.Is(err, errBoom) || vault.unlocked["/a"] {
+		t.Fatalf("Start = %v, unlocked %v: want the claim's error and a locked vault", err, vault.unlocked["/a"])
+	}
+
+	old := newFakeGuardRepo()
+	d = startDaemon(t, vault, []daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{old})
+	if old.claims != 1 {
+		t.Fatalf("the start claimed the vault's files %d times, want once", old.claims)
+	}
+	err = d.Reload([]daemonconfig.Resource{resource("/a"), resource("/b")}, []repository.GuardRepository{newFakeGuardRepo(), refusing})
+	if !errors.Is(err, errBoom) || vault.unlocked["/b"] {
+		t.Fatalf("Reload = %v, unlocked %v: want the claim's error and a locked vault", err, vault.unlocked["/b"])
+	}
+}
+
 func TestDaemonUseCaseStartGuardFailure(t *testing.T) {
 	vault := newFakeVault("/vault")
 	repo := newFakeGuardRepo()

@@ -518,7 +518,20 @@ func (s *guardUnitTest) TestResolveDeferred() {
 		},
 	}
 
-	resolved, events, links, stillDeferred := g.resolveDeferred()
+	_, _, _, stillDeferred := g.resolveDeferred(false)
+	s.Require().Zero(stillDeferred[0].attempts, "only a sweep counts as an attempt")
+	// No trust rows: neither hashed nor given up, however often the sweep asks.
+	asked := 0
+	SetAdmissionGate(func(GuardInodeKey) bool { return false }, func() { asked++ })
+	defer SetAdmissionGate(nil, nil)
+	resolved, _, _, stillDeferred := g.resolveDeferred(true)
+	s.Require().Empty(resolved, "the gate holds every binary back")
+	s.Require().Len(stillDeferred, 3)
+	s.Require().Zero(stillDeferred[0].attempts)
+	s.Require().Equal(2, asked, "it asks for the rows of each readable binary")
+	SetAdmissionGate(nil, nil)
+
+	resolved, events, links, stillDeferred := g.resolveDeferred(true)
 	s.Require().Len(resolved, 2, "only the readable rules resolve")
 	s.Require().Equal(current, resolved[1].Path)
 	s.Require().Equal(map[string]string{link: current}, links, "the link is recorded with its current target")
@@ -1088,6 +1101,53 @@ func (s *guardUnitTest) TestLeftBehindMarks() {
 	s.Require().Equal(next.resID, owner("outside"), "a refused reload must not take it")
 	next.Stop()
 	s.Require().Zero(owner("outside"), "no guard on the path: no mark")
+}
+
+// Rows of what the whitelist moved out go with the next sweep; one whose file is still in the tree stays, also
+// when only it guards a descriptor on a name removed outside.
+func (s *guardUnitTest) TestSweepInodesForgetsWhatLeftTheTree() {
+	if os.Getuid() != 0 {
+		s.T().Skip("Skipping BPF test: requires root")
+	}
+	parent := s.T().TempDir()
+	root, out := filepath.Join(parent, "tree"), filepath.Join(parent, "out")
+	s.Require().NoError(os.MkdirAll(filepath.Join(root, "sub"), 0o755))
+	s.Require().NoError(os.Mkdir(out, 0o755))
+	keys := map[string]GuardInodeKey{}
+	for _, f := range []string{"sub/deep", "alone", "held"} {
+		p := filepath.Join(root, f)
+		s.Require().NoError(os.WriteFile(p, []byte("x"), 0o600))
+		dev, ino, err := ebpf.StatInode(p)
+		s.Require().NoError(err)
+		keys[f] = GuardInodeKey{Dev: dev, Ino: ino}
+	}
+	alias := filepath.Join(out, "alias")
+	s.Require().NoError(os.Link(filepath.Join(root, "held"), alias))
+	fd, err := unix.Open(alias, unix.O_PATH|unix.O_CLOEXEC, 0)
+	s.Require().NoError(err)
+	defer unix.Close(fd)
+	exe, err := os.Executable()
+	s.Require().NoError(err)
+	self, err := ComputeBinaryEntry(exe)
+	s.Require().NoError(err)
+	g := s.newGuardedTree(root, []BinaryEntry{self}, nil)
+	defer g.Stop()
+	owned := func(f string) bool {
+		var v uint32
+		return g.objs().GuardInodes.Lookup(keys[f], &v) == nil && v == g.resID
+	}
+	for f := range keys {
+		s.Require().Truef(owned(f), "fixture: %s has its row", f)
+	}
+
+	s.Require().NoError(os.Remove(alias))
+	s.Require().NoError(os.Rename(filepath.Join(root, "alone"), filepath.Join(out, "alone")))
+	s.Require().False(owned("alone"), "a file moved out by its only name is free at once")
+	s.Require().NoError(os.Rename(filepath.Join(root, "sub"), filepath.Join(out, "sub")))
+	s.Require().True(owned("sub/deep"), "fixture: the kernel knows nothing of what is below a directory")
+	s.Require().NoError(g.SweepInodes())
+	s.Require().False(owned("sub/deep"), "the sweep must forget what left with its directory")
+	s.Require().True(owned("held"), "a file still in the tree keeps its row")
 }
 
 // A whitelisted binary replaced in place (same path, new inode) is denied until ReSyncBinaries

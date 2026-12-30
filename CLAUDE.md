@@ -46,8 +46,8 @@ every change to enforcement paths as security-sensitive:
   `/sys/fs/bpf` link pinning, `internal/protected` daemon-alive gates, the trust guard
   attaching before any unlock with the daemon refusing to start — exit 78 — if it can't).
 - **No TOCTOU windows.** The daemon's invariant is that a resource is never readable
-  without a live guard attached. Keep the `attach → unlock → populate → resolve →
-  re-sync` order; never move an unlock earlier or a detach earlier.
+  without a live guard attached. Keep the `attach → claim → unlock → populate → resolve →
+  re-sync` order (claim: `ClaimLockedTree`, every locked file's row, else no unlock); never move an unlock earlier or a detach earlier.
 - **Identity stays inode-based.** Any new policy check must key on `dev:ino` of the
   executable, never on path, name, comm, argv, or a caller-supplied string — those are
   all attacker-controlled.
@@ -394,7 +394,7 @@ Stamps are per process: a multicall process exec'd before a guard (re)started ke
 Config-driven (`/etc/app-listener/daemon.conf`, parsed by `internal/daemonconfig`), it
 runs the guard whitelist engine over many directories plus an fscrypt lifecycle. The
 invariant everywhere: **resources are never readable without a live guard attached**.
-Ordering is `attach → unlock → populate inodes → resolve deferred binaries → re-sync`;
+Ordering is `attach → claim → unlock → populate inodes → resolve deferred binaries → re-sync`;
 shutdown deprovisions fscrypt keys in passes *while guards still deny*. LSM links are
 pinned under `/sys/fs/bpf` so a `SIGKILL` leaves trees enforced until `ExecStopPost`
 re-locks the vaults. `systemctl reload` (SIGHUP) recomputes every binary's inode identity

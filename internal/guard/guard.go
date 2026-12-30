@@ -208,6 +208,7 @@ const maxResolveAttempts = 5
 type deferredBinary struct {
 	rule     daemonconfig.BinaryRule
 	attempts int
+	waiting  bool // for its trust rows (SetAdmissionGate)
 }
 
 type Guard struct {
@@ -275,6 +276,10 @@ type Guard struct {
 	// discovery and the ancestor walk).
 	sweepRootMtime time.Time
 	sweepLastFull  time.Time
+	// rowsLeft is guard_rows_left as of the last ReconcileInodes; staleRows: a moved anchor left the old
+	// tree's rows behind. Guarded by mu.
+	rowsLeft  uint64
+	staleRows bool
 	// rootKey is the watch root's (dev, ino): sole source for the kernel root-confinement check
 	// (guard_config[3]/[4], root_in_chain) and the one key ReconcileInodes never evicts, so a
 	// transient stat failure can't unguard the tree. Set in populateMaps; re-anchored by
@@ -996,6 +1001,9 @@ func (g *Guard) addBinaryActions(binaries []BinaryEntry, events map[string][]ebp
 		g.keyPaths[inodeKey] = b.Path
 		g.holdLocked(b.Path, nil)
 		g.mu.Unlock()
+		if err := g.recheckGate(inodeKey, b.Path); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1278,7 +1286,7 @@ func (g *Guard) checkBinaryEvents(binaries []BinaryEntry, events map[string][]eb
 
 // resolveDeferred hashes every deferred rule now readable; returns entries, event lists (by
 // canonical path) and still-unreadable rules. It only records each hashed inode (binaryKey).
-func (g *Guard) resolveDeferred() (resolved []BinaryEntry, events map[string][]ebpf.EventType,
+func (g *Guard) resolveDeferred(sweep bool) (resolved []BinaryEntry, events map[string][]ebpf.EventType,
 	links map[string]string, stillDeferred []deferredBinary) {
 	g.mu.Lock()
 	deferredList := append([]deferredBinary(nil), g.deferred...)
@@ -1295,11 +1303,7 @@ func (g *Guard) resolveDeferred() (resolved []BinaryEntry, events map[string][]e
 		}
 		path, entry, key, f, err := confinedEntry(line)
 		if err != nil {
-			deferred.attempts++
-			if deferred.attempts >= maxResolveAttempts {
-				log.Warnf("guard %s: aborting deferred binary after %d attempts: %v", g.path, deferred.attempts, err)
-			} else {
-				log.Warnf("guard %s: keeping binary deferred: %v", g.path, err)
+			if g.keepDeferred(&deferred, line, err, sweep) {
 				stillDeferred = append(stillDeferred, deferred)
 			}
 			continue
@@ -1326,6 +1330,37 @@ func (g *Guard) resolveDeferred() (resolved []BinaryEntry, events map[string][]e
 	return resolved, events, links, stillDeferred
 }
 
+// keepDeferred reports whether to try d again after err. Only the periodic sweep counts towards
+// maxResolveAttempts: denials and reloads can ask many times a minute.
+func (g *Guard) keepDeferred(d *deferredBinary, line string, err error, sweep bool) bool {
+	if errors.Is(err, errNoTrustRows) {
+		if !d.waiting {
+			log.Warnf("guard %s: not admitting %s before the trust guard protects it: %v", g.path,
+				logging.SanitizeText(line), err)
+		}
+		d.waiting, d.attempts = true, 0
+		return true
+	}
+	if sweep {
+		d.attempts++
+	}
+	if d.attempts >= maxResolveAttempts {
+		log.Warnf("guard %s: aborting deferred binary after %d attempts: %v", g.path, d.attempts, err)
+		return false
+	}
+	log.Warnf("guard %s: keeping binary deferred: %v", g.path, err)
+	return true
+}
+
+// gateFile asks the admission gate about f, before it is hashed.
+func gateFile(f *os.File) error {
+	dev, ino, err := ebpf.StatFile(f)
+	if err != nil {
+		return err
+	}
+	return gateAdmission(GuardInodeKey{Dev: dev, Ino: ino})
+}
+
 // confinedEntry opens path once (OpenConfined) and hashes the inode reached, returning its resolved
 // path, the entry, that inode's key and the open fd holding it.
 func confinedEntry(path string) (resolved string, entry BinaryEntry, key GuardInodeKey, f *os.File, err error) {
@@ -1334,6 +1369,9 @@ func confinedEntry(path string) (resolved string, entry BinaryEntry, key GuardIn
 		return "", entry, key, nil, err
 	}
 	if resolved, err = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", f.Fd())); err == nil {
+		err = gateFile(f)
+	}
+	if err == nil {
 		var fp ebpf.BinaryStat
 		entry, fp, err = hashFileShared(f, resolved)
 		key = GuardInodeKey{Dev: fp.Dev, Ino: fp.Ino}
@@ -1350,6 +1388,10 @@ func confinedEntry(path string) (resolved string, entry BinaryEntry, key GuardIn
 func ConfinedEntry(path string) (entry BinaryEntry, v VettedInode, err error) {
 	f, err := ebpf.OpenConfined(path)
 	if err != nil {
+		return entry, v, err
+	}
+	if err = gateFile(f); err != nil {
+		f.Close()
 		return entry, v, err
 	}
 	entry, fp, err := hashFileShared(f, path)
@@ -1375,7 +1417,7 @@ func (g *Guard) ResolvePendingBinaries() error {
 	}
 
 	// Maps stay writable while attached; inode-keyed entries make the write idempotent by construction.
-	resolved, events, links, stillDeferred := g.resolveDeferred()
+	resolved, events, links, stillDeferred := g.resolveDeferred(false)
 	if err := g.retryDeferredBinaries(resolved, events, links, stillDeferred); err != nil {
 		return err
 	}
@@ -1493,7 +1535,7 @@ func (g *Guard) resyncLive() {
 
 func (g *Guard) reSyncBinaries(shared bool) (int, error) {
 	// Retry deferred rules first; addBinaryActions records newly resolved binaries in deployed, so the pass below skips them.
-	resolved, resolvedEvents, links, stillDeferred := g.resolveDeferred()
+	resolved, resolvedEvents, links, stillDeferred := g.resolveDeferred(shared)
 	if err := g.retryDeferredBinaries(resolved, resolvedEvents, links, stillDeferred); err != nil {
 		return 0, err
 	}
@@ -1939,6 +1981,52 @@ func (g *Guard) PopulateInodes() error {
 	return g.scanRoot(root)
 }
 
+// ClaimLockedTree gives every file of a still locked vault its guard_inodes row, for the caller to unlock it
+// after: a descriptor on a file's removed name outside the tree would else read plaintext until
+// PopulateInodes. No link count tells of one. Any error means a file may be left out: don't unlock.
+func (g *Guard) ClaimLockedTree() error {
+	root, err := g.openAnchoredRoot()
+	if err != nil {
+		return err
+	}
+	defer root.close()
+	if !root.dir {
+		return nil // the root's own row is in since the guard was built
+	}
+	return g.claimLocked(root, root.proc, 0)
+}
+
+func (g *Guard) claimLocked(root *rootHandle, dir string, depth int) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("listing the locked %s: %w", root.logical(g.path, dir), err)
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		logical := root.logical(g.path, path)
+		var st unix.Stat_t
+		if err := unix.Lstat(path, &st); err != nil {
+			return fmt.Errorf("stating the locked %s: %w", logical, err)
+		}
+		isDir := st.Mode&unix.S_IFMT == unix.S_IFDIR
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK || isDir && (!g.recursive || g.depth > 0 && depth+1 >= g.depth) {
+			continue // as in treeInode and walkEntries
+		}
+		key := GuardInodeKey{Dev: ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)), Ino: st.Ino}
+		if err := sharedEngine.claimInode(g, logical, path, key, false); errors.Is(err, unix.E2BIG) {
+			return fmt.Errorf("the inode map is full: raise max_inodes in daemon.conf's [settings] and restart: %w", err)
+		} else if err != nil {
+			return fmt.Errorf("adding inode %s to map: %w", logical, err)
+		}
+		if isDir {
+			if err := g.claimLocked(root, path, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // rootEntry returns the root's own guard_inodes row and where to stat it: the anchor, except that
 // a read-only root which is a symlink records the link, as treeInode does for any entry.
 func (g *Guard) rootEntry(root *rootHandle) (key GuardInodeKey, statPath string) {
@@ -1997,6 +2085,9 @@ func (g *Guard) reanchorRoot(oldKey GuardInodeKey, root *rootHandle) error {
 	if err := releaseRootTrust(g.resID, oldKey); err != nil {
 		return fmt.Errorf("untrusting libraries under the old root of %s: %w", g.path, err)
 	}
+	g.mu.Lock()
+	g.staleRows = true
+	g.mu.Unlock()
 	if freed {
 		return nil
 	}
@@ -2118,8 +2209,33 @@ func (g *Guard) sweepRoot(root *rootHandle) (handled bool, err error) {
 //   - root whose inode changed (deleted and recreated): re-anchor, unthrottled, unless the path
 //     now names something else (reanchorRefusal);
 //   - directory root: otherwise re-scan the top level only if the dir mtime moved. Deeper
-//     additions are covered by the path_mkdir hook and the ancestor walk.
+//     additions are covered by the path_mkdir hook and the ancestor walk;
+//   - something left the tree (guard_rows_left, a moved anchor): ReconcileInodes.
 func (g *Guard) SweepInodes() error {
+	if err := g.sweepTree(); err != nil {
+		return err
+	}
+	left, err := g.leftRows()
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	due := g.staleRows || left != g.rowsLeft
+	g.mu.Unlock()
+	if !due {
+		return nil
+	}
+	return g.ReconcileInodes()
+}
+
+func (g *Guard) leftRows() (n uint64, err error) {
+	if err := g.objs().GuardRowsLeft.Lookup(g.resID, &n); err != nil {
+		return 0, fmt.Errorf("reading what left the tree of %s: %w", g.path, err)
+	}
+	return n, nil
+}
+
+func (g *Guard) sweepTree() error {
 	root, err := openRoot(g.path)
 	if err != nil {
 		return fmt.Errorf("stating guarded path %s: %w", g.path, err)
@@ -2287,25 +2403,29 @@ func (g *Guard) liveInodeKeys() (map[GuardInodeKey]struct{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	var unread error
 	collect := func(path string) error {
 		if path == root.proc {
 			return nil
 		}
 		// Same stat flavor as addInode: populate and reconcile must agree on each path's inode.
-		key, _, err := g.treeInode(path)
+		key, viaLink, err := g.treeInode(path)
 		if err != nil {
+			if !viaLink && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR) {
+				unread = err // in the tree, but its row can't be told from a stale one
+			}
 			return err
 		}
 		live[key] = struct{}{}
 		if _, ok := marked[key]; ok {
-			g.dropMootMark(path, key)
+			g.dropMootMark(path, root.logical(g.path, path), key)
 		}
 		return nil
 	}
 	if err := walkLiveEntries(root.proc, g.recursive, g.depth, collect); err != nil {
 		return nil, err
 	}
-	return live, nil
+	return live, unread
 }
 
 // TaintSlot is the slot this guard's tainted processes are judged by, for the AdoptTaint of the guard
@@ -2323,36 +2443,64 @@ func (g *Guard) AdoptTaint(from uint32) error {
 }
 
 // ReconcileInodes deletes guard_inodes entries whose (dev, ino) no longer belongs to anything under
-// the tree. Everything else only adds, so stale entries accumulate; freed inode numbers get reused,
-// and a stale entry colliding with an unrelated file can false-DENY it (root_in_chain can fail
-// closed beyond its walk bound).
+// the tree. Everything else only adds, and a row is proof wherever its file is reached from
+// (guarded_by_other_name): what left the tree would stay denied.
 //
-// Over-evicting is unsafe (a transiently unreadable file would be unguarded), so it deletes nothing
-// unless liveInodeKeys returns a complete, error-free walk, and never the root key.
+// Over-evicting is unsafe (a file held through a removed outside name is guarded by its row alone), so it
+// deletes nothing unless liveInodeKeys returns a complete, error-free walk, only what a second walk misses
+// too (a rename can carry a file past one), and never the root key.
 func (g *Guard) ReconcileInodes() error {
+	left, err := g.leftRows() // before the walks: a later move counts again
+	if err != nil {
+		return err
+	}
+	stale, err := g.staleRowKeys()
+	if err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		again, walkErr := g.liveInodeKeys()
+		if walkErr != nil {
+			return fmt.Errorf("second inode GC walk incomplete for %s, skipping this cycle: %w", g.path, walkErr)
+		}
+		stale = slices.DeleteFunc(stale, func(k GuardInodeKey) bool { _, ok := again[k]; return ok })
+	}
+	evicted, err := g.evictRows(stale)
+	if err != nil {
+		return err
+	}
+	if evicted > 0 {
+		log.Infof("guard %s: evicted %d stale inode(s) no longer present on disk", g.path, evicted)
+	}
+	g.mu.Lock()
+	g.rowsLeft, g.staleRows = left, false
+	g.mu.Unlock()
+	return nil
+}
+
+// staleRowKeys lists this resource's rows but the root's that a walk of the tree didn't meet.
+func (g *Guard) staleRowKeys() ([]GuardInodeKey, error) {
+	// Before the walk: a row the kernel adds meanwhile isn't a candidate. The map is shared by every
+	// resource; another resource's rows are not ours to judge.
+	owned, err := inodeRowsOf(g.objs().GuardInodes, g.resID)
+	if err != nil {
+		return nil, fmt.Errorf("iterating guard_inodes for %s: %w", g.path, err)
+	}
 	live, err := g.liveInodeKeys()
 	if err != nil {
-		return fmt.Errorf("inode GC walk incomplete for %s, skipping this cycle: %w", g.path, err)
+		return nil, fmt.Errorf("inode GC walk incomplete for %s, skipping this cycle: %w", g.path, err)
 	}
-
 	g.mu.Lock()
 	rootKey := g.rootKey
 	g.mu.Unlock()
+	return slices.DeleteFunc(owned, func(k GuardInodeKey) bool {
+		_, ok := live[k]
+		return ok || k == rootKey
+	}), nil
+}
 
-	// The map is shared by every resource; another resource's rows are not ours to judge.
-	owned, err := inodeRowsOf(g.objs().GuardInodes, g.resID)
-	if err != nil {
-		return fmt.Errorf("iterating guard_inodes for %s: %w", g.path, err)
-	}
-
-	evicted := 0
-	for _, k := range owned {
-		if k == rootKey {
-			continue
-		}
-		if _, ok := live[k]; ok {
-			continue
-		}
+func (g *Guard) evictRows(stale []GuardInodeKey) (evicted int, err error) {
+	for _, k := range stale {
 		// Re-read: a row another resource claimed since the walk is not ours to delete.
 		var cur uint32
 		if g.objs().GuardInodes.Lookup(k, &cur) != nil || cur != g.resID {
@@ -2364,14 +2512,11 @@ func (g *Guard) ReconcileInodes() error {
 			continue
 		}
 		if delErr := g.objs().GuardInodes.Delete(k); delErr != nil && !errors.Is(delErr, cilium.ErrKeyNotExist) {
-			return fmt.Errorf("evicting stale inode from guard_inodes for %s: %w", g.path, delErr)
+			return evicted, fmt.Errorf("evicting stale inode from guard_inodes for %s: %w", g.path, delErr)
 		}
 		evicted++
 	}
-	if evicted > 0 {
-		log.Infof("guard %s: evicted %d stale inode(s) no longer present on disk", g.path, evicted)
-	}
-	return nil
+	return evicted, nil
 }
 
 func (g *Guard) Events() <-chan GuardEvent {

@@ -61,6 +61,7 @@ func (r *reloader) reload(cat *install.Catalog) (*daemonconfig.Config, error) {
 	// unjudged, or rewritten after its hash was taken.
 	liveGen, cfg, err := reloadOnce(r.d, cat, r.configPath, r.vault, r.pin.base, r.trust.vet, func(cfg *daemonconfig.Config) error {
 		judged = true
+		r.d.ResyncBinaries() // an update's new binary gets its rows as one: judge would take it for a late one
 		return r.trust.judge(install.Current().Tightened(cat), r.running, withResourcesOf(r.running, cfg))
 	})
 	if err != nil {
@@ -77,6 +78,7 @@ func (r *reloader) reload(cat *install.Catalog) (*daemonconfig.Config, error) {
 	// must gain its library allowlist (#2) and write-protection (#1), or LD_PRELOAD works
 	// against it while it holds full access to the secrets.
 	trustErr := r.trust.reload(cat, cfg)
+	r.d.ResyncBinaries() // binaries in a vault this reload unlocked have their rows only now
 	// The usecase's commit already unpinned the old generation's guards; sweep every other
 	// generation, keeping the live batch and the self guards' (pin.gen never rotates).
 	if _, cleanErr := guard.CleanupStalePins(r.pin.base, map[string]bool{liveGen: true, r.pin.gen: true}); cleanErr != nil {
@@ -92,6 +94,19 @@ func (r *reloader) reload(cat *install.Catalog) (*daemonconfig.Config, error) {
 	noteReloadedSettings(cfg)
 	log.Infof("daemon: configuration reloaded from %s", r.configPath)
 	return cfg, trustErr
+}
+
+// admitLate gives the running config's binaries that could not be opened when the trusted set was loaded their
+// rows, and then has the guards admit them. No reload: nothing else changes, and no edit session ends.
+func (r *reloader) admitLate() {
+	r.Lock()
+	defer r.Unlock()
+	r.d.ResyncBinaries() // as in reload
+	if err := r.trust.judge(install.Current(), r.running, r.running); err != nil {
+		log.Errorf("trust guard: loading the rules of a whitelisted binary that is back: %v: it stays refused", err)
+		return
+	}
+	r.d.ResyncBinaries()
 }
 
 // tighten puts in force what prev or next refuses, over the programs of both running and planned,

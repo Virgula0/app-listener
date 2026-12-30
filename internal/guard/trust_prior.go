@@ -60,6 +60,10 @@ func (t *TrustGuard) RefusePrior(p *PriorLaunches) error {
 			unjudged[k] = path
 		}
 	}
+	return t.refuseUnjudged(unjudged)
+}
+
+func (t *TrustGuard) refuseUnjudged(unjudged map[GuardInodeKey]string) error {
 	if len(unjudged) == 0 {
 		return nil
 	}
@@ -72,7 +76,7 @@ func (t *TrustGuard) RefusePrior(p *PriorLaunches) error {
 			// /proc's pids are not the kernel's: the mark would land on another process.
 			return fmt.Errorf("pid %d already runs %s: stop it first", pid, path)
 		}
-		log.Warnf("trust guard: pid %d ran %s before it was whitelisted: it is refused every protected file until it "+
+		log.Warnf("trust guard: pid %d ran %s before its launch rules were loaded: it is refused every protected file until it "+
 			"is restarted", pid, logging.SanitizeText(path))
 		procs, err := VisibleProcs(t.objs.TrustProcs)
 		if err != nil {

@@ -18,6 +18,11 @@ Binaries get replaced all the time (package upgrades, self-updating apps). The r
   confirm it with [`trust`](#trust).
 - A new root-owned match of the catalog's absolute patterns (`/opt/*/jbr/bin/java`) is admitted
   the same way.
+- A binary that was **missing when the daemon started or reloaded** (its directory was moved, a disk
+  was not mounted, it lies in a locked vault) stays denied when it is back until its files are protected
+  from other writers and its launch rules are loaded. That takes no reload, a few seconds after the first
+  denial and at most 30. A process started from it before is refused every protected file until you
+  restart it. In a container with its own process namespace, the binary waits until no such process runs.
 
 A process started before its binary was replaced keeps its access, through a reload too, without
 a gap: the reload's new guard holds the old binary's entry before it takes over the directory.

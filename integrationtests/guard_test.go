@@ -1469,6 +1469,86 @@ func (s *IntegrationSuite) TestGuard_Bypass_HardlinkLeftBehind() {
 	}
 }
 
+// holdAlias starts exploits/held_alias on alias in the background, as the owner of the user's files if asUser,
+// and returns once the name is gone.
+func (s *IntegrationSuite) holdAlias(c testcontainers.Container, asUser bool, open, how, alias, ctl, marker string, write bool) {
+	cmd := "/exploits/held_alias " + strings.Join([]string{open, how, alias, ctl, marker}, " ")
+	if write {
+		cmd += " write"
+	}
+	if asUser {
+		cmd = nobodyRun + cmd
+	}
+	code, out := s.exec(c, []string{"sh", "-c", "(setsid " + cmd + " > " + ctl + ".out 2>&1 &); for i in $(seq 100); do [ -e " +
+		ctl + ".held ] && exit 0; sleep 0.05; done; cat " + ctl + ".out; exit 1"})
+	s.Require().Equalf(0, code, "fixture: holding %s: %s", alias, out)
+}
+
+// heldAliasResult stops holdAlias's process and returns what it got.
+func (s *IntegrationSuite) heldAliasResult(c testcontainers.Container, ctl string) string {
+	_, out := s.exec(c, []string{"sh", "-c", "touch " + ctl + ".stop; for i in $(seq 100); do grep -q read= " + ctl +
+		".out && break; sleep 0.05; done; cat " + ctl + ".out"})
+	s.Require().Contains(out, "read=", "fixture: held_alias died")
+	return out
+}
+
+// Bypass: a guarded file's second name outside the tree (HardlinkFromBefore), opened and then removed. The link
+// count is 1 again and the descriptor's dentry is no name of the file, but it still opens it.
+func (s *IntegrationSuite) TestGuard_Bypass_HardlinkHeldByFd() {
+	c := s.guardContainer()
+	// pooled: terminated at suite end
+
+	const secret = "HELD-ALIAS-SECRET"
+	cases := []struct {
+		name, open, how string
+		before          bool   // the name goes before the guard starts
+		then            string // what the whitelist does with the file once it holds the secret
+	}{
+		{name: "path", open: "path", how: "unlink"},
+		{name: "renamed", open: "path", how: "rename"},
+		{name: "relinked", open: "path", how: "relink"},
+		{name: "early", open: "path", how: "unlink", before: true},
+		{name: "openfd", open: "open", how: "unlink", before: true},
+		{name: "deleted", open: "path", how: "unlink", then: "unlink"},
+		{name: "replaced", open: "path", how: "unlink", then: "mv -f /watch/new"},
+	}
+	s.exec(c, []string{"sh", "-c", "mkdir -p /watch /linked /exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/held_alias"), "/exploits/held_alias", 0o755))
+	defer s.exec(c, []string{"sh", "-c", "for f in /linked/*; do unlink $f; done; rmdir /linked"})
+	hold := func(name, open, how string) {
+		s.holdAlias(c, false, open, how, "/linked/"+name, "/linked/ctl-"+name, secret, true)
+	}
+	for _, tc := range cases {
+		s.exec(c, []string{"sh", "-c", "echo old > /watch/" + tc.name + "; ln /watch/" + tc.name + " /linked/" + tc.name})
+		if tc.before {
+			hold(tc.name, tc.open, tc.how)
+		}
+	}
+	s.startGuardStd(c, "/watch", "-w", "/usr/bin/bash", "-w", "/usr/bin/mv", "-w", "/usr/bin/unlink")
+	defer s.stopGuard(c)
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			if !tc.before {
+				hold(tc.name, tc.open, tc.how)
+			}
+			inside := "/watch/" + tc.name
+			code, out := s.exec(c, []string{"bash", "-c", "echo " + secret + " > " + inside + "; echo new > /watch/new"})
+			s.Require().Equalf(0, code, "the whitelisted bash must write the tree: %s", out)
+			if tc.then != "" {
+				code, out = s.exec(c, append(strings.Fields(tc.then), inside))
+				s.Require().Equalf(0, code, "the whitelisted %s must work: %s", tc.then, out)
+			}
+			got := s.heldAliasResult(c, "/linked/ctl-"+tc.name)
+			s.Require().Containsf(got, "read=0 last=1 write=1", "the held descriptor reached the guarded file (1 = EPERM)")
+			if tc.then == "" {
+				_, out = s.exec(c, []string{"bash", "-c", "read -r l < " + inside + "; echo $l"})
+				s.Require().Contains(out, secret, "the held descriptor wrote the guarded file")
+			}
+		})
+	}
+}
+
 // Bypass: process_vm_readv steals guarded content from memory without touching VFS. Blocked at
 // ptrace_access_check: any process that read a guarded file is tainted, and a non-whitelisted
 // caller gets -EPERM. If the taint/ptrace check is missing the dump succeeds (root has
@@ -2736,6 +2816,7 @@ func (s *IntegrationSuite) TestGuard_ReconcileInodes_EvictsStale() {
 
 	s.runGuardTest(c, "TestReconcileInodesEvictsStale")
 	s.runGuardTest(c, "TestLeftBehindMarks")
+	s.runGuardTest(c, "TestSweepInodesForgetsWhatLeftTheTree")
 }
 
 // Findings #2/#3: a reload builds a replacement guard over the same root as the still-live guard,

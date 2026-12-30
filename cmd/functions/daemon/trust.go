@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -28,8 +30,8 @@ import (
 //   - dirs: every guarded resource root, so libraries inside those write-protected trees are
 //     trusted without allow_lib (a read-only lib_dir only for its own writers).
 //
-// A currently-unresolvable binary/library is skipped and picked up by the periodic re-sync: a
-// coverage gap, never a protection gap. rejected maps each closure library that is not safe to
+// A currently-unresolvable binary/library is skipped. No guard admits such a binary until it has its rows
+// (guard.SetAdmissionGate, reloader.admitLate). rejected maps each closure library that is not safe to
 // auto-trust to why and to the binaries loading it (warnUntrustedLibs).
 func buildTrustedSet(cfg *daemonconfig.Config) (binaries, libs []string, dirs []guard.TrustedDir,
 	rejected map[string]*libRejection) {
@@ -193,6 +195,10 @@ type trustManager struct {
 	// trust guard is started (AdmitInspector needs its vouched superblocks).
 	inspectMu  sync.Mutex
 	inspectCfg *daemonconfig.Config
+	// late runs reloader.admitLate when a guard waits for a binary's rows; nil before setLate, which
+	// looks at lateAsked.
+	late      atomic.Pointer[debouncer]
+	lateAsked atomic.Bool
 }
 
 // startTrustGuard loads and attaches the daemon-wide trust guard — binary write-protection (#1), the
@@ -227,6 +233,7 @@ func startTrustGuard(cat *install.Catalog, cfg *daemonconfig.Config) (m *trustMa
 		tg.Stop()
 		return nil, trustStartupError(err)
 	}
+	tg.AcceptEarlier(slices.Sorted(maps.Keys(trustedBinaries(cfg))))
 	if err := tg.Start(); err != nil {
 		tg.Stop()
 		return nil, trustStartupError(err)
@@ -238,12 +245,13 @@ func startTrustGuard(cat *install.Catalog, cfg *daemonconfig.Config) (m *trustMa
 		vet.recordLive(path, f, newKey)
 		return true
 	})
+	guard.SetAdmissionGate(tg.MayAdmit, m.wantLate)
 	return m, nil
 }
 
 // afterUnlock re-applies the trusted set once vaults are unlocked: binaries and libraries inside
-// them only resolve now.
-func (m *trustManager) afterUnlock(cat *install.Catalog, cfg *daemonconfig.Config) error {
+// them only resolve now. resync then has the guards admit those binaries.
+func (m *trustManager) afterUnlock(cat *install.Catalog, cfg *daemonconfig.Config, resync func()) error {
 	if err := injectedTrustFault("after-unlock"); err != nil {
 		return trustStartupError(err)
 	}
@@ -251,6 +259,8 @@ func (m *trustManager) afterUnlock(cat *install.Catalog, cfg *daemonconfig.Confi
 	if err := m.apply(cat, cfg); err != nil {
 		return trustStartupError(err)
 	}
+	m.judgeEarlier(cfg)
+	resync()
 	log.Infof("trust guard: enforcing write-protection + library allowlist for %d whitelisted binary(ies)",
 		m.binaries)
 	install.WarnWhitelistLines(cfg)
@@ -350,7 +360,41 @@ func (m *trustManager) judge(cat *install.Catalog, running, both *daemonconfig.C
 	if err := m.tg.SetTrustedBinaries(slices.Sorted(maps.Keys(binaries))); err != nil {
 		return fmt.Errorf("loading the trusted set: %w", err)
 	}
+	had := trustedBinaries(running)
+	maps.DeleteFunc(binaries, func(b string, _ struct{}) bool { _, ok := had[b]; return ok })
+	m.tg.AcceptEarlier(slices.Sorted(maps.Keys(binaries)))
+	m.judgeEarlier(running)
 	return nil
+}
+
+// judgeEarlier settles the binaries of cfg that had no rows until now. One that can't be settled is not
+// admitted; its guards ask again.
+func (m *trustManager) judgeEarlier(cfg *daemonconfig.Config) {
+	if err := m.tg.JudgeEarlier(slices.Sorted(maps.Keys(trustedBinaries(cfg)))); err != nil {
+		log.Warnf("trust guard: whitelisted binaries that could not be opened before are not admitted yet: %v", err)
+	}
+}
+
+const (
+	lateQuiet  = 500 * time.Millisecond
+	lateMinGap = 5 * time.Second
+)
+
+// setLate has admit run when a guard waits for a binary's trust rows. The returned stop ends that.
+func (m *trustManager) setLate(admit func()) (stop func()) {
+	d := &debouncer{quiet: lateQuiet, maxWait: 4 * lateQuiet, minGap: lateMinGap, fire: admit}
+	m.late.Store(d)
+	if m.lateAsked.Load() {
+		d.poke()
+	}
+	return d.stop
+}
+
+func (m *trustManager) wantLate() {
+	m.lateAsked.Store(true) // before the load: setLate stores late, then looks here
+	if d := m.late.Load(); d != nil {
+		d.poke()
+	}
 }
 
 // unjudge goes back to cat's rules for running's binaries only, after a judge whose reload failed.
@@ -393,6 +437,7 @@ func (m *trustManager) reload(cat *install.Catalog, cfg *daemonconfig.Config) er
 			"set; binaries added by this reload have no library allowlist until this is fixed", err)
 		return err
 	}
+	m.judgeEarlier(cfg)
 	log.Infof("trust guard: trusted set rebuilt after reload (%d whitelisted binary(ies))", m.binaries)
 	install.WarnWhitelistLines(cfg)
 	inspectErr := m.applyInspectors(cfg)
@@ -420,6 +465,7 @@ func (m *trustManager) apply(cat *install.Catalog, cfg *daemonconfig.Config) err
 func (m *trustManager) stop() {
 	if m != nil && m.tg != nil {
 		guard.SetReplacementCheck(nil)
+		guard.SetAdmissionGate(func(guard.GuardInodeKey) bool { return false }, func() {})
 		m.tg.Stop()
 	}
 	if m != nil && m.vet != nil {

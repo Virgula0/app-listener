@@ -90,6 +90,9 @@ type TrustGuard struct {
 	argvByName func(string) []daemonconfig.LaunchRule
 	allowEnv   []string
 	argvSets   map[string]uint64
+	// judgedMu guards judged: the binaries whose every running process was judged or accepted (MayAdmit).
+	judgedMu sync.Mutex
+	judged   map[GuardInodeKey]bool
 }
 
 // trustRows is one key's rows across guard_trusted_files and the bit maps (trustBitMaps order).
@@ -179,6 +182,7 @@ func (t *TrustGuard) SetTrustedBinaries(binaries []string) error {
 }
 
 func (t *TrustGuard) setTrusted(binaries, libs []string, keepLibs bool) error {
+	t.forgetUntrusted()
 	flags := make(map[GuardInodeKey]uint8)
 	add := func(path string, flag uint8) {
 		dev, ino, err := ebpf.StatConfined(path)
@@ -218,21 +222,25 @@ func (t *TrustGuard) setTrusted(binaries, libs []string, keepLibs bool) error {
 	if err := t.syncLaunchRows(rules, flags, configured); err != nil {
 		return err
 	}
-	var gained []GuardInodeKey
-	for k := range flags {
-		var was uint8
-		if t.objs.GuardTrustedFiles.Lookup(k, &was) != nil {
-			gained = append(gained, k)
-		}
-	}
+	gained := t.withoutRow(flags)
 	if err := syncMap(t.objs.GuardTrustedFiles, flags); err != nil {
 		return fmt.Errorf("syncing trusted files: %w", err)
 	}
+	t.blockUntrusted()
 	forgetHashes(gained)
 	blockHeldOpen(binaries)
 	log.Infof("trust guard: %d trusted inode(s) loaded (%d binaries, %d libraries requested)",
 		len(flags), len(binaries), len(libs))
 	return nil
+}
+
+func (t *TrustGuard) withoutRow(flags map[GuardInodeKey]uint8) (out []GuardInodeKey) {
+	for k := range flags {
+		if !t.trusts(k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // trustBinaries adds each binary's flags and returns its launch rule rows. One open per binary: the

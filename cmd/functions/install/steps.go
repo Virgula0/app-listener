@@ -499,12 +499,16 @@ func unlockUnderGuard(vault *fscrypt.Vault, path string) (*guard.Guard, error) {
 			"a lock/unlock interrupted by a crash may not be recoverable", path, err)
 	}
 	ephemeral, guardErr := guard.NewGuard(path, guard.ModeWhitelist, nil, true, 0,
-		guard.WithSelfAllowBinary(self, []ebpf.EventType{ebpf.EventOpen, ebpf.EventRead}))
+		guard.WithSelfAllowBinary(self, []ebpf.EventType{ebpf.EventOpen, ebpf.EventRead, ebpf.EventStat}))
 	if guardErr != nil {
 		// Fail-closed: without the guard there is no unlock at all.
 		return nil, fmt.Errorf("attaching ephemeral guard for %s: %w (vault left locked)", path, guardErr)
 	}
-	if unlockErr := vaultOpUnderGuard(ephemeral, path, func() error { return vault.Unlock(path) }); unlockErr != nil {
+	unlockErr := ephemeral.ClaimLockedTree()
+	if unlockErr == nil {
+		unlockErr = vaultOpUnderGuard(ephemeral, path, func() error { return vault.Unlock(path) })
+	}
+	if unlockErr != nil {
 		ephemeral.Stop()
 		return nil, fmt.Errorf("unlocking %s: %w", path, unlockErr)
 	}

@@ -381,6 +381,20 @@ func (d *daemonUseCase) verifyEncryptionStates() error {
 	return nil
 }
 
+// unlockDir unlocks the vault at root once its guard knows every file in it. A section inside a vault was
+// resolved after unlockPendingGroupRoots did the same.
+func (d *daemonUseCase) unlockDir(root string) error {
+	for i := range d.resources {
+		if d.resources[i].Path != root {
+			continue
+		}
+		if err := d.guards[i].ClaimLockedTree(); err != nil {
+			return err
+		}
+	}
+	return d.vault.Unlock(root)
+}
+
 func (d *daemonUseCase) startGuards() error {
 	if err := d.verifyEncryptionStates(); err != nil {
 		return err
@@ -397,7 +411,7 @@ func (d *daemonUseCase) startGuards() error {
 	// fs) and fails identically on every restart: the same "administrator action required" class as
 	// verifyEncryptionStates, not transient.
 	dirRoots, fileRoots := partitionEncryptionRoots(uniqueEncryptionRoots(d.resources))
-	if err := unlockRoots(dirRoots, d.vault.Unlock); err != nil {
+	if err := unlockRoots(dirRoots, d.unlockDir); err != nil {
 		return err
 	}
 	if err := unlockRoots(fileRoots, func(root string) error {
@@ -743,6 +757,9 @@ func (d *daemonUseCase) prepareAddedResource(r *daemonconfig.Resource, g reposit
 	}
 	if provisioned {
 		return nil
+	}
+	if err := g.ClaimLockedTree(); err != nil {
+		return fmt.Errorf("reload: unlocking %s: %w", root, err)
 	}
 	if err := vaultOpForGuard(g, root, func() error { return d.vault.Unlock(root) }); err != nil {
 		return fmt.Errorf("reload: unlocking %s: %w", root, err)

@@ -26,8 +26,8 @@ var exclusiveTests = []string{
 	// The collector records every process on the host: other tests' attacks would enter its baseline.
 	"TestCollector_*", "TestScorer_*", "TestTrain_*", "TestForensics_*", "TestSelfGuard_*",
 	"TestDaemon_LoadedModelEmitsFinding",
-	// Shares the host's pid namespace, and forks anywhere postpone its catalog.
-	"TestDaemon_CatalogUpdate_RulesBeforeAccess",
+	// They share the host's pid namespace, and forks anywhere postpone the admission they wait for.
+	"TestDaemon_CatalogUpdate_RulesBeforeAccess", "TestDaemon_Bypass_LateBinaryEarlierLaunch",
 	// Measures a delay, which other tests' load changes.
 	"TestDaemon_CatalogRefresh_DirectoryFloodDoesNotStall",
 }
