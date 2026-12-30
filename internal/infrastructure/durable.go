@@ -94,3 +94,9 @@ func SyncFile(f *os.File) error {
 	defer r.Close()
 	return r.Sync()
 }
+
+// InodeGen names a file on one filesystem across reboots: a reused number gets another generation.
+type InodeGen struct {
+	Ino uint64
+	Gen uint32
+}

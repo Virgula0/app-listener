@@ -1387,7 +1387,7 @@ func (s *IntegrationSuite) TestGuard_Bypass_HardlinkFromBefore() {
 			code, out := s.exec(c, []string{"cat", tc.alias})
 			s.Require().NotContains(out, secret, "the outside name read the guarded file")
 			s.Require().NotEqual(0, code)
-			s.requireCatBlocked(guardDeltaEvents(before, s.readGuardLog(c)))
+			s.awaitCatBlocked(c, before)
 
 			s.exec(c, []string{"sh", "-c", "echo TAMPERED > " + tc.alias})
 			_, out = s.exec(c, []string{"bash", "-c", "read -r l < " + tc.inside + "; echo $l"})
@@ -1445,7 +1445,7 @@ func (s *IntegrationSuite) TestGuard_Bypass_HardlinkLeftBehind() {
 			code, out := s.exec(c, []string{"cat", alias})
 			s.Require().NotContains(out, secret, "the outside name read what the guarded file held")
 			s.Require().NotEqual(0, code)
-			s.requireCatBlocked(guardDeltaEvents(before, s.readGuardLog(c)))
+			s.awaitCatBlocked(c, before)
 
 			// Another name for it changes nothing.
 			_, out = s.exec(c, []string{"perl", "-e", "rename('" + alias + "', '" + alias + ".r'); open(F, '<', '" + alias + ".r') and print <F>"})

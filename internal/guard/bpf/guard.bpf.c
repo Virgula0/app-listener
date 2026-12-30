@@ -225,12 +225,38 @@ struct {
 // guard_left_behind: files a guarded tree gave up a name of (deleted, replaced) while they had others,
 // and the resource it was. What is left may be a name outside, which neither the link count nor a
 // guard_inodes row (ReconcileInodes) tells any more. Written before the name goes; dropped with the inode.
+// restored: put back by userspace from an earlier run, during which the number may have been reused: it
+// holds only for the generation recorded. One of this run needs no such check, and not every filesystem
+// keeps i_generation.
+struct left_mark {
+	__u32 res_id;
+	__u32 gen;
+	__u32 restored;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 65536);
 	__type(key, struct inode_key);
-	__type(value, __u32);  // res_id
+	__type(value, struct left_mark);
 } guard_left_behind SEC(".maps");
+
+// guard_left_seq: counts the kernel's changes to guard_left_behind, so userspace saves it only then.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} guard_left_seq SEC(".maps");
+
+static __noinline int left_changed(void)
+{
+	__u32 zero = 0;
+	__u64 *seq = bpf_map_lookup_elem(&guard_left_seq, &zero);
+	if (seq)
+		__sync_fetch_and_add(seq, 1);
+	return 0;
+}
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -1235,12 +1261,12 @@ static __noinline int guarded_by_other_name(struct inode *inode, __u32 *out_res)
 	struct inode_key ikey = {};
 	if (!out_res || !inode_key_of(inode, &ikey))
 		return 0;
-	__u32 *found = bpf_map_lookup_elem(&guard_left_behind, &ikey);
-	if (!found && linked_file(inode))
-		found = bpf_map_lookup_elem(&guard_inodes, &ikey);
-	if (!found)
+	__u32 res = GUARD_RES_NONE;
+	struct left_mark *mark = bpf_map_lookup_elem(&guard_left_behind, &ikey);
+	if (mark && (!mark->restored || mark->gen == BPF_CORE_READ(inode, i_generation)))
+		res = mark->res_id;
+	else if (!linked_file(inode) || !read_inode_guard(inode, &res))
 		return 0;
-	__u32 res = *found;
 	if (!res_cfg(res))
 		return 0;
 	*out_res = res;
@@ -2575,8 +2601,11 @@ static __noinline int note_left_behind(struct dentry *dentry)
 	if (!linked_file(inode) || !inode_key_of(inode, &ikey) ||
 	    !(inode_is_watch_root(inode, &res) || guarded_dir(dentry_dir(dentry), &res)) || is_readonly_mode(res))
 		return 0;
-	if (!bpf_map_update_elem(&guard_left_behind, &ikey, &res, BPF_ANY))
+	struct left_mark mark = {.res_id = res, .gen = BPF_CORE_READ(inode, i_generation)};
+	if (!bpf_map_update_elem(&guard_left_behind, &ikey, &mark, BPF_ANY)) {
+		left_changed();
 		return 0;
+	}
 	count_degrade(2);
 	return 1;
 }
@@ -2589,8 +2618,8 @@ static __noinline int forget_left_behind(struct dentry *dentry)
 	struct inode_key ikey = {};
 	__u32 res = GUARD_RES_NONE;
 	if (inode_key_of(inode, &ikey) && bpf_map_lookup_elem(&guard_left_behind, &ikey) && !linked_file(inode) &&
-	    guarded_dir(dentry_dir(dentry), &res))
-		bpf_map_delete_elem(&guard_left_behind, &ikey);
+	    guarded_dir(dentry_dir(dentry), &res) && !bpf_map_delete_elem(&guard_left_behind, &ikey))
+		left_changed();
 	return 0;
 }
 
@@ -3996,7 +4025,8 @@ int guard_inode_free(unsigned long long *ctx)
 	__u32 *val = bpf_map_lookup_elem(&guard_inodes, &ikey);
 	__u32 owner = val ? *val : GUARD_RES_NONE;
 	bpf_map_delete_elem(&guard_inodes, &ikey);
-	bpf_map_delete_elem(&guard_left_behind, &ikey);
+	if (!bpf_map_delete_elem(&guard_left_behind, &ikey))
+		left_changed();
 
 	// A deleted watch root protects nothing and its number is about to be reused: forget it (0
 	// matches no inode) so another file can't exact-match the root. Userspace re-anchors on its

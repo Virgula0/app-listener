@@ -68,8 +68,9 @@ fails and names the files; remove their outside names (`find / -xdev -samefile <
 In a tree that is not encrypted, or is already unlocked when its section is added, the outside name
 stays, but it is judged like the file inside: a program that isn't whitelisted is denied through
 either name. It stays so after the app deletes the file inside or saves a new one over it, which
-leaves the old content under the outside name alone. Programs that look at a file before removing it
-(`rm`) are denied as well; `unlink <name>` removes the outside name.
+leaves the old content under the outside name alone, and over a restart of the daemon, which keeps
+the list of such files in `binaries.db`. Programs that look at a file before removing it (`rm`) are
+denied as well; `unlink <name>` removes the outside name.
 
 ### Boot ordering
 

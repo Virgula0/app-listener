@@ -119,6 +119,8 @@ type daemonUseCase struct {
 	lockdown LockdownReporter
 	// releaseHolds: WithVaultHoldRelease.
 	releaseHolds func(root string)
+	// beforeDetach: WithBeforeDetach.
+	beforeDetach func()
 	// taps multiplexes the guards' event-tap slots (WithEventTaps).
 	taps *EventTaps
 }
@@ -154,6 +156,12 @@ const configTapOwner = "config"
 // daemon itself holds there would keep the key busy and the lockdown waiting on itself.
 func WithVaultHoldRelease(release func(root string)) DaemonOption {
 	return func(d *daemonUseCase) { d.releaseHolds = release }
+}
+
+// WithBeforeDetach has Stop call save once every vault is locked, while the guards still enforce: what
+// the kernel knows goes with them.
+func WithBeforeDetach(save func()) DaemonOption {
+	return func(d *daemonUseCase) { d.beforeDetach = save }
 }
 
 func NewDaemonUseCase(resources []daemonconfig.Resource, vault repository.Vault, guards []repository.GuardRepository,
@@ -896,6 +904,9 @@ func (d *daemonUseCase) Stop() {
 		// the tree unlocked and unguarded, so shutdown never gives up.
 		d.lockUntilAllKeyless(resources, guards, roots)
 
+		if d.beforeDetach != nil {
+			d.beforeDetach()
+		}
 		d.taps.SetGuards(configTapOwner, nil)
 		for _, g := range guards {
 			if d.handOver.Load() {

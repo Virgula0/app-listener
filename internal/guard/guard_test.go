@@ -1063,11 +1063,11 @@ func (s *guardUnitTest) TestLeftBehindMarks() {
 	g := s.newGuardedTree(root, []BinaryEntry{self}, nil)
 	defer g.Stop()
 	owner := func(f string) uint32 {
-		var v uint32
+		var v GuardLeftMark
 		if keep.objs().GuardLeftBehind.Lookup(keys[f], &v) != nil {
 			return 0
 		}
-		return v
+		return v.ResId
 	}
 
 	s.Require().NoError(os.Link(filepath.Join(root, "saved"), filepath.Join(root, "saved2")))

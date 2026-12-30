@@ -118,6 +118,66 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkBeforeSectionAdded() {
 	}
 }
 
+// TestDaemon_Bypass_HardlinkLeftBehindOverRestart: a file's outside name, all that is left once the app
+// replaced the file, stays guarded by the next daemon, after a clean stop and after a SIGKILL. On ext4: the
+// inode's generation tells the file from a later one with its number.
+func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkLeftBehindOverRestart() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const mnt = "/mnt/fscrypt-dir"
+	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
+	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
+	const tree, drop = mnt + "/tree", mnt + "/drop"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener " + tree + " " + drop + " && cd " + tree +
+		" && for f in term kill; do echo old > $f; ln $f " + drop + "/$f; done"})
+
+	config := "[watch " + tree + "]\nneed_encryption: false\n/usr/bin/bash\n/usr/bin/mv"
+	s.startDaemon(c, config)
+	const secret = "LEFT-BEHIND-OVER-RESTART"
+	replace := func(f string) {
+		code, out := s.exec(c, []string{"bash", "-c", "cd " + tree + " && echo " + secret + " > " + f + " && echo new > tmp && mv -f tmp " + f})
+		s.Require().Equalf(0, code, "the whitelist replaces %s: %s", f, out)
+	}
+	requireRefused := func(f, when string) {
+		code, out := s.exec(c, []string{"cat", drop + "/" + f})
+		s.Require().NotContainsf(out, secret, "%s: the outside name of %s read what the guarded file held", when, f)
+		s.Require().NotEqual(0, code)
+	}
+
+	replace("term")
+	requireRefused("term", "same daemon")
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+	_, out := s.exec(c, []string{"cat", drop + "/term"})
+	s.Require().Contains(out, secret, "fixture: with no guard the outside name reads the old content")
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, config)
+	requireRefused("term", "after a clean stop")
+
+	replace("kill")
+	time.Sleep(7 * time.Second) // leftSaveEvery
+	s.sigDaemon(c, "KILL")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not die")
+	s.exec(c, []string{"rm", "-f", "/run/app-listener-daemon.pid"}) // awaitDaemonUp's marker
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, config)
+	requireRefused("kill", "after a SIGKILL")
+	requireRefused("term", "two restarts later")
+
+	// Both files go while no daemon runs; a new one gets a saved number.
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+	code, out := s.exec(c, []string{"bash", "-c", "cd " + drop + " && old=$(stat -c %i term kill) && unlink term && unlink kill && sync && " +
+		"for i in $(seq 200); do echo mine > new$i; n=$(stat -c %i new$i); for o in $old; do [ $n = $o ] && mv new$i reused && exit 0; done; done; exit 1"})
+	s.Require().Equalf(0, code, "fixture: no new file got a saved inode number: %s", out)
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, config)
+	code, out = s.exec(c, []string{"cat", drop + "/reused"})
+	s.Require().Equalf(0, code, "a new file with the number of one left behind is not guarded: %s", out)
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+}
+
 // awaitDaemonUpOrDead waits for the daemon either to start guarding resource (true) or to exit
 // (false). Not any "guard started": the self-protection guards log theirs before a vault unlocks.
 func (s *IntegrationSuite) awaitDaemonUpOrDead(c testcontainers.Container, resource string) bool {

@@ -316,6 +316,11 @@ type Guard struct {
 	// Stop does (HandOver).
 	handOver    bool
 	handingOver bool
+	// leftBehind: WithLeftBehind's files; leftTracked: their marks are in, so LeftBehindFiles may list
+	// this path (an earlier list would have the saved ones overwritten).
+	leftBehind  []ebpf.InodeGen
+	leftSaved   bool
+	leftTracked atomic.Bool
 	// systemPatterns: WithSystemPatterns.
 	systemPatterns []daemonconfig.BinaryRule
 	refuseMatch    func(path string) error
@@ -688,6 +693,8 @@ func canonicalPaths(entries []BinaryEntry) map[string]string {
 
 // startSteps is NewGuard's activate / claim-root / populate sequence for this guard.
 func (g *Guard) startSteps() []func() error {
+	// With the claim: before any unlock (the caller's, once every guard is built).
+	restore := func() error { return sharedEngine.restoreLeftBehind(g) }
 	claimRoot := func() error {
 		// populateMaps recorded the root ANCHOR (guard_config[3..4]) but not its guard_inodes row.
 		root, err := g.openAnchoredRoot()
@@ -734,11 +741,11 @@ func (g *Guard) startSteps() []func() error {
 	// because such guards never reload — no live prior owner exists to displace into the inactive slot.
 	switch {
 	case g.eagerPopulate && g.selfBinary == nil:
-		return []func() error{claimRoot, populate, activate}
+		return []func() error{claimRoot, populate, restore, activate}
 	case g.eagerPopulate:
-		return []func() error{activate, claimRoot, populate}
+		return []func() error{activate, claimRoot, restore, populate}
 	}
-	return []func() error{activate, claimRoot}
+	return []func() error{activate, claimRoot, restore}
 }
 
 // objs is the shared engine's loaded BPF objects; every Guard keys into them by resID.
@@ -2276,7 +2283,7 @@ func (g *Guard) liveInodeKeys() (map[GuardInodeKey]struct{}, error) {
 	if !root.dir {
 		return live, nil
 	}
-	marked, err := g.leftBehind()
+	marked, err := sharedEngine.leftMarks(g.resID)
 	if err != nil {
 		return nil, err
 	}
@@ -2299,32 +2306,6 @@ func (g *Guard) liveInodeKeys() (map[GuardInodeKey]struct{}, error) {
 		return nil, err
 	}
 	return live, nil
-}
-
-// leftBehind returns this guard's guard_left_behind marks.
-func (g *Guard) leftBehind() (map[GuardInodeKey]struct{}, error) {
-	rows, err := inodeRowsOf(g.objs().GuardLeftBehind, g.resID)
-	if err != nil {
-		return nil, fmt.Errorf("listing left-behind files of %s: %w", g.path, err)
-	}
-	marked := make(map[GuardInodeKey]struct{}, len(rows))
-	for _, k := range rows {
-		marked[k] = struct{}{}
-	}
-	return marked, nil
-}
-
-// dropMootMark forgets the mark of a file whose only name is path, in the tree (an app saved it with link +
-// unlink): none is left outside, and the guard admits no new one.
-func (g *Guard) dropMootMark(path string, key GuardInodeKey) {
-	var st unix.Stat_t
-	if unix.Lstat(path, &st) != nil || st.Nlink != 1 || st.Mode&unix.S_IFMT != unix.S_IFREG ||
-		st.Ino != key.Ino || ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)) != key.Dev {
-		return
-	}
-	if err := g.objs().GuardLeftBehind.Delete(key); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
-		log.Warnf("guard %s: dropping the left-behind mark of inode %d: %v", g.path, key.Ino, err)
-	}
 }
 
 // TaintSlot is the slot this guard's tainted processes are judged by, for the AdoptTaint of the guard

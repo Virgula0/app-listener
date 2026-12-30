@@ -577,7 +577,7 @@ func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *f
 		log.Warnf("daemon: could not sweep stale guard pins: %v", cleanErr)
 	}
 
-	pending, err := unlockPendingGroupRoots(cfg, vault, pin, false)
+	pending, err := unlockPendingGroupRoots(cfg, vault, pin, vet.left, false)
 	if err != nil {
 		return nil, err
 	}
@@ -596,7 +596,7 @@ func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *f
 
 	d, ucErr := usecase.NewDaemonUseCase(cfg.Resources, vault, guards,
 		usecase.WithLockdownReporter(newLockdownReporter()), usecase.WithVaultHoldRelease(guard.ReleaseUnixRolesWithin),
-		usecase.WithEventTaps(daemonTaps))
+		usecase.WithEventTaps(daemonTaps), usecase.WithBeforeDetach(vet.left.save))
 	if ucErr != nil {
 		for _, g := range guards {
 			g.Stop()
@@ -613,6 +613,7 @@ func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *f
 	}
 	// Real guards attached and populated: the ephemeral guards and the handover are done.
 	pending.stop()
+	go vet.left.run()
 	if pin.handover != "" {
 		if err := guard.RetireHandover(pin.base); err != nil {
 			log.Warnf("daemon: could not retire the stopped run's runtime-section pins: %v", err)
@@ -675,12 +676,28 @@ func (p *pendingGroupUnlock) lockRoots(vault *fscrypt.Vault) {
 	p.roots = nil
 }
 
+// newEphemeralGuard guards root alone until its sections' guards exist.
+func newEphemeralGuard(root string, self ebpf.BinaryEntry, pin pinCfg, left *leftStore) (*guard.Guard, error) {
+	files, err := left.at(root, true) // the vault unlocks before those guards restore their own
+	if err != nil {
+		return nil, err
+	}
+	return guard.NewGuard(root, guard.ModeWhitelist, nil, true, 0,
+		// groupUnlockSelfEvents, not the baseline: buildGuards runs while this guard is
+		// attached and must pre-create file-vault recovery sidecars.
+		guard.WithSelfAllowBinary(self, groupUnlockSelfEvents),
+		guard.WithLeftBehind(files, false),
+		// Pin the ephemeral guard too: a SIGKILL during the unlock window must still leave the
+		// root enforced.
+		guard.WithPinning(pin.prefix(guard.EphemeralPinPath(root))))
+}
+
 // unlockPendingGroupRoots unlocks the vault of every PathPending grouped resource so buildGuards
 // can resolve real sub-path inodes. Each root is unlocked UNDER an ephemeral recursive self-only
 // guard attached first (denies every reader but the root daemon; same discipline as the running
 // daemon and `install catalog refresh`). Returns an empty tracker when nothing is pending. reloading:
 // a root already unlocked belongs to the running config and is never recorded for lock-back.
-func unlockPendingGroupRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg, reloading bool) (*pendingGroupUnlock, error) {
+func unlockPendingGroupRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg, left *leftStore, reloading bool) (*pendingGroupUnlock, error) {
 	seen := make(map[string]bool)
 	var roots []string
 	for i := range cfg.Resources {
@@ -706,13 +723,7 @@ func unlockPendingGroupRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin
 	}
 
 	for _, root := range roots {
-		g, guardErr := guard.NewGuard(root, guard.ModeWhitelist, nil, true, 0,
-			// groupUnlockSelfEvents, not the baseline: buildGuards runs while this guard is
-			// attached and must pre-create file-vault recovery sidecars.
-			guard.WithSelfAllowBinary(self, groupUnlockSelfEvents),
-			// Pin the ephemeral guard too: a SIGKILL during the unlock window must still leave the
-			// root enforced.
-			guard.WithPinning(pin.prefix(guard.EphemeralPinPath(root))))
+		g, guardErr := newEphemeralGuard(root, self, pin, left)
 		if guardErr != nil {
 			p.lockRoots(vault)
 			p.stop()
@@ -1042,8 +1053,14 @@ func buildOneGuard(cat *install.Catalog, r *daemonconfig.Resource, self guard.Bi
 		mode = guard.ModeReadOnly
 	}
 
+	left, err := vet.left.at(r.Path, false)
+	if err != nil {
+		return nil, err
+	}
+
 	opts := []guard.GuardOption{
 		guard.WithBinaryEvents(events),
+		guard.WithLeftBehind(left, true),
 		guard.WithPendingBinaries(append(deferred, r.PendingBinaries...)),
 		// Root-gated self access with the minimal event set the fscrypt lifecycle needs; non-root
 		// executors of this binary stay denied (self-key bypass regression test).

@@ -204,7 +204,7 @@ func reloadOnce(d usecase.DaemonUseCase, cat *install.Catalog, configPath string
 	pin := pinCfg{base: pinBase, gen: newPinGeneration()}
 	guard.ConfigureSharedPinning(guard.SharedPinPrefix(pin.base, pin.gen))
 
-	pending, err := unlockPendingGroupRoots(cfg, vault, pin, true)
+	pending, err := unlockPendingGroupRoots(cfg, vault, pin, vet.left, true)
 	if err != nil {
 		return "", nil, err
 	}
