@@ -65,7 +65,8 @@ attaches at the level that fits its job:
 Because enforcement happens in the kernel, it applies to every way of reaching a file: a plain
 `open`, io_uring, `open_by_handle_at`, `copy_file_range`, raw block devices, hard links, renames
 and so on. A file that got a second name outside the tree before it was guarded (a hard link made while
-no guard ran, or before an app moved the file in) is judged under that name too, and a vault holding
+no guard ran, or before an app moved the file in) is judged under that name too, also once the file
+inside is deleted or replaced, and a vault holding
 one is not unlocked (see [daemon](daemon.md#startup-order)). The repository ships a corpus of bypass attempts
 ([`integrationtests/exploits`](../integrationtests/exploits/README.md)) that the integration tests
 run against every enforcing mode.

@@ -1035,6 +1035,61 @@ func (s *guardUnitTest) TestReconcileInodesEvictsStale() {
 		"ReconcileInodes must never evict the watch root's own entry")
 }
 
+// guard_left_behind marks: set by a delete that leaves other names, pruned once the file's one name is
+// inside, handed to the guard a reload puts on the same path, gone with the last guard on it.
+func (s *guardUnitTest) TestLeftBehindMarks() {
+	if os.Getuid() != 0 {
+		s.T().Skip("Skipping BPF test: requires root")
+	}
+	parent := s.T().TempDir()
+	root, out := filepath.Join(parent, "tree"), filepath.Join(parent, "out")
+	s.Require().NoError(os.Mkdir(root, 0o755))
+	s.Require().NoError(os.Mkdir(out, 0o755))
+	keys := map[string]GuardInodeKey{}
+	for _, f := range []string{"outside", "saved"} {
+		p := filepath.Join(root, f)
+		s.Require().NoError(os.WriteFile(p, []byte("x"), 0o600))
+		dev, ino, err := ebpf.StatInode(p)
+		s.Require().NoError(err)
+		keys[f] = GuardInodeKey{Dev: dev, Ino: ino}
+	}
+	s.Require().NoError(os.Link(filepath.Join(root, "outside"), filepath.Join(out, "alias")))
+	exe, err := os.Executable()
+	s.Require().NoError(err)
+	self, err := ComputeBinaryEntry(exe)
+	s.Require().NoError(err)
+	keep := s.newGuardedTree(s.T().TempDir(), nil, nil) // keeps the engine up to the end
+	defer keep.Stop()
+	g := s.newGuardedTree(root, []BinaryEntry{self}, nil)
+	defer g.Stop()
+	owner := func(f string) uint32 {
+		var v uint32
+		if keep.objs().GuardLeftBehind.Lookup(keys[f], &v) != nil {
+			return 0
+		}
+		return v
+	}
+
+	s.Require().NoError(os.Link(filepath.Join(root, "saved"), filepath.Join(root, "saved2")))
+	for _, f := range []string{"outside", "saved"} {
+		s.Require().NoError(os.Remove(filepath.Join(root, f)))
+		s.Require().Equalf(g.resID, owner(f), "%s: deleting one of two names must mark the file", f)
+	}
+	s.Require().NoError(g.ReconcileInodes())
+	s.Require().Zero(owner("saved"), "its one name is inside: moot")
+	s.Require().Equal(g.resID, owner("outside"), "the GC must keep the mark of a name outside")
+
+	next := s.newGuardedTree(root, []BinaryEntry{self}, nil)
+	defer next.Stop()
+	g.Stop()
+	s.Require().Equal(next.resID, owner("outside"), "a reload must hand the mark over")
+	back := s.newGuardedTree(root, []BinaryEntry{self}, nil)
+	back.Stop()
+	s.Require().Equal(next.resID, owner("outside"), "a refused reload must not take it")
+	next.Stop()
+	s.Require().Zero(owner("outside"), "no guard on the path: no mark")
+}
+
 // A whitelisted binary replaced in place (same path, new inode) is denied until ReSyncBinaries
 // re-admits it, and re-admission needs the replacement check's approval: by path alone, anyone able
 // to swap the path would inherit the whitelist entry.

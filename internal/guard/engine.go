@@ -661,7 +661,46 @@ func (e *engine) releaseInodes(resID uint32) error {
 			delete(e.prevOwner, k)
 		}
 	}
+	return e.releaseLeftBehindLocked(resID)
+}
+
+// releaseLeftBehindLocked hands resID's guard_left_behind marks to the live guard on the same path, the
+// other side of a reload, committed or rolled back: no scan finds those files again. Without one the
+// path is no longer guarded, and they go.
+func (e *engine) releaseLeftBehindLocked(resID uint32) error {
+	marks, err := inodeRowsOf(e.objs.GuardLeftBehind, resID)
+	if err != nil {
+		return fmt.Errorf("listing left-behind files: %w", err)
+	}
+	heir := e.pathTwinLocked(resID)
+	for _, k := range marks {
+		if heir != 0 {
+			err = e.objs.GuardLeftBehind.Put(k, heir)
+		} else if err = e.objs.GuardLeftBehind.Delete(k); errors.Is(err, cilium.ErrKeyNotExist) {
+			err = nil
+		}
+		if err != nil {
+			return fmt.Errorf("releasing left-behind inode %d: %w", k.Ino, err)
+		}
+	}
 	return nil
+}
+
+// pathTwinLocked returns the newest other live slot guarding id's path, 0 if none.
+func (e *engine) pathTwinLocked(id uint32) uint32 {
+	if id >= GuardMaxRes || e.slots[id] == nil {
+		return 0
+	}
+	if next := e.successor[id]; next != 0 && next < GuardMaxRes && e.slots[next] != nil {
+		return next
+	}
+	path := filepath.Clean(e.slots[id].path)
+	for other := uint32(1); other < GuardMaxRes; other++ {
+		if o := e.slots[other]; other != id && o != nil && filepath.Clean(o.path) == path {
+			return other
+		}
+	}
+	return 0
 }
 
 // inodeBatchRows is guard_inodes rows per BPF_MAP_LOOKUP_BATCH call.

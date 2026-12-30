@@ -47,7 +47,8 @@ func (s *IntegrationSuite) TestMonitorAllEvents() {
 	logBefore = logAfter
 
 	// 4. SYMLINK: create symlink
-	s.exec(c, []string{"ln", "-s", "/watch/renamed.txt", "/watch/link"})
+	// Relative: see TestGuard_Bypass_SymlinkAliasAccess_File.
+	s.exec(c, []string{"ln", "-s", "renamed.txt", "/watch/link"})
 	logAfter = s.waitForEventType(c, logBefore, "SYMLINK", 5*time.Second)
 	logBefore = logAfter
 
@@ -89,7 +90,7 @@ func (s *IntegrationSuite) TestMonitor_MetadataEvents() {
 
 	s.exec(c, []string{"mkdir", "-p", "/watch"})
 	s.exec(c, []string{"sh", "-c", "echo secret > /watch/file.txt"})
-	s.exec(c, []string{"ln", "-s", "/watch/file.txt", "/watch/link"})
+	s.exec(c, []string{"ln", "-s", "file.txt", "/watch/link"})
 
 	for _, bin := range []string{"truncate", "chmod", "chown", "utimes", "setxattr", "mknod", "statp", "statonly"} {
 		hostPath := absPath(fmt.Sprintf("./exploits/%s", bin))

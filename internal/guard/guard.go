@@ -2276,6 +2276,10 @@ func (g *Guard) liveInodeKeys() (map[GuardInodeKey]struct{}, error) {
 	if !root.dir {
 		return live, nil
 	}
+	marked, err := g.leftBehind()
+	if err != nil {
+		return nil, err
+	}
 	collect := func(path string) error {
 		if path == root.proc {
 			return nil
@@ -2286,12 +2290,41 @@ func (g *Guard) liveInodeKeys() (map[GuardInodeKey]struct{}, error) {
 			return err
 		}
 		live[key] = struct{}{}
+		if _, ok := marked[key]; ok {
+			g.dropMootMark(path, key)
+		}
 		return nil
 	}
 	if err := walkLiveEntries(root.proc, g.recursive, g.depth, collect); err != nil {
 		return nil, err
 	}
 	return live, nil
+}
+
+// leftBehind returns this guard's guard_left_behind marks.
+func (g *Guard) leftBehind() (map[GuardInodeKey]struct{}, error) {
+	rows, err := inodeRowsOf(g.objs().GuardLeftBehind, g.resID)
+	if err != nil {
+		return nil, fmt.Errorf("listing left-behind files of %s: %w", g.path, err)
+	}
+	marked := make(map[GuardInodeKey]struct{}, len(rows))
+	for _, k := range rows {
+		marked[k] = struct{}{}
+	}
+	return marked, nil
+}
+
+// dropMootMark forgets the mark of a file whose only name is path, in the tree (an app saved it with link +
+// unlink): none is left outside, and the guard admits no new one.
+func (g *Guard) dropMootMark(path string, key GuardInodeKey) {
+	var st unix.Stat_t
+	if unix.Lstat(path, &st) != nil || st.Nlink != 1 || st.Mode&unix.S_IFMT != unix.S_IFREG ||
+		st.Ino != key.Ino || ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)) != key.Dev {
+		return
+	}
+	if err := g.objs().GuardLeftBehind.Delete(key); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
+		log.Warnf("guard %s: dropping the left-behind mark of inode %d: %v", g.path, key.Ino, err)
+	}
 }
 
 // TaintSlot is the slot this guard's tainted processes are judged by, for the AdoptTaint of the guard
@@ -2379,6 +2412,7 @@ func (g *Guard) Start() error {
 const (
 	degradeInodesFull = 0 // guard_inodes map full: discovery adds dropped
 	degradeTaintFull  = 1 // guard_tainted_pids map full: taint stamps lost
+	degradeLeftFull   = 2 // guard_left_behind map full: deletes and replacements refused
 )
 
 const degradeWatchInterval = 30 * time.Second
@@ -2386,6 +2420,8 @@ const degradeWatchInterval = 30 * time.Second
 var degradeLabels = [...]string{
 	degradeInodesFull: "guard_inodes map full: runtime inode discovery dropped entries, coverage degrades to the ancestor walk",
 	degradeTaintFull:  "tainted-pids map full: processes that read a secret can be inspected (/proc), not attached to",
+	degradeLeftFull: "left-behind map full: deleting or replacing a guarded file that has other hard links is refused; " +
+		"restart to clear it",
 }
 
 // degradeWatchLoop logs otherwise-silent BPF-side degradation (kernel map allocation failures

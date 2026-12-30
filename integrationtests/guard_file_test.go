@@ -543,12 +543,14 @@ func (s *IntegrationSuite) TestGuard_Bypass_SymlinkAliasAccess_File() {
 	// pooled: terminated at suite end
 
 	s.exec(c, []string{"sh", "-c", "rm -f /tmp/alias; echo secret > /watch/secret.txt"})
-	s.exec(c, []string{"ln", "-s", "/watch/secret.txt", "/tmp/alias"})
+	// Relative: a guard of /watch in another test's container refuses the absolute target, host-wide.
+	code, out := s.exec(c, []string{"ln", "-s", "../watch/secret.txt", "/tmp/alias"})
+	s.Require().Equalf(0, code, "fixture: the alias must exist: %s", out)
 
 	s.startGuardStd(c, "/watch/secret.txt")
 	logBefore := s.readGuardLog(c)
 
-	code, out := s.exec(c, []string{"sh", "-c", "cat /tmp/alias > /dev/null 2>&1"})
+	code, out = s.exec(c, []string{"sh", "-c", "cat /tmp/alias > /dev/null 2>&1"})
 	s.Require().NotEqualf(0, code, "reading the watch root through a pre-existing symlink alias must be denied: %s", out)
 
 	s.awaitCatBlocked(c, logBefore)

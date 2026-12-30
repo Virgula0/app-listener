@@ -1404,6 +1404,71 @@ func (s *IntegrationSuite) TestGuard_Bypass_HardlinkFromBefore() {
 	s.Require().Equalf(0, code, "the outside name can be removed: %s", out)
 }
 
+// Bypass: a guarded file's outside name (HardlinkFromBefore) once the tree no longer holds the file. An
+// app that saves by replacing its file, or deletes it, leaves the content under the outside name alone.
+func (s *IntegrationSuite) TestGuard_Bypass_HardlinkLeftBehind() {
+	c := s.guardContainer()
+	// pooled: terminated at suite end
+
+	const secret = "LEFT-BEHIND-SECRET"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /watch/a/b /linked && cd /linked && " +
+		"for f in saved over a/b/deep gone twice kept; do echo old > /watch/$f; ln /watch/$f $(basename $f); done && " +
+		"ln twice twice2 && echo new > incoming"})
+	defer s.exec(c, []string{"sh", "-c", "for f in /linked/*; do unlink $f; done; rmdir /linked"})
+	s.startGuardStd(c, "/watch", "-w", "/usr/bin/bash", "-w", "/usr/bin/mv", "-w", "/usr/bin/ln", "-w", "/usr/bin/unlink")
+	defer s.stopGuard(c)
+
+	code, out := s.exec(c, []string{"bash", "-c", "cd /watch && for f in saved over a/b/deep gone twice kept; do " +
+		"echo " + secret + " > $f || exit 1; done; echo new > tmp1; echo new > a/b/tmp2; echo new > plain"})
+	s.Require().Equalf(0, code, "the whitelisted bash must write the tree: %s", out)
+	for _, argv := range [][]string{
+		{"mv", "-f", "/watch/tmp1", "/watch/saved"},
+		{"mv", "-f", "/watch/a/b/tmp2", "/watch/a/b/deep"},
+		{"mv", "-f", "/linked/incoming", "/watch/over"},
+		{"unlink", "/watch/gone"},
+		{"unlink", "/watch/twice"},
+	} {
+		code, out := s.exec(c, argv)
+		s.Require().Equalf(0, code, "the whitelisted %v must work: %s", argv, out)
+	}
+
+	for _, tc := range []struct{ name, alias string }{
+		{"replaced from the tree", "saved"},
+		{"replaced in a subdirectory", "deep"},
+		{"replaced from outside", "over"},
+		{"deleted", "gone"},
+		{"deleted, two names left", "twice"},
+	} {
+		s.Run(tc.name, func() {
+			alias := "/linked/" + tc.alias
+			before := s.readGuardLog(c)
+			code, out := s.exec(c, []string{"cat", alias})
+			s.Require().NotContains(out, secret, "the outside name read what the guarded file held")
+			s.Require().NotEqual(0, code)
+			s.requireCatBlocked(guardDeltaEvents(before, s.readGuardLog(c)))
+
+			// Another name for it changes nothing.
+			_, out = s.exec(c, []string{"perl", "-e", "rename('" + alias + "', '" + alias + ".r'); open(F, '<', '" + alias + ".r') and print <F>"})
+			s.Require().NotContains(out, secret, "renaming the outside name freed it")
+
+			_, out = s.exec(c, []string{"bash", "-c", "read -r l < " + alias + ".r; echo $l"})
+			s.Require().Contains(out, secret, "fixture: the outside name still holds the content; the whitelist reads it")
+		})
+	}
+
+	// One name again, inside (the outside one removed; an app's link + unlink save): moved out by the
+	// whitelist, such a file is an ordinary one.
+	for _, argv := range [][]string{
+		{"unlink", "/linked/kept"},
+		{"ln", "/watch/plain", "/watch/plain2"}, {"unlink", "/watch/plain"},
+		{"mv", "/watch/kept", "/linked/kept"}, {"mv", "/watch/plain2", "/linked/plain2"},
+		{"cat", "/linked/kept"}, {"cat", "/linked/plain2"},
+	} {
+		code, out := s.exec(c, argv)
+		s.Require().Equalf(0, code, "%v: %s", argv, out)
+	}
+}
+
 // Bypass: process_vm_readv steals guarded content from memory without touching VFS. Blocked at
 // ptrace_access_check: any process that read a guarded file is tainted, and a non-whitelisted
 // caller gets -EPERM. If the taint/ptrace check is missing the dump succeeds (root has
@@ -2380,7 +2445,7 @@ func attrSameTarget(run int) string { return "/watch/file.txt" }
 func (s *IntegrationSuite) prepareAttrTree(c testcontainers.Container) {
 	s.exec(c, []string{"mkdir", "-p", "/watch"})
 	s.exec(c, []string{"sh", "-c", "echo secret > /watch/file.txt"})
-	s.exec(c, []string{"ln", "-s", "/watch/file.txt", "/watch/link"})
+	s.exec(c, []string{"ln", "-s", "file.txt", "/watch/link"})
 	s.exec(c, []string{"mkdir", "/watch/rmdir1"})
 	s.exec(c, []string{"mkdir", "/watch/rmdir2"})
 }
@@ -2670,6 +2735,7 @@ func (s *IntegrationSuite) TestGuard_ReconcileInodes_EvictsStale() {
 	// pooled: terminated at suite end
 
 	s.runGuardTest(c, "TestReconcileInodesEvictsStale")
+	s.runGuardTest(c, "TestLeftBehindMarks")
 }
 
 // Findings #2/#3: a reload builds a replacement guard over the same root as the still-live guard,

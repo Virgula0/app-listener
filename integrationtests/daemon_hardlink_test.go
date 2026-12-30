@@ -78,13 +78,14 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkOutOfLockedVault() {
 func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkBeforeSectionAdded() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
-	s.exec(c, []string{"sh", "-c", "mkdir -p /r1 /r2 /drop /etc/app-listener && echo old > /r2/token && ln /r2/token /drop/alias"})
+	s.exec(c, []string{"sh", "-c", "mkdir -p /r1 /r2 /drop /etc/app-listener && echo old > /r2/token && ln /r2/token /drop/alias && " +
+		"echo old > /r2/saved && ln /r2/saved /drop/left"})
 
 	const cfg = "/tmp/links.conf" // outside /etc/app-listener, which the daemon guards
 	write := func(sections ...string) {
 		conf := ""
 		for _, p := range sections {
-			conf += "[watch " + p + "]\nneed_encryption: false\n/usr/bin/bash\n\n"
+			conf += "[watch " + p + "]\nneed_encryption: false\n/usr/bin/bash\n/usr/bin/mv\n\n"
 		}
 		code, out := s.exec(c, []string{"sh", "-c", "cat > " + cfg + " <<'EOF'\n" + conf + "EOF"})
 		s.Require().Equalf(0, code, "writing the config: %s", out)
@@ -107,6 +108,13 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HardlinkBeforeSectionAdded() {
 		s.exec(c, []string{"sh", "-c", "echo TAMPERED > /drop/alias"})
 		_, out = s.exec(c, []string{"bash", "-c", "read -r l < /r2/token; echo $l"})
 		s.Require().Containsf(out, marker, "after %s: the outside name wrote the guarded file", reload)
+
+		if i == 0 { // the app replaces a file: only the outside name holds what was in it
+			code, out = s.exec(c, []string{"bash", "-c", "echo LEFT-BEHIND > /r2/saved && echo new > /r2/tmp && mv -f /r2/tmp /r2/saved"})
+			s.Require().Equalf(0, code, "the whitelist replaces the file: %s", out)
+		}
+		_, out = s.exec(c, []string{"sh", "-c", "cat /drop/left 2>&1"})
+		s.Require().NotContainsf(out, "LEFT-BEHIND", "after %s: the outside name read a file the tree no longer holds", reload)
 	}
 }
 
