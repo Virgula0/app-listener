@@ -25,6 +25,7 @@ import (
 
 	"github.com/Virgula0/app-listener/cmd/common"
 	"github.com/Virgula0/app-listener/cmd/printers"
+	"github.com/Virgula0/app-listener/internal/binledger"
 	"github.com/Virgula0/app-listener/internal/constants"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
@@ -462,12 +463,6 @@ func prepareDaemonStart() (configPath string, cat *install.Catalog, cfg *daemonc
 		return "", nil, nil, pinCfg{}, lsmErr
 	}
 
-	configPath, cat, cfg, err = loadDaemonConfig()
-	if err != nil {
-		return "", nil, nil, pinCfg{}, err
-	}
-	log.Infof("daemon starting — config: %s, resources: %d", configPath, len(cfg.Resources))
-
 	// ResolvePinBase mounts bpffs if missing and returns "" (CRITICAL log) when pinning is
 	// unsupported; the daemon still runs, without SIGKILL survival.
 	base := guard.ResolvePinBase(bpffsMount)
@@ -475,11 +470,36 @@ func prepareDaemonStart() (configPath string, cat *install.Catalog, cfg *daemonc
 		log.Error("daemon: CRITICAL: LSM link pinning is UNAVAILABLE on this host — the guards enforce " +
 			"while the daemon runs but will NOT survive a SIGKILL. Fix bpffs to restore the kill-safety guarantee.")
 	}
+	if admitErr := admitUnderLeftGuards(base); admitErr != nil {
+		log.Warnf("daemon: this binary is not admitted under the guards of the last run: %v", admitErr)
+	}
+
+	configPath, cat, cfg, err = loadDaemonConfig()
+	if err != nil {
+		return "", nil, nil, pinCfg{}, err
+	}
+	log.Infof("daemon starting — config: %s, resources: %d", configPath, len(cfg.Resources))
+
 	pin = pinCfg{base: base, gen: newPinGeneration()}
 	// The LSM programs attach once for every resource, so their pins belong to the generation
 	// rather than to any one resource. Must be set before the first guard is built.
 	guard.ConfigureSharedPinning(guard.SharedPinPrefix(pin.base, pin.gen))
 	return configPath, cat, cfg, pin, nil
+}
+
+// admitUnderLeftGuards lets this binary, an update's new inode, look at what a stop that failed left guarded: a
+// section the parser can't stat is skipped, and stays unguarded. Only a binary that can open the ledger: a daemon
+// that runs or was killed seals it, and a copy admitted under its guards could be overwritten with any code.
+func admitUnderLeftGuards(base string) error {
+	if !guard.HasStalePins(base, nil) {
+		return nil
+	}
+	l, err := binledger.Open(binledger.DefaultPath)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	return guard.AdmitSelfInStale(base, daemonSelfBaselineEvents)
 }
 
 // Plain log lines (no ANSI colors) for journald.
@@ -564,23 +584,8 @@ func noteReloadedSettings(cfg *daemonconfig.Config) {
 // and populated. Every error path locks freshly unlocked vaults back first.
 func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *fscrypt.Vault, pin pinCfg, vet *binaryVetter) (usecase.DaemonUseCase, error) {
 	stripTempJournal("daemon", pin.base)
-	relockStaleVaults(cfg, vault, pin.base)
-
-	// Retire pins a killed predecessor left. relockStaleVaults (and ExecStopPost `daemon lockdown`)
-	// already locked any vault they were the last guard for, so removing them exposes only
-	// encrypted data. Must precede this run's fscrypt use: a stale guard pinned by an OLDER binary
-	// would deny this process's unlock/lock ioctls. A handover guards only runtime sections, which
-	// this binary was admitted to read: it stays until this start's guards hold them.
-	pin.handover = takeHandover(cfg, pin.base)
-	keep := map[string]bool{pin.gen: true}
-	if pin.handover != "" {
-		keep[pin.handover] = true
-	}
-	if guard.HasStalePins(pin.base, keep) {
-		vet.left.listAfterCrash(cfg)
-	}
-	if _, cleanErr := guard.CleanupStalePins(pin.base, keep); cleanErr != nil {
-		log.Warnf("daemon: could not sweep stale guard pins: %v", cleanErr)
+	if err := retireLastRun(cfg, vault, &pin, vet.left); err != nil {
+		return nil, err
 	}
 	awaitStartGate()
 
@@ -628,6 +633,45 @@ func startGuardedDaemon(cat *install.Catalog, cfg *daemonconfig.Config, vault *f
 		}
 	}
 	return d, nil
+}
+
+// retireLastRun locks and lists what the last run left unlocked or unlisted, then retires its guards, for good only
+// once that is done: the error keeps them.
+func retireLastRun(cfg *daemonconfig.Config, vault *fscrypt.Vault, pin *pinCfg, left *leftStore) error {
+	stale := guard.HasStalePins(pin.base, map[string]bool{pin.gen: true})
+	if err := left.attach(vault); err != nil {
+		if stale {
+			return keepStaleGuards(err)
+		}
+		log.Warnf("daemon: %v", err)
+	}
+	relockStaleVaults(left.allRoots(cfg), vault, pin.base)
+
+	// Retire pins a killed predecessor left. relockStaleVaults (and ExecStopPost `daemon lockdown`)
+	// already locked any vault they were the last guard for, so removing them exposes only
+	// encrypted data. Must precede this run's fscrypt use: a stale guard pinned by an OLDER binary
+	// would deny this process's unlock/lock ioctls. A handover guards only runtime sections, which
+	// this binary was admitted to read: it stays until this start's guards hold them.
+	pin.handover = takeHandover(cfg, pin.base)
+	keep := map[string]bool{pin.gen: true}
+	if pin.handover != "" {
+		keep[pin.handover] = true
+	}
+	if guard.HasStalePins(pin.base, keep) {
+		if err := left.listAfterCrash(cfg); err != nil {
+			return keepStaleGuards(err)
+		}
+	}
+	if _, cleanErr := guard.CleanupStalePins(pin.base, keep); cleanErr != nil {
+		log.Warnf("daemon: could not sweep stale guard pins: %v", cleanErr)
+	}
+	return nil
+}
+
+// keepStaleGuards refuses a start before it retires the guards a killed run, or a stop that failed, left in force:
+// they are all that protects what was taken out of a vault.
+func keepStaleGuards(err error) error {
+	return fmt.Errorf("%w: the last run's guards stay in force until its vaults are locked and listed: %w", constants.ErrCriticalStartup, err)
 }
 
 // pendingGroupUnlock tracks the ephemeral guards and freshly unlocked roots from
@@ -838,25 +882,30 @@ func runLockdown() {
 	rec := recoverPinState("lockdown")
 
 	vault := fscrypt.New()
-	seen := make(map[string]bool)
 	locked, stillUnlocked := 0, 0
-	for i := range cfg.Resources {
-		r := &cfg.Resources[i]
-		if !r.NeedEncryption {
-			continue
-		}
-		root := r.EncryptionRootOrPath()
-		if seen[root] {
-			continue
-		}
-		seen[root] = true
-		if lockRootRecovering(vault, root, r.Path, pinBase, rec) {
+	for _, root := range lockdownRoots(cfg, vault) {
+		if lockRootRecovering(vault, root, pinBase, rec) {
 			locked++
 		} else {
 			stillUnlocked++
 		}
 	}
 	log.Infof("lockdown: %d encryption root(s) locked, %d still unlocked", locked, stillUnlocked)
+}
+
+// lockdownRoots are cfg's vaults and those the last run unlocked, which vault then finds wherever they were moved.
+func lockdownRoots(cfg *daemonconfig.Config, vault *fscrypt.Vault) []string {
+	l, err := binledger.Open(binledger.DefaultPath)
+	if err != nil {
+		log.Errorf("lockdown: opening the binary ledger: %v — locking the vaults by their paths only", err)
+		return vaultRoots(cfg)
+	}
+	defer l.Close()
+	s := &leftStore{}
+	if s.dirs, err = recallVaults(l, vault); err != nil {
+		log.Errorf("lockdown: CRITICAL: %v", err)
+	}
+	return s.allRoots(cfg)
 }
 
 // lockOneRoot force-flushes root's fscrypt key, retrying briefly on EBUSY. Reports whether the
@@ -890,20 +939,16 @@ func lockOneRoot(vault *fscrypt.Vault, root string) bool {
 // roots need no widening (checked first: a graceful shutdown already locked and unpinned it, so the
 // pinned map is usually gone and widening would only warn confusingly). A widen that runs and fails
 // structurally (pin missing/foreign/not GUARD_ALLOW_ROOT) falls back to the plain attempt.
-func lockRootRecovering(vault *fscrypt.Vault, root, resourcePath, pinBase string, rec pinStateRecord) bool {
-	if rec.Gen == "" {
+func lockRootRecovering(vault *fscrypt.Vault, root, pinBase string, rec pinStateRecord) bool {
+	if _, isFile := vault.FilePath(root); rec.Gen == "" || !isFile {
 		return lockOneRoot(vault, root)
 	}
-	info, statErr := os.Stat(root)
-	if statErr != nil || !info.Mode().IsRegular() {
-		return lockOneRoot(vault, root)
-	}
-	if alreadyLocked, encErr := vault.IsEncrypted(root); encErr == nil && alreadyLocked {
+	if open, err := vault.Unlocked(root); err == nil && !open {
 		return lockOneRoot(vault, root)
 	}
 
 	var ok bool
-	pinPrefix := guard.PinPrefix(pinBase, rec.Gen, resourcePath)
+	pinPrefix := guard.PinPrefix(pinBase, rec.Gen, root) // a file vault is never grouped: its root is the resource
 	sharedPrefix := guard.SharedPinPrefix(pinBase, rec.Gen)
 	if widenErr := guard.WithPinnedSelfVaultAccess(pinPrefix, sharedPrefix, func() error {
 		ok = lockOneRoot(vault, root)
@@ -922,22 +967,10 @@ func lockRootRecovering(vault *fscrypt.Vault, root, resourcePath, pinBase string
 // fatal (aborting would leave it unlocked longer). ExecStopPost `daemon lockdown` usually did this
 // already; this covers the lockdown being killed mid-widen or never run, via the same
 // recoverPinState/lockRootRecovering path.
-func relockStaleVaults(cfg *daemonconfig.Config, vault *fscrypt.Vault, pinBase string) {
+func relockStaleVaults(roots []string, vault *fscrypt.Vault, pinBase string) {
 	rec := recoverPinState("daemon")
-
-	seen := make(map[string]bool)
-	for i := range cfg.Resources {
-		r := &cfg.Resources[i]
-		if !r.NeedEncryption {
-			continue
-		}
-		root := r.EncryptionRootOrPath()
-		if seen[root] {
-			continue
-		}
-		seen[root] = true
-
-		provisioned, err := vault.IsProvisioned(root)
+	for _, root := range roots {
+		provisioned, err := vault.Unlocked(root)
 		if err != nil {
 			log.Warnf("daemon: could not check the startup lock state of %s: %v", root, err)
 			continue
@@ -947,7 +980,7 @@ func relockStaleVaults(cfg *daemonconfig.Config, vault *fscrypt.Vault, pinBase s
 		}
 		log.Warnf("daemon: SECURITY: %s was already unlocked at startup — the previous daemon did not lock it back "+
 			"(killed mid-run or mid-startup?). Locking it now before re-provisioning it under this run's guards.", root)
-		lockRootRecovering(vault, root, r.Path, pinBase, rec)
+		lockRootRecovering(vault, root, pinBase, rec)
 	}
 }
 

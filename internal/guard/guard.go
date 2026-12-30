@@ -802,6 +802,7 @@ const (
 	hookInodeRename   = "inode_rename"
 	hookTaskAlloc     = "task_alloc"
 	hookTaskFree      = "task_free"
+	hookPtraceAccess  = "ptrace_access_check"
 
 	hookFileIoctlCompat = "file_ioctl_compat"
 )
@@ -912,7 +913,7 @@ func guardLSMHooks(o *GuardObjects, missing map[string]bool) []lsmHook {
 		{o.GuardSbMount, "sb_mount"},
 		{o.GuardMoveMount, "move_mount"},
 		{o.GuardTaskPrctl, "task_prctl"},
-		{o.GuardPtraceAccessCheck, "ptrace_access_check"},
+		{o.GuardPtraceAccessCheck, hookPtraceAccess},
 		{o.GuardPerfEventAlloc, "perf_event_alloc"},
 		{o.GuardCredPrepare, "cred_prepare"},
 		{o.GuardBprmCheckSecurity, "bprm_check_security"},

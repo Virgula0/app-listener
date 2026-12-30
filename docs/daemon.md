@@ -73,7 +73,8 @@ for example when the vaults hold more files than [`max_inodes`](config-reference
 The file's name inside the locked vault can be removed too, so that nothing in the vault tells of it. When the
 daemon stops, it therefore saves in `binaries.db` which files each vault holds (inode numbers, no names),
 once the vault is locked and while its guard still denies. After a crash the next start does it, before it
-replaces the guards the crashed daemon left behind. A file missing from a vault before the next unlock is
+replaces the guards the crashed daemon left behind. If a vault can't be listed, the guards are not given up: a stop
+leaves them in force and logs a `CRITICAL` line, and a start is refused until the cause it names is gone. A file missing from a vault before the next unlock is
 denied to programs that aren't whitelisted, wherever it is now, and the log says how many were taken out. A
 file a whitelisted app moves out while the daemon runs is not affected. A file you take out of a vault yourself
 while the daemon is stopped is denied like any other: copy it instead, or move it with a whitelisted app.
@@ -229,6 +230,10 @@ The daemon itself never counts: it lets go of what it holds inside a vault (the 
 `chrome_crashpad_handler` Discord keeps in its own profile) before locking it, still guarded. A
 holder named `the app-listener daemon itself` is a bug to report; killing the daemon is safe (see
 below).
+
+A vault is locked as the directory (or file) that was unlocked, not by its path: whoever owns a directory
+above it can rename that one and put another in its place. `daemon lockdown` and the next start find it too,
+from the inode numbers the daemon notes in `binaries.db` before it unlocks a vault.
 
 A hard `SIGKILL` can't be caught, but the guards' LSM links are pinned under `/sys/fs/bpf`, so the
 trees stay enforced until `ExecStopPost` (`daemon lockdown`) locks the vaults. The same goes for a

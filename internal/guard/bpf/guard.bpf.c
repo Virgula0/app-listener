@@ -224,7 +224,8 @@ struct {
 
 // guard_left_behind: files a guarded tree gave up a name of (deleted, replaced) while they had others,
 // and the resource it was. What is left may be a name outside, which neither the link count nor a
-// guard_inodes row (ReconcileInodes) tells any more. Written before the name goes; dropped with the inode.
+// guard_inodes row (ReconcileInodes) tells any more. A single-file root always: its row goes to its
+// successor, and a descriptor on the old file leaves no trace here. Written before the name goes; dropped with the inode.
 // restored: put back by userspace from an earlier run, during which the number may have been reused: it
 // holds only for the generation recorded. One of this run needs no such check, and not every filesystem
 // keeps i_generation.
@@ -310,7 +311,8 @@ struct {
 
 // Union of every resource's whitelist: which resource allows this binary at all, or
 // GUARD_RES_GLOBAL when several do. bprm_committed_creds needs "whitelisted anywhere" to taint an
-// exec'd image, and scanning all resources per exec is not affordable in-kernel.
+// exec'd image, and scanning all resources per exec is not affordable in-kernel. Shared with
+// guard_trust.bpf.c: a trusted binary with no row isn't admitted yet (unadmitted_image).
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
@@ -2624,8 +2626,9 @@ static __noinline int note_left_behind(struct dentry *dentry)
 	struct inode *inode = dentry_inode(dentry);
 	struct inode_key ikey = {};
 	__u32 res = GUARD_RES_NONE;
-	if (!named_elsewhere(inode) || !inode_key_of(inode, &ikey) ||
-	    !(inode_is_watch_root(inode, &res) || guarded_dir(dentry_dir(dentry), &res)))
+	int root = regular_file(inode) ? inode_is_watch_root(inode, &res) : 0;
+	if ((!root && !named_elsewhere(inode)) || !inode_key_of(inode, &ikey) ||
+	    (!root && !guarded_dir(dentry_dir(dentry), &res)))
 		return 0;
 	if (is_readonly_mode(res)) {
 		rows_left(res);

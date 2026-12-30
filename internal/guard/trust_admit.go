@@ -130,7 +130,7 @@ func (t *TrustGuard) JudgeEarlier(paths []string) error {
 		}
 		unjudged[k] = path
 	}
-	if err := t.refuseUnjudged(unjudged); err != nil {
+	if err := t.refuseUnjudged(unjudged, nil); err != nil {
 		return err
 	}
 	for k := range unjudged {

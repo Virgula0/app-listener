@@ -187,7 +187,12 @@ updater that created the binary don't count: a self-updating app such as Steam s
 before the daemon admits it, and everything that process runs is code its updater chose. That new
 binary's launch is judged at exec too, before the daemon knows what runtime it is: by every
 runtime's rules above (so a flag only another runtime treats as risky marks it too), except the
-generic Electron app rule below.
+generic Electron app rule below, and by the launch rules of the program that created it.
+
+A process that ran a replaced binary before the daemon admitted the new file is refused the secrets until
+it is started again, if its launch could not be judged that way: a package manager's new file, started by a
+user before the daemon saw it. Processes of root pass, so a service its package restarts keeps working. The
+same goes for a process another program attached to, or whose memory it opened, before the admission.
 
 Generic Electron binaries that run an app named on the command line are covered by
 [`[electron_apps]`](config-reference.md#electron_apps).

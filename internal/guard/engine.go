@@ -177,6 +177,13 @@ func SharedPinDegraded() bool {
 	return sharedEngine.pinDegraded
 }
 
+// OutlivesProcess reports whether the guards stay in force if this process exits without stopping them.
+func OutlivesProcess() bool {
+	sharedEngine.mu.Lock()
+	defer sharedEngine.mu.Unlock()
+	return sharedEngine.started && sharedEngine.pinPrefix != "" && !sharedEngine.pinDegraded
+}
+
 // acquire loads and attaches the shared programs on first use and registers g in a resource slot.
 // On any failure nothing is left attached for this caller.
 func (e *engine) acquire(g *Guard) (uint32, error) {
@@ -824,6 +831,11 @@ func (e *engine) stopLocked() {
 	}
 	e.mapsPinned = false
 	e.retained = false
+	if !handOver && e.objs.GuardExeUnion != nil { // shared, so it outlives the engine (supersedeMaps)
+		if err := syncU32Map(e.objs.GuardExeUnion, e.unionRows, nil); err != nil {
+			log.Warnf("guard: dropping the admitted binaries: %v", err)
+		}
+	}
 	e.links = nil
 	e.linkNames = nil
 	_ = e.objs.Close()

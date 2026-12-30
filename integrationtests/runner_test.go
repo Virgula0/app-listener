@@ -28,6 +28,7 @@ var exclusiveTests = []string{
 	"TestDaemon_LoadedModelEmitsFinding",
 	// They share the host's pid namespace, and forks anywhere postpone the admission they wait for.
 	"TestDaemon_CatalogUpdate_RulesBeforeAccess", "TestDaemon_Bypass_LateBinaryEarlierLaunch",
+	"TestDaemon_Bypass_UpgradedBinaryEarlierLaunch",
 	// Measures a delay, which other tests' load changes.
 	"TestDaemon_CatalogRefresh_DirectoryFloodDoesNotStall",
 }

@@ -1618,3 +1618,30 @@ func TestDaemonStopReleasesHoldsBeforeLocking(t *testing.T) {
 		t.Errorf("%d Lock call(s) ran before the release", locksAtRelease-before)
 	}
 }
+
+// Without the list of what a vault holds the next start can't tell what was taken out: the guards stay.
+func TestDaemonStopKeepsGuardsWhenTheListFails(t *testing.T) {
+	for _, listErr := range []error{errors.New("too deep"), nil} {
+		repo := newFakeGuardRepo()
+		vault := newFakeVault("/v")
+		lockedFirst := false
+		d, err := NewDaemonUseCase([]daemonconfig.Resource{{Path: "/v", NeedEncryption: true}}, vault,
+			[]repository.GuardRepository{repo}, WithBeforeDetach(func([]string) error {
+				lockedFirst = !vault.unlocked["/v"]
+				return listErr
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Start(); err != nil {
+			t.Fatal(err)
+		}
+		d.Stop()
+		if !lockedFirst {
+			t.Error("the vault must be locked before its list is made")
+		}
+		if repo.stopped != (listErr == nil) {
+			t.Errorf("list error %v: guard stopped = %v", listErr, repo.stopped)
+		}
+	}
+}

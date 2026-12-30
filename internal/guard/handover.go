@@ -130,46 +130,95 @@ func AdmitSelfInHandover(base string, events []ebpf.EventType) (string, error) {
 	if err != nil || gen == "" {
 		return gen, err
 	}
+	n, err := admitSelfIn(base, gen, events, true)
+	if err != nil {
+		return gen, err
+	}
+	log.Infof("guard: %d runtime section(s) still guarded by the stopped run's pins (generation %s)", n, gen)
+	return gen, nil
+}
+
+// AdmitSelfInStale admits this process's exe on every resource left enforced under base, as AdmitSelfInHandover does:
+// an update changed its inode. The caller has made sure that no daemon runs.
+// A row it already has stays: one the tamper detector demoted, too.
+func AdmitSelfInStale(base string, events []ebpf.EventType) error {
+	if base == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	done := map[string]bool{}
+	var errs []error
+	for _, e := range entries {
+		gen := genOfPinFile(e.Name())
+		if gen == "" || done[gen] || e.Name() != sharedPinName(gen)+ExeActionsPinName {
+			continue
+		}
+		done[gen] = true
+		if _, err := admitSelfIn(base, gen, events, false); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// admitSelfIn puts this process's exe on each resource gen left pinned; replace: over a row it has. The key is
+// always /proc/self/exe's.
+func admitSelfIn(base, gen string, events []ebpf.EventType, replace bool) (resources int, err error) {
 	dev, ino, err := ebpf.StatInode("/proc/self/exe")
 	if err != nil {
-		return gen, fmt.Errorf("resolving own executable: %w", err)
+		return 0, fmt.Errorf("resolving own executable: %w", err)
 	}
 	mask, err := eventMask(events)
 	if err != nil {
-		return gen, err
+		return 0, err
 	}
 	shared := SharedPinPrefix(base, gen)
 	actions, err := cilium.LoadPinnedMap(shared+ExeActionsPinName, nil)
 	if err != nil {
-		return gen, fmt.Errorf("loading the handover's %s: %w", ExeActionsPinName, err)
+		return 0, fmt.Errorf("loading the pinned %s: %w", ExeActionsPinName, err)
 	}
 	defer actions.Close()
 	masks, err := cilium.LoadPinnedMap(shared+ExeEventsPinName, nil)
 	if err != nil {
-		return gen, fmt.Errorf("loading the handover's %s: %w", ExeEventsPinName, err)
+		return 0, fmt.Errorf("loading the pinned %s: %w", ExeEventsPinName, err)
 	}
 	defer masks.Close()
 
 	prefixes, err := handoverResources(base, gen)
 	if err != nil {
-		return gen, err
+		return 0, err
 	}
 	for _, prefix := range prefixes {
 		resID, idErr := readPinnedResID(prefix)
 		if idErr != nil {
-			return gen, idErr
+			return 0, idErr
 		}
 		key := GuardResInodeKey{ResId: resID, Ino: GuardInodeKey{Dev: dev, Ino: ino}}
+		if !replace {
+			var have uint8
+			lookErr := actions.Lookup(key, &have)
+			if lookErr == nil {
+				continue // its mask too: none allows every event
+			}
+			if !errors.Is(lookErr, cilium.ErrKeyNotExist) {
+				return 0, fmt.Errorf("reading this binary's row on pinned slot %d: %w", resID, lookErr)
+			}
+		}
 		// The mask first: a row without one would allow every event.
 		if putErr := masks.Put(key, mask); putErr != nil {
-			return gen, fmt.Errorf("admitting this binary on handed-over slot %d: %w", resID, putErr)
+			return 0, fmt.Errorf("admitting this binary on pinned slot %d: %w", resID, putErr)
 		}
 		if putErr := actions.Put(key, uint8(GUARD_ALLOW_ROOT)); putErr != nil {
-			return gen, fmt.Errorf("admitting this binary on handed-over slot %d: %w", resID, putErr)
+			return 0, fmt.Errorf("admitting this binary on pinned slot %d: %w", resID, putErr)
 		}
 	}
-	log.Infof("guard: %d runtime section(s) still guarded by the stopped run's pins (generation %s)", len(prefixes), gen)
-	return gen, nil
+	return len(prefixes), nil
 }
 
 // handoverResources returns the PinPrefix of every resource gen left a res-id pin for.

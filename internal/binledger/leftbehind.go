@@ -122,3 +122,39 @@ func (l *Ledger) DropVaultFiles(root string) error {
 		return exec(`DELETE FROM vault_files WHERE root = ?`, filepath.Clean(root))
 	})
 }
+
+// VaultDirs returns where the vaults of the last run really are, by root.
+func (l *Ledger) VaultDirs() (map[string]ebpf.DirRef, error) {
+	rows, err := l.db.QueryContext(context.Background(), `SELECT root, dev, ino, gen, name FROM vault_dirs`)
+	if err != nil {
+		return nil, fmt.Errorf("reading where the vaults are: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]ebpf.DirRef{}
+	for rows.Next() {
+		var root string
+		var ref ebpf.DirRef
+		var dev, ino, gen int64
+		if err := rows.Scan(&root, &dev, &ino, &gen, &ref.Name); err != nil {
+			return nil, fmt.Errorf("reading where the vaults are: %w", err)
+		}
+		ref.Dev, ref.Dir = uint64(dev), ebpf.InodeGen{Ino: uint64(ino), Gen: uint32(gen)} //nolint:gosec // stored bit-cast
+		out[root] = ref
+	}
+	return out, rows.Err()
+}
+
+// SaveVaultDir records where the vault at root really is.
+func (l *Ledger) SaveVaultDir(root string, ref ebpf.DirRef) error {
+	return l.inTx(func(exec func(query string, args ...any) error) error {
+		return exec(`INSERT OR REPLACE INTO vault_dirs (root, dev, ino, gen, name) VALUES (?, ?, ?, ?, ?)`,
+			filepath.Clean(root), int64(ref.Dev), int64(ref.Dir.Ino), int64(ref.Dir.Gen), ref.Name) //nolint:gosec // bit-cast
+	})
+}
+
+// DropVaultDir forgets where the vault at root is.
+func (l *Ledger) DropVaultDir(root string) error {
+	return l.inTx(func(exec func(query string, args ...any) error) error {
+		return exec(`DELETE FROM vault_dirs WHERE root = ?`, filepath.Clean(root))
+	})
+}

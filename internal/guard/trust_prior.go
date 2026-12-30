@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,10 +61,12 @@ func (t *TrustGuard) RefusePrior(p *PriorLaunches) error {
 			unjudged[k] = path
 		}
 	}
-	return t.refuseUnjudged(unjudged)
+	return t.refuseUnjudged(unjudged, nil)
 }
 
-func (t *TrustGuard) refuseUnjudged(unjudged map[GuardInodeKey]string) error {
+// refuseUnjudged refuses every protected file to the processes running one of unjudged, but those pass lets go
+// (nil: none).
+func (t *TrustGuard) refuseUnjudged(unjudged map[GuardInodeKey]string, pass func(pid uint32) bool) error {
 	if len(unjudged) == 0 {
 		return nil
 	}
@@ -72,6 +75,9 @@ func (t *TrustGuard) refuseUnjudged(unjudged map[GuardInodeKey]string) error {
 		return fmt.Errorf("reading the pid namespace: %w", err)
 	}
 	return refuseRunning(hostProc{}, unjudged, priorScanTimeout, func(pid uint32, path string) error {
+		if pass != nil && pass(pid) {
+			return nil
+		}
 		if st.Ino != initPidNSIno {
 			// /proc's pids are not the kernel's: the mark would land on another process.
 			return fmt.Errorf("pid %d already runs %s: stop it first", pid, path)
@@ -95,6 +101,20 @@ const (
 	priorScanTimeout = 10 * time.Second
 	priorScanPause   = 5 * time.Millisecond
 )
+
+// rootProcess: pid runs with root's uids and nothing else, so root started it.
+func rootProcess(pid uint32) bool {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(status)) {
+		if uids, ok := strings.CutPrefix(line, "Uid:"); ok {
+			return slices.Equal(strings.Fields(uids), []string{"0", "0", "0", "0"})
+		}
+	}
+	return false
+}
 
 // procView is /proc as refuseRunning needs it.
 type procView interface {

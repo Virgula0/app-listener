@@ -120,7 +120,7 @@ type daemonUseCase struct {
 	// releaseHolds: WithVaultHoldRelease.
 	releaseHolds func(root string)
 	// beforeDetach: WithBeforeDetach.
-	beforeDetach func(roots []string)
+	beforeDetach func(roots []string) error
 	// taps multiplexes the guards' event-tap slots (WithEventTaps).
 	taps *EventTaps
 }
@@ -160,7 +160,7 @@ func WithVaultHoldRelease(release func(root string)) DaemonOption {
 
 // WithBeforeDetach has Stop call save with the encryption roots once every vault is locked, while the
 // guards still enforce: what the kernel knows goes with them.
-func WithBeforeDetach(save func(roots []string)) DaemonOption {
+func WithBeforeDetach(save func(roots []string) error) DaemonOption {
 	return func(d *daemonUseCase) { d.beforeDetach = save }
 }
 
@@ -922,25 +922,33 @@ func (d *daemonUseCase) Stop() {
 		d.lockUntilAllKeyless(resources, guards, roots)
 
 		if d.beforeDetach != nil {
-			d.beforeDetach(roots)
-		}
-		d.taps.SetGuards(configTapOwner, nil)
-		for _, g := range guards {
-			if d.handOver.Load() {
-				g.HandOver()
+			if err := d.beforeDetach(roots); err != nil {
+				// As after a SIGKILL: the pinned links outlive the process.
+				log.Errorf("daemon: CRITICAL: all vaults are locked, but the guards stay in force without the daemon until "+
+					"it is started again: %v", err)
+				return
 			}
-			g.Stop()
 		}
-		// Guards orphaned by an aborted reload (their resource could not
-		// be locked back in time) kept denying access throughout this
-		// lockdown; retire them last, after every configured vault is
-		// keyless.
-		for _, g := range d.orphans {
-			g.Stop()
-		}
-		d.orphans = nil
+		d.detachAll(guards)
 		log.Info("daemon: shutdown complete, all vaults locked")
 	})
+}
+
+// detachAll retires every guard, once every vault is keyless.
+func (d *daemonUseCase) detachAll(guards []repository.GuardRepository) {
+	d.taps.SetGuards(configTapOwner, nil)
+	for _, g := range guards {
+		if d.handOver.Load() {
+			g.HandOver()
+		}
+		g.Stop()
+	}
+	// Orphaned by an aborted reload (their resource could not be locked back in time), these kept
+	// denying access throughout the lockdown.
+	for _, g := range d.orphans {
+		g.Stop()
+	}
+	d.orphans = nil
 }
 
 // lockUntilAllKeyless retries the force-flush lock until every resource is keyless or

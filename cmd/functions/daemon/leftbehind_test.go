@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -21,9 +22,12 @@ func TestVaultListLifecycle(t *testing.T) {
 	vault := t.TempDir()
 	cfg := &daemonconfig.Config{Resources: []daemonconfig.Resource{{Path: vault, NeedEncryption: true}, {Path: "/plain"}}}
 	full, short := []ebpf.InodeGen{{Ino: 1, Gen: 1}, {Ino: 2, Gen: 1}}, []ebpf.InodeGen{{Ino: 1, Gen: 1}}
+	var listErr error
 	run := func(holds []ebpf.InodeGen) *leftStore {
 		s := newLeftStore(l)
-		s.listVault = func(string) ([]ebpf.InodeGen, error) { return holds, nil }
+		s.vaultDir = os.Open
+		s.listVault = func(*os.File) ([]ebpf.InodeGen, error) { return holds, listErr }
+		s.outlives = func() bool { return true }
 		return s
 	}
 	want := func(when string, files []ebpf.InodeGen) {
@@ -37,6 +41,19 @@ func TestVaultListLifecycle(t *testing.T) {
 	s := run(full)
 	s.noteStarted(cfg)
 	want("running", nil)
+	listErr = errors.New("too deep")
+	if err := s.beforeDetach([]string{vault}); err == nil {
+		t.Error("a stop that can't list a vault must keep the guards")
+	}
+	s.outlives = func() bool { return false }
+	if err := s.beforeDetach([]string{vault}); err != nil {
+		t.Errorf("guards that end with the process anyway: %v", err)
+	}
+	if err := run(nil).listAfterCrash(cfg); err == nil {
+		t.Error("a start that can't list a killed run's vault must be refused")
+	}
+	want("not listed", nil)
+	listErr = nil
 	s.beforeDetach([]string{vault})
 	want("stopped", full)
 

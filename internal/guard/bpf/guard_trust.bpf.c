@@ -233,9 +233,11 @@ struct {
 // whitelisted binary only when its new inode was created by one of that binary's updaters and
 // never write-opened by any other exe since (tainted). LRU: an evicted entry means no provenance,
 // which refuses re-admission (fail closed).
+// rules: its creator's guard_bin_rules set + 1 (0: none), by which its launches are judged until then.
 struct bin_origin {
 	struct inode_key exe;
 	__u64 tainted;
+	__u64 rules;
 };
 
 struct {
@@ -244,6 +246,14 @@ struct {
 	__type(key, struct inode_key);
 	__type(value, struct bin_origin);
 } guard_bin_origin SEC(".maps");
+
+// guard_exe_union: guard.bpf.c's map (supersedeMaps), here only for whether an exe has a row.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct inode_key);
+	__type(value, __u32);
+} guard_exe_union SEC(".maps");
 
 // guard_vouched_devs: sb->s_dev (sb_dev; on btrfs no file's key device) of every non-FUSE
 // superblock with a mount WITHOUT nosuid in pid 1's mount namespace, synced by userspace from
@@ -499,11 +509,10 @@ static __noinline __u8 protected_flags(struct inode *inode)
 	return f ? *f : 0;
 }
 
-// current_exe_inode returns the current process's main exe inode (mm->exe_file); NULL for kernel
+// task_exe_inode returns a process's main exe inode (mm->exe_file); NULL for kernel
 // threads or an unresolvable exe.
-static __always_inline struct inode *current_exe_inode(void)
+static __always_inline struct inode *task_exe_inode(struct task_struct *task)
 {
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	if (!task)
 		return NULL;
 	struct mm_struct *mm;
@@ -517,6 +526,11 @@ static __always_inline struct inode *current_exe_inode(void)
 	struct inode *inode = NULL;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &exe_file->f_inode);
 	return inode;
+}
+
+static __always_inline struct inode *current_exe_inode(void)
+{
+	return task_exe_inode((struct task_struct *)bpf_get_current_task());
 }
 
 // current_exe_key: the current exe's key, unless this process exec'd a superseded image after the
@@ -1518,6 +1532,8 @@ static __always_inline void origin_record(struct inode *inode, __u32 f_mode)
 		bpf_map_delete_elem(&guard_bin_origin, &k);
 		return;
 	}
+	__u64 *set = bpf_map_lookup_elem(&guard_bin_rules, &o.exe);
+	o.rules = set ? *set + 1 : 0;
 	bpf_map_update_elem(&guard_bin_origin, &k, &o, BPF_ANY);
 	struct bin_origin *row = bpf_map_lookup_elem(&guard_bin_origin, &k);
 	if (row && foreign_writer(inode, f_mode, &row->tainted))
@@ -2315,6 +2331,36 @@ static long launch_step(__u64 i, void *ctx)
 	return 0;
 }
 
+// unadmitted_image: task runs a program the daemon will let read secrets, but no guard admits it yet: a file
+// its updater made, or a trusted one whose rows are being written.
+static __noinline int unadmitted_image(struct task_struct *task)
+{
+	struct inode_key k = {};
+	if (!fill_inode_key(task_exe_inode(task), &k) || bpf_map_lookup_elem(&guard_exe_union, &k))
+		return 0;
+	__u8 *f = bpf_map_lookup_elem(&guard_trusted_files, &k);
+	if (f && (*f & TRUSTED_BINARY))
+		return 1;
+	struct bin_origin *o = bpf_map_lookup_elem(&guard_bin_origin, &k);
+	return o && !o->tainted;
+}
+
+#define PTRACE_MODE_ATTACH 0x02
+
+// trust_ptrace_access: whoever attaches to a process, or opens its memory, before its image is admitted may
+// have put code in it and be gone by then. Allowed, but the process reads no secret until it is restarted. Once
+// the image has its guard_exe_union row, guard_ptrace_access_check judges the attach.
+SEC("lsm/ptrace_access_check")
+int trust_ptrace_access(unsigned long long *ctx)
+{
+	struct task_struct *child = (struct task_struct *)ctx[0];
+	if (!child || !((__u32)ctx[1] & PTRACE_MODE_ATTACH) || !unadmitted_image(child))
+		return 0;
+	struct proc_key k;
+	proc_key_of(child, &k);
+	return deny_if(suspect_set(&k, SUSPECT_PRELOAD));
+}
+
 static __always_inline void launch_clean(void)
 {
 	struct proc_key k;
@@ -2331,7 +2377,8 @@ static __always_inline void launch_clean(void)
 // killed: the hook cannot refuse the exec.
 // The launch is never judged again: an updater-made exe not admitted yet (updater_origin) is
 // judged by every runtime's rules, as its classes are unknown, bar the generic-Electron app check
-// (any other exe's positional argv, `steam steam://...`, would mark it). A whitelisted binary with
+// (any other exe's positional argv, `steam steam://...`, would mark it), and by its creator's argv/env
+// rules; should its own differ, TrustGuard.AllowReplacement refuses the process. A whitelisted binary with
 // argv/env rules (guard_bin_rules) is scanned too, and a matched deny rule marks it SUSPECT_ARGV.
 // A TRUSTED_BUNFIG image is marked SUSPECT_BUNFIG unscanned, and a whitelisted one whose caller
 // decides what root's paths hold (foreign_mounts, foreign_root, forged_syscalls) SUSPECT_ARGV.
@@ -2341,12 +2388,12 @@ int trust_exec_launch(unsigned long long *ctx)
 	struct task_struct *p = (struct task_struct *)ctx[0];
 	struct inode_key k = {};
 	__u8 flags = 0;
-	__u64 *set = NULL;
+	__u64 rules = 0; // as bin_origin's
 	if (current_exe_key(&k)) {
 		__u8 *f = bpf_map_lookup_elem(&guard_trusted_files, &k);
 		flags = f ? *f : 0;
-		if (flags & TRUSTED_BINARY)
-			set = bpf_map_lookup_elem(&guard_bin_rules, &k);
+		__u64 *set = flags & TRUSTED_BINARY ? bpf_map_lookup_elem(&guard_bin_rules, &k) : NULL;
+		rules = set ? *set + 1 : 0;
 	}
 	if (suspect_of((struct task_struct *)bpf_get_current_task()) == SUSPECT_PROFILE)
 		return 0; // already marked for life
@@ -2358,7 +2405,10 @@ int trust_exec_launch(unsigned long long *ctx)
 		return 0;
 	}
 	__u32 classes = flags & TRUSTED_RUNTIMES;
-	int unadmitted = !classes && !(flags & TRUSTED_BINARY) && updater_origin();
+	struct bin_origin *o = classes || (flags & TRUSTED_BINARY) ? NULL : updater_origin();
+	int unadmitted = o != NULL;
+	if (o)
+		rules = o->rules;
 	if ((flags & TRUSTED_BINARY) || unadmitted) {
 		__u32 why = 0;
 		// Unadmitted, whether its app builds containers isn't known: left to trust_suspect.
@@ -2378,7 +2428,7 @@ int trust_exec_launch(unsigned long long *ctx)
 		classes = TRUSTED_RUNTIMES;
 	if (!p)
 		return 0;
-	if (!classes && !set) {
+	if (!classes && !rules) {
 		launch_clean();
 		return 0;
 	}
@@ -2395,8 +2445,8 @@ int trust_exec_launch(unsigned long long *ctx)
 	s->kwoff = 0;
 	s->line_next = 0;
 	__builtin_memset(s->prog, 0, sizeof(s->prog));
-	if (set) {
-		__u32 id = *set;
+	if (rules) {
+		__u32 id = rules - 1;
 		struct argv_set *as = bpf_map_lookup_elem(&trust_argv_sets, &id);
 		if (as) {
 			if ((as->flags & ARGV_ROOT_ONLY) && (bpf_get_current_uid_gid() & 0xFFFFFFFF)) {
@@ -2449,6 +2499,8 @@ int trust_exec_launch(unsigned long long *ctx)
 // A launch trust_exec_launch has to judge starts out SUSPECT_UNJUDGED: the kernel skips a tracepoint
 // program still running on that CPU, and since 7.0 an exec can be preempted inside it, so any other exec
 // there would go unjudged. LSM programs are never skipped.
+// One that starts under a tracer before its image is admitted belongs to the tracer (trust_ptrace_access);
+// after, guard_bprm_check_security refuses the exec.
 SEC("lsm/bprm_committed_creds")
 int trust_bprm_committed(unsigned long long *ctx)
 {
@@ -2462,7 +2514,7 @@ int trust_bprm_committed(unsigned long long *ctx)
 	struct inode_key k = {};
 	__u8 *f = current_exe_key(&k) ? bpf_map_lookup_elem(&guard_trusted_files, &k) : NULL;
 	if ((f && (*f & ~TRUSTED_LIB)) || updater_origin()) {
-		__u64 v = SUSPECT_UNJUDGED;
+		__u64 v = BPF_CORE_READ(task, ptrace) && unadmitted_image(task) ? SUSPECT_PRELOAD : SUSPECT_UNJUDGED;
 		if (bpf_map_update_elem(&trust_code_suspect, &pk, &v, BPF_ANY))
 			bpf_send_signal(9); // SIGKILL
 		return 0;

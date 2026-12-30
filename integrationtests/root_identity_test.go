@@ -1,6 +1,9 @@
 package integrationtests
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // A file opened by handle while nothing of its path is cached has a dentry with no parent: neither its
 // row nor an ancestor could place it below a root.
@@ -75,4 +78,43 @@ func (s *IntegrationSuite) TestDaemon_MovedBetweenResourcesStaysGuarded() {
 	_, out = s.exec(c, []string{"sh", "-c", "for i in 1 2 3 4; do cat /d/a/one /d/a/two; sleep 1; done 2>&1"})
 	s.Require().NotContainsf(out, "MOVED-SECRET", "daemon log:\n%s", s.readDaemonLog(c))
 	s.Require().Equal(8, strings.Count(out, "not permitted"), out)
+}
+
+// Bypass: a single-file root its app replaced (temp file and rename), or deleted, held open by another program. The
+// row went to the new file, and the old one had no other name to be noted for.
+func (s *IntegrationSuite) TestDaemon_Bypass_ReplacedFileRootHeldByFd() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const marker, app = "OLD-ROOT-SECRET-31D7", "/usr/local/bin/app"
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/rawfsop"), app, 0o755))
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/held_alias"), "/exploits/held_alias", 0o755))
+	ways := []string{"saved", "deleted"}
+	root := func(way string) string { return "/data/" + way }
+	config := ""
+	setup := "mkdir -p /data /ctl /etc/app-listener"
+	for _, w := range ways {
+		setup += "; echo " + marker + " > " + root(w)
+		config += "[watch " + root(w) + "]\nneed_encryption: false\n" + app + "\n\n"
+	}
+	code, out := s.exec(c, []string{"sh", "-c", setup + "; chown -R 65534:65534 /data /ctl"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, config)
+	for _, w := range ways {
+		s.holdAlias(c, true, "path", "kept", root(w), "/ctl/"+w, marker, true)
+	}
+	_, out = s.exec(c, []string{"sh", "-c", "exec 2>&1; echo NEW > /data/new && " + app + " rename /data/new " + root("saved") + " && " +
+		app + " unlink " + root("deleted") + " && echo DONE"})
+	s.Require().Contains(out, "DONE", "fixture: the app's changes")
+	time.Sleep(5 * time.Second) // past the re-anchor
+	for _, w := range ways {
+		out = s.heldAliasResult(c, "/ctl/"+w)
+		s.Assert().Containsf(out, "read=0", "EXPLOITED: %s: the old file read through a held descriptor", w)
+		s.Assert().Containsf(out, "write=1", "%s: the old file must stay closed for writing", w)
+	}
+	_, out = s.exec(c, []string{"sh", "-c", "cat " + root("saved") + " 2>&1"})
+	s.Assert().Contains(out, "not permitted", "control: the new file is guarded")
+	if s.T().Failed() {
+		s.T().Logf("daemon log:\n%s", s.readDaemonLog(c))
+	}
 }

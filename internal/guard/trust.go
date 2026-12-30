@@ -537,6 +537,8 @@ func (t *TrustGuard) hooks() []trustHook {
 		{t.objs.TrustBprmCommitted, hookBprmCommitted, true},
 		{t.objs.TrustTaskAlloc, hookTaskAlloc, true}, // before the tracepoint: see proc_state.h
 		{t.objs.TrustTaskFree, hookTaskFree, true},
+		// Without it a program could be taken over between its launch and its admission.
+		{t.objs.TrustPtraceAccess, hookPtraceAccess, true},
 		// Superseded keys for trusted libraries (exe_supersede.h): without them a freed library's
 		// number, reused by any file, would stay TRUSTED_LIB.
 		{t.objs.TrustInodeUnlink, hookInodeUnlink, true},

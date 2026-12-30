@@ -1,9 +1,11 @@
 package guard
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 
 	cilium "github.com/cilium/ebpf"
@@ -198,6 +200,9 @@ func LeftBehindFiles() (map[string][]ebpf.InodeGen, error) {
 	}
 	if err := it.Err(); err != nil {
 		return nil, fmt.Errorf("listing left-behind files: %w", err)
+	}
+	for _, files := range out { // comparable with the last save's
+		slices.SortFunc(files, func(a, b ebpf.InodeGen) int { return cmp.Compare(a.Ino, b.Ino) })
 	}
 	return out, nil
 }

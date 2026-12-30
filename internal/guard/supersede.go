@@ -24,7 +24,7 @@ var (
 
 // supersedeMaps returns the maps the guard and trust objects share, created once per process: a
 // stamp must outlive any one engine, and both objects must judge a key by the same stamps (and key
-// btrfs inodes by the same layout, and see the same code-suspect marks and env dials).
+// btrfs inodes by the same layout, and see the same code-suspect marks, env dials and admitted exes).
 func supersedeMaps() (map[string]*cilium.Map, error) {
 	supersedeMapsOnce.Do(func() {
 		spec, err := LoadGuard()
@@ -34,7 +34,7 @@ func supersedeMaps() (map[string]*cilium.Map, error) {
 		}
 		names := []string{GuardMapExeSuperseded, GuardMapExeStamps, GuardMapExeSeq, GuardMapBtrfsLayout,
 			GuardMapTrustCodeSuspect, GuardMapTrustEnvDials,
-			GuardMapStampPending, GuardMapSuspectPending, GuardMapExeSubvols}
+			GuardMapStampPending, GuardMapSuspectPending, GuardMapExeSubvols, GuardMapGuardExeUnion}
 		out := make(map[string]*cilium.Map, len(names))
 		for _, name := range names {
 			m, err := cilium.NewMap(spec.Maps[name])

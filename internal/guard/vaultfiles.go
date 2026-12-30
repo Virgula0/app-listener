@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -22,33 +21,71 @@ func WithVaultFiles(files []ebpf.InodeGen) GuardOption {
 	return func(g *Guard) { g.vaultFiles = files }
 }
 
-// LockedVaultFiles lists every regular file of the vault at root, locked or not. Files of another filesystem
-// mounted in it are left out: they are not the vault's.
-func LockedVaultFiles(root string) ([]ebpf.InodeGen, error) {
-	dev, _, err := ebpf.StatInode(root)
+// LockedVaultFiles lists every regular file of the vault dir, locked or not. Files of another filesystem mounted in
+// it are left out: they are not the vault's. Directories are opened by handle, not by path: their owner can nest
+// them deeper than any path may be long. ebpf.ErrNoInodeGen: the filesystem can't tell its files apart.
+func LockedVaultFiles(dir *os.File) ([]ebpf.InodeGen, error) {
+	mount := int(dir.Fd())
+	self, err := statFD(mount)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing the vault %s: %w", dir.Name(), err)
 	}
-	var files []ebpf.InodeGen
-	err = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			var st unix.Stat_t
-			if err = unix.Lstat(p, &st); err == nil && ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)) == dev {
-				var f ebpf.InodeGen
-				if f, err = ebpf.StatInodeGen(p); err == nil {
-					files = append(files, f)
-				}
+	w := vaultWalk{dev: self.key.Dev}
+	err = w.dir(dir)
+	for err == nil && len(w.dirs) > 0 {
+		h := w.dirs[len(w.dirs)-1]
+		w.dirs = w.dirs[:len(w.dirs)-1]
+		err = w.byHandle(mount, h)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listing the vault %s: %w", dir.Name(), err)
+	}
+	return w.files, nil
+}
+
+type vaultWalk struct {
+	dev   uint64
+	files []ebpf.InodeGen
+	dirs  []ebpf.InodeGen // still to list
+}
+
+func (w *vaultWalk) byHandle(mount int, h ebpf.InodeGen) error {
+	fd, err := h.Open(mount, unix.O_RDONLY|unix.O_DIRECTORY)
+	if errors.Is(err, unix.ESTALE) {
+		return nil // deleted meanwhile
+	}
+	if err != nil {
+		return fmt.Errorf("directory inode %d: %w", h.Ino, err)
+	}
+	d := os.NewFile(uintptr(fd), fmt.Sprintf("directory inode %d", h.Ino))
+	defer d.Close()
+	return w.dir(d)
+}
+
+func (w *vaultWalk) dir(d *os.File) error {
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	at := int(d.Fd())
+	for _, name := range names {
+		var st unix.Stat_t
+		err := unix.Fstatat(at, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+		kind := st.Mode & unix.S_IFMT
+		if err == nil && (kind == unix.S_IFREG || kind == unix.S_IFDIR) &&
+			ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)) == w.dev {
+			var f ebpf.InodeGen
+			if f, err = ebpf.InodeGenAt(at, name); err == nil && kind == unix.S_IFDIR {
+				w.dirs = append(w.dirs, f)
+			} else if err == nil {
+				w.files = append(w.files, f)
 			}
 		}
-		if p != root && errors.Is(err, os.ErrNotExist) {
-			return nil // a whitelisted program may delete one meanwhile
+		if err != nil && !errors.Is(err, unix.ENOENT) { // a whitelisted program may delete one meanwhile
+			return fmt.Errorf("%s: %w", d.Name(), err)
 		}
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("listing the vault %s: %w", root, err)
 	}
-	return files, nil
+	return nil
 }
 
 // markTakenOut marks left behind every file of g.vaultFiles that a full walk of the locked vault (held) didn't
