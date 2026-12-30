@@ -47,7 +47,9 @@ every change to enforcement paths as security-sensitive:
   attaching before any unlock with the daemon refusing to start — exit 78 — if it can't).
 - **No TOCTOU windows.** The daemon's invariant is that a resource is never readable
   without a live guard attached. Keep the `attach → claim → unlock → populate → resolve →
-  re-sync` order (claim: `ClaimLockedTree`, every locked file's row, else no unlock); never move an unlock earlier or a detach earlier.
+  re-sync` order (claim: `ClaimLockedTree`, every locked file's row and a mark on
+  each file missing since the stop, `vaultfiles.go`, else no unlock); never move an unlock earlier
+  or a detach earlier.
 - **Identity stays inode-based.** Any new policy check must key on `dev:ino` of the
   executable, never on path, name, comm, argv, or a caller-supplied string — those are
   all attacker-controlled.

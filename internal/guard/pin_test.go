@@ -76,12 +76,19 @@ func TestCleanupStalePins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := CleanupStalePins(base, map[string]bool{"livegen0": true})
+	live := map[string]bool{"livegen0": true}
+	if !HasStalePins(base, live) {
+		t.Error("HasStalePins: two killed runs left theirs")
+	}
+	n, err := CleanupStalePins(base, live)
 	if err != nil {
 		t.Fatalf("CleanupStalePins: %v", err)
 	}
 	if n != 3 {
 		t.Errorf("removed %d, want 3", n)
+	}
+	if HasStalePins(base, live) {
+		t.Error("HasStalePins: a live run's and a foreign pin are not stale")
 	}
 	for _, gone := range []string{"al-oldgenaa-111111111111-file_open", "al-oldgenbb-222222222222-path_unlink"} {
 		if _, err := os.Stat(filepath.Join(base, gone)); !os.IsNotExist(err) {

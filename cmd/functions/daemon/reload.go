@@ -251,6 +251,7 @@ func reloadOnce(d usecase.DaemonUseCase, cat *install.Catalog, configPath string
 		pending.lockRoots(vault)
 		return "", nil, reloadErr
 	}
+	vet.left.noteStarted(cfg)
 	if err := guard.PruneAgentSocketPaths(agentSocketPaths(cat, cfg)); err != nil {
 		log.Warnf("daemon: %v", err)
 	}

@@ -349,8 +349,17 @@ need_encryption: false
 }
 
 // With the daemon stopped, `install catalog refresh` unlocks the vault under a guard of its own to look for the
-// programs in it, and locks it again: a link opened and removed before must not read it meanwhile.
+// programs in it, and locks it again: a link opened and removed before must not read it meanwhile. TakenOut: nor
+// one whose name in the vault went too, since the daemon stopped.
 func (s *IntegrationSuite) TestInstall_CatalogRefreshUnlocksVaultGuarded() {
+	s.refreshUnlocksGuarded(false)
+}
+
+func (s *IntegrationSuite) TestInstall_CatalogRefreshUnlocksVaultGuarded_TakenOut() {
+	s.refreshUnlocksGuarded(true)
+}
+
+func (s *IntegrationSuite) refreshUnlocksGuarded(takenOut bool) {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 	s.copyFscryptHarness(c)
@@ -366,9 +375,18 @@ func (s *IntegrationSuite) TestInstall_CatalogRefreshUnlocksVaultGuarded() {
 	s.exec(c, []string{"sh", "-c", "chown -R 1000:1000 " + home + "/.config; cat > /etc/app-listener/daemon.conf <<'EOF'\n[watch " + vault +
 		"]\nneed_encryption: true\nwatch: " + vault + "/Local Storage\n/usr/bin/true\nEOF"})
 
+	remove := ""
+	if takenOut {
+		s.launchDaemon(c)
+		s.awaitDaemonUp(c, "[watch "+vault+"/Local Storage]")
+		s.sigDaemon(c, "TERM")
+		s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+		remove = " && if [ $(stat -c %s \"$f\") -lt 100 ]; then unlink \"$f\"; fi" // the secret, not the program
+	}
+
 	// No name tells which locked file is the secret: hold each.
 	code, out := s.exec(c, []string{"sh", "-c", "i=0; find " + vault + " -type f | while read -r f; do i=$((i+1)); ln \"$f\" " + home +
-		"/drop/$i && chown 1000:1000 " + home + "/drop/$i || exit 1; done; ls " + home + "/drop | wc -l"})
+		"/drop/$i && chown 1000:1000 " + home + "/drop/$i" + remove + " || exit 1; done; ls " + home + "/drop | wc -l"})
 	s.Require().Equalf(0, code, "fixture: %s", out)
 	s.Require().Equal("2", strings.TrimSpace(out), "fixture: the vault holds two files")
 	for _, i := range []string{"1", "2"} {

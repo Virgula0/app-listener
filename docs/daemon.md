@@ -70,6 +70,14 @@ records every file of a locked vault before it unlocks it, and denies those file
 descriptor is used. If it can't record them all, the vault stays locked and the start or reload fails,
 for example when the vaults hold more files than [`max_inodes`](config-reference.md#max_inodes): raise it.
 
+The file's name inside the locked vault can be removed too, so that nothing in the vault tells of it. When the
+daemon stops, it therefore saves in `binaries.db` which files each vault holds (inode numbers, no names),
+once the vault is locked and while its guard still denies. After a crash the next start does it, before it
+replaces the guards the crashed daemon left behind. A file missing from a vault before the next unlock is
+denied to programs that aren't whitelisted, wherever it is now, and the log says how many were taken out. A
+file a whitelisted app moves out while the daemon runs is not affected. A file you take out of a vault yourself
+while the daemon is stopped is denied like any other: copy it instead, or move it with a whitelisted app.
+
 In a tree that is not encrypted, or is already unlocked when its section is added, the outside name
 stays, but it is judged like the file inside: a program that isn't whitelisted is denied through
 either name. It stays so after the app deletes the file inside or saves a new one over it, which

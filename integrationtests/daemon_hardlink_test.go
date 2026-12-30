@@ -2,6 +2,7 @@ package integrationtests
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,189 @@ func (s *IntegrationSuite) TestDaemon_Bypass_HeldHardlinkOutOfLockedVault() {
 		got := s.heldAliasResult(c, drop+"/ctl-"+v)
 		s.Assert().Containsf(got, "read=0 last=1 ", "%s: the held descriptor read the vault's plaintext (1 = EPERM); daemon log:\n%s",
 			v, s.readDaemonLog(c))
+	}
+	s.sigDaemon(c, "TERM")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+}
+
+// takenWays are the ways to take a file out of a locked vault. No name can be read there: a file is told from the
+// others by its size.
+var takenWays = []struct {
+	name string
+	size int
+}{{"linked", 101}, {"alias", 102}, {"inside", 103}}
+
+// takeOut has the vault's owner take ways' files out of the locked vault: linked keeps an outside name alone,
+// alias only a descriptor on one, inside only a descriptor on the vault's own name.
+func (s *IntegrationSuite) takeOut(c testcontainers.Container, vault, drop, marker string, ways ...string) {
+	for _, w := range takenWays {
+		if !slices.Contains(ways, w.name) {
+			continue
+		}
+		_, in := s.exec(c, []string{"find", vault, "-type", "f", "-size", fmt.Sprintf("%dc", w.size)})
+		in = strings.TrimSpace(in)
+		s.Require().NotEmptyf(in, "fixture: no %s file in the locked vault", w.name)
+		s.Require().NotContains(in, "\n")
+		out := drop + "/" + w.name
+		if w.name == "inside" {
+			s.holdAlias(c, true, "path", "unlink", in, drop+"/ctl-"+w.name, marker, false)
+			continue
+		}
+		code, got := s.exec(c, []string{"sh", "-c", nobodyRun + "ln '" + in + "' " + out + " && " + nobodyRun + "unlink '" + in + "'"})
+		s.Require().Equalf(0, code, "fixture: a locked file's owner can link and unlink it with no guard attached: %s", got)
+		if w.name == "alias" {
+			s.holdAlias(c, true, "path", "unlink", out, drop+"/ctl-"+w.name, marker, false)
+		}
+	}
+}
+
+// fillVault makes vault with takenWays' secrets and one file that stays, encrypted and nobody's.
+func (s *IntegrationSuite) fillVault(c testcontainers.Container, vault, drop, marker string) {
+	cmd := "mkdir -p /exploits /etc/app-listener " + drop + " " + vault + "/keys && chmod 1777 " + drop +
+		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key" +
+		" && echo " + marker + " > " + vault + "/keys/stays && echo mine > " + vault + "/keys/moved"
+	for _, w := range takenWays {
+		cmd += fmt.Sprintf(" && printf '%%-%ds\\n' %s > %s/keys/%s", w.size-1, marker, vault, w.name)
+	}
+	code, out := s.exec(c, []string{"sh", "-c", cmd})
+	s.Require().Equalf(0, code, "fixture: %s", out)
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/held_alias"), "/exploits/held_alias", 0o755))
+	s.harnessMigrate(c, vault)
+	s.Require().True(s.harnessIsEncrypted(c, vault), "setup: the vault must be encrypted")
+	s.exec(c, []string{"chown", "-R", "65534:65534", vault})
+}
+
+// requireTakenDenied: no program reads what takeOut took, and the vault works.
+func (s *IntegrationSuite) requireTakenDenied(c testcontainers.Container, vault, drop, marker, when string, held bool) {
+	code, out := s.exec(c, []string{"grep", "-c", marker, vault + "/keys/stays"})
+	s.Require().Equalf(0, code, "%s: control: the whitelisted reader sees the unlocked vault: %s", when, out)
+	_, out = s.exec(c, []string{"sh", "-c", nobodyRun + "cat " + drop + "/linked 2>&1"})
+	s.Assert().NotContainsf(out, marker, "%s: %s: the outside name read the vault's plaintext", when, vault)
+	s.Assert().Containsf(out, "Operation not permitted", "%s: %s: refused by the guard, not by a missing key", when, vault)
+	if !held {
+		return
+	}
+	for _, w := range []string{"alias", "inside"} {
+		s.Assert().Containsf(s.heldAliasResult(c, drop+"/ctl-"+w), "read=0 last=1 ",
+			"%s: %s: the descriptor on the %s name read the vault's plaintext (1 = EPERM)", when, vault, w)
+	}
+}
+
+// TestDaemon_Bypass_FileTakenOutOfLockedVault: with the daemon stopped, the owner of a locked vault links a file
+// out and removes the name inside, which fscrypt allows with no key. Neither the link counts nor a walk of the
+// vault tells of the file any more: the next start must know that the vault held it, a failed start in between
+// and later restarts included.
+func (s *IntegrationSuite) TestDaemon_Bypass_FileTakenOutOfLockedVault() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.copyFscryptHarness(c)
+	const marker, mnt = "TAKEN-OUT-OF-VAULT-SECRET-3E19", "/mnt/fscrypt-dir"
+	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
+	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
+
+	// single: the section is the vault. group: watch: paths in it, unlocked under an ephemeral guard first.
+	vaults := []string{"single", "group"}
+	vault := func(v string) string { return mnt + "/vaults/" + v }
+	drop := func(v string) string { return mnt + "/drop-" + v }
+	for _, v := range vaults {
+		s.fillVault(c, vault(v), drop(v), marker)
+	}
+	config := "[watch " + vault("single") + "]\nneed_encryption: true\n/usr/bin/grep\n/usr/bin/mv\n\n" +
+		"[watch " + vault("group") + "]\nneed_encryption: true\nwatch: " + vault("group") + "/keys\n/usr/bin/grep\n/usr/bin/mv\n"
+	started := "[watch " + vault("single") + "]\n[watch " + vault("group") + "/keys]"
+	write := func(conf string) {
+		s.exec(c, []string{"sh", "-c", "cat > /etc/app-listener/daemon.conf <<'EOF'\n" + conf + "\nEOF"})
+	}
+	stop := func() {
+		s.sigDaemon(c, "TERM")
+		s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
+	}
+	write(config)
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, started)
+	for _, v := range vaults { // the app gives this one away: it must stay readable
+		code, out := s.exec(c, []string{"mv", vault(v) + "/keys/moved", drop(v) + "/moved"})
+		s.Require().Equalf(0, code, "fixture: the whitelist moves a file out: %s", out)
+	}
+	stop()
+
+	for _, v := range vaults {
+		s.takeOut(c, vault(v), drop(v), marker, "linked")
+	}
+
+	// A start that fails has unlocked and locked the vaults: it must not take what it finds for all there was.
+	const plain = mnt + "/plain" // where the stop can tell that there is nothing to lock
+	s.exec(c, []string{"mkdir", "-p", plain})
+	write(config + "\n[watch " + plain + "]\nneed_encryption: true\n/usr/bin/grep")
+	s.launchDaemon(c)
+	s.Require().Eventually(func() bool { return strings.Contains(s.readDaemonLog(c), plain+" is NOT encrypted") },
+		daemonShutdownTimeout, 250*time.Millisecond, "fixture: the start with a bad section must fail")
+	s.Require().Truef(s.awaitDaemonDead(c, daemonShutdownTimeout), "fixture: the failed start must exit: %s", s.readDaemonLog(c))
+
+	for _, v := range vaults { // after it: a held descriptor keeps a stop waiting
+		s.takeOut(c, vault(v), drop(v), marker, "alias", "inside")
+	}
+
+	write(config)
+	for i, when := range []string{"the next start", "the one after"} {
+		s.launchDaemon(c)
+		s.awaitDaemonUp(c, started)
+		for _, v := range vaults {
+			s.requireTakenDenied(c, vault(v), drop(v), marker, when, i == 0)
+			code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "cat " + drop(v) + "/moved"})
+			s.Assert().Equalf(0, code, "%s: control: a file the app moved out of the vault is not guarded: %s", when, out)
+		}
+		if s.T().Failed() {
+			s.T().Logf("daemon log:\n%s", s.readDaemonLog(c))
+		}
+		stop()
+	}
+}
+
+// TestDaemon_Bypass_FileTakenOutAfterCrash: a killed daemon wrote down nothing. Its pinned guards hold until the next
+// start replaces them: the file is taken out between the two.
+func (s *IntegrationSuite) TestDaemon_Bypass_FileTakenOutAfterCrash() {
+	const gate = "/tmp/start-gate"
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin, func(req *testcontainers.ContainerRequest) {
+		req.Env["APPLISTENER_TEST_START_GATE"] = gate
+	})
+	defer c.Terminate(s.ctx)
+	s.copyFscryptHarness(c)
+	const marker, mnt = "TAKEN-AFTER-CRASH-SECRET-8A44", "/mnt/fscrypt-dir"
+	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
+	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
+	// A killed daemon leaves its vaults unlocked: group's watch: path resolves before the start locks them again.
+	vaults := []string{"single", "group"}
+	vault := func(v string) string { return mnt + "/vaults/" + v }
+	drop := func(v string) string { return mnt + "/drop-" + v }
+	for _, v := range vaults {
+		s.fillVault(c, vault(v), drop(v), marker)
+	}
+	started := "[watch " + vault("single") + "]\n[watch " + vault("group") + "/keys]"
+
+	s.exec(c, []string{"touch", gate})
+	s.exec(c, []string{"sh", "-c", "cat > /etc/app-listener/daemon.conf <<'EOF'\n[watch " + vault("single") +
+		"]\nneed_encryption: true\n/usr/bin/grep\n\n[watch " + vault("group") + "]\nneed_encryption: true\nwatch: " + vault("group") +
+		"/keys\n/usr/bin/grep\nEOF"})
+	s.launchDaemon(c)
+	s.awaitDaemonUp(c, started)
+	s.sigDaemon(c, "KILL")
+	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not die")
+	for _, v := range vaults {
+		code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "ln " + vault(v) + "/keys/linked " + drop(v) + "/early 2>&1"})
+		s.Require().NotEqualf(0, code, "fixture: the killed daemon's pinned guards hold: %s", out)
+	}
+
+	s.exec(c, []string{"rm", "-f", "/run/app-listener-daemon.pid"}) // awaitDaemonUp's marker
+	s.launchDaemon(c)
+	s.Require().True(s.awaitLog(c, "start paused", daemonShutdownTimeout), "the start must pause at its gate: %s", s.readDaemonLog(c))
+	for _, v := range vaults {
+		s.takeOut(c, vault(v), drop(v), marker, "linked", "alias", "inside")
+	}
+	s.exec(c, []string{"touch", gate})
+	s.awaitDaemonUp(c, started)
+	for _, v := range vaults {
+		s.requireTakenDenied(c, vault(v), drop(v), marker, "after a crash", true)
 	}
 	s.sigDaemon(c, "TERM")
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")

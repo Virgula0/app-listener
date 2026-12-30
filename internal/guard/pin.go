@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -163,6 +164,18 @@ func sanitizeGen(g string) string {
 // reload. A missing or empty base isn't an error.
 func CleanupStalePins(base string, keep map[string]bool) (removed int, err error) {
 	return retirePins(base, func(gen string) bool { return !keep[gen] })
+}
+
+// HasStalePins reports whether CleanupStalePins would find a pin: a killed run's guards, which still enforce.
+func HasStalePins(base string, keep map[string]bool) bool {
+	if base == "" {
+		return false
+	}
+	entries, err := os.ReadDir(base)
+	return err == nil && slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		gen := genOfPinFile(e.Name())
+		return !e.IsDir() && gen != "" && !keep[gen]
+	})
 }
 
 // retirePins unpins and removes every pin of ours whose generation retire selects.

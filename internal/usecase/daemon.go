@@ -120,7 +120,7 @@ type daemonUseCase struct {
 	// releaseHolds: WithVaultHoldRelease.
 	releaseHolds func(root string)
 	// beforeDetach: WithBeforeDetach.
-	beforeDetach func()
+	beforeDetach func(roots []string)
 	// taps multiplexes the guards' event-tap slots (WithEventTaps).
 	taps *EventTaps
 }
@@ -158,9 +158,9 @@ func WithVaultHoldRelease(release func(root string)) DaemonOption {
 	return func(d *daemonUseCase) { d.releaseHolds = release }
 }
 
-// WithBeforeDetach has Stop call save once every vault is locked, while the guards still enforce: what
-// the kernel knows goes with them.
-func WithBeforeDetach(save func()) DaemonOption {
+// WithBeforeDetach has Stop call save with the encryption roots once every vault is locked, while the
+// guards still enforce: what the kernel knows goes with them.
+func WithBeforeDetach(save func(roots []string)) DaemonOption {
 	return func(d *daemonUseCase) { d.beforeDetach = save }
 }
 
@@ -922,7 +922,7 @@ func (d *daemonUseCase) Stop() {
 		d.lockUntilAllKeyless(resources, guards, roots)
 
 		if d.beforeDetach != nil {
-			d.beforeDetach()
+			d.beforeDetach(roots)
 		}
 		d.taps.SetGuards(configTapOwner, nil)
 		for _, g := range guards {

@@ -15,11 +15,14 @@ import (
 const (
 	reloadGateEnv = "APPLISTENER_TEST_RELOAD_GATE" // between config validation and guard build
 	trustGateEnv  = "APPLISTENER_TEST_TRUST_GATE"  // between the guards' start and the trust apply
+	startGateEnv  = "APPLISTENER_TEST_START_GATE"  // between a killed run's pins and this start's guards
 )
 
 func awaitReloadGate() { awaitGate(reloadGateEnv, "reload paused before guard build") }
 
 func awaitTrustGate() { awaitGate(trustGateEnv, "trust apply paused") }
+
+func awaitStartGate() { awaitGate(startGateEnv, "start paused") }
 
 func awaitGate(env, what string) {
 	gate := os.Getenv(env)

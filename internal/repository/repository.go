@@ -22,7 +22,8 @@ type GuardRepository interface {
 	// skipped, a full map degrades coverage but isn't fatal.
 	PopulateInodes() error
 	// ClaimLockedTree gives every file of a still locked vault its row, so a descriptor on a name it no
-	// longer has can't read it once unlocked. Call it right before the unlock; on an error, don't unlock.
+	// longer has can't read it once unlocked, and marks those taken out of it since the last stop. Call it
+	// right before the unlock; on an error, don't unlock.
 	ClaimLockedTree() error
 	// ResolvePendingBinaries retries whitelist entries deferred because their tree was locked at
 	// guard build. Call only after the resource is accessible (post-unlock, post-PopulateInodes).

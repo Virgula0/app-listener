@@ -323,8 +323,11 @@ type Guard struct {
 	handingOver bool
 	// leftBehind: WithLeftBehind's files; leftTracked: their marks are in, so LeftBehindFiles may list
 	// this path (an earlier list would have the saved ones overwritten).
-	leftBehind  []ebpf.InodeGen
-	leftSaved   bool
+	leftBehind []ebpf.InodeGen
+	leftSaved  bool
+	// vaultFiles: WithVaultFiles. takenOut: TakenOut.
+	vaultFiles  []ebpf.InodeGen
+	takenOut    []ebpf.InodeGen
 	leftTracked atomic.Bool
 	// systemPatterns: WithSystemPatterns.
 	systemPatterns []daemonconfig.BinaryRule
@@ -1983,7 +1986,8 @@ func (g *Guard) PopulateInodes() error {
 
 // ClaimLockedTree gives every file of a still locked vault its guard_inodes row, for the caller to unlock it
 // after: a descriptor on a file's removed name outside the tree would else read plaintext until
-// PopulateInodes. No link count tells of one. Any error means a file may be left out: don't unlock.
+// PopulateInodes. No link count tells of one. What the vault no longer holds at all is marked (WithVaultFiles).
+// Any error means a file may be left out: don't unlock.
 func (g *Guard) ClaimLockedTree() error {
 	root, err := g.openAnchoredRoot()
 	if err != nil {
@@ -1993,10 +1997,21 @@ func (g *Guard) ClaimLockedTree() error {
 	if !root.dir {
 		return nil // the root's own row is in since the guard was built
 	}
-	return g.claimLocked(root, root.proc, 0)
+	held := map[GuardInodeKey]struct{}{}
+	if err := g.claimLocked(root, root.proc, 0, held); err != nil {
+		return err
+	}
+	if len(g.vaultFiles) == 0 {
+		return nil
+	}
+	if !g.recursive || g.depth > 0 {
+		return fmt.Errorf("guard %s covers a part of its vault: what was taken out of it can't be told", g.path)
+	}
+	return g.markTakenOut(root, held)
 }
 
-func (g *Guard) claimLocked(root *rootHandle, dir string, depth int) error {
+// claimLocked claims the tree at dir and adds what it walks to held.
+func (g *Guard) claimLocked(root *rootHandle, dir string, depth int, held map[GuardInodeKey]struct{}) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("listing the locked %s: %w", root.logical(g.path, dir), err)
@@ -2008,18 +2023,19 @@ func (g *Guard) claimLocked(root *rootHandle, dir string, depth int) error {
 		if err := unix.Lstat(path, &st); err != nil {
 			return fmt.Errorf("stating the locked %s: %w", logical, err)
 		}
+		key := GuardInodeKey{Dev: ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)), Ino: st.Ino}
+		held[key] = struct{}{}
 		isDir := st.Mode&unix.S_IFMT == unix.S_IFDIR
 		if st.Mode&unix.S_IFMT == unix.S_IFLNK || isDir && (!g.recursive || g.depth > 0 && depth+1 >= g.depth) {
 			continue // as in treeInode and walkEntries
 		}
-		key := GuardInodeKey{Dev: ebpf.KernelDev(unix.Major(st.Dev), unix.Minor(st.Dev)), Ino: st.Ino}
 		if err := sharedEngine.claimInode(g, logical, path, key, false); errors.Is(err, unix.E2BIG) {
 			return fmt.Errorf("the inode map is full: raise max_inodes in daemon.conf's [settings] and restart: %w", err)
 		} else if err != nil {
 			return fmt.Errorf("adding inode %s to map: %w", logical, err)
 		}
 		if isDir {
-			if err := g.claimLocked(root, path, depth+1); err != nil {
+			if err := g.claimLocked(root, path, depth+1, held); err != nil {
 				return err
 			}
 		}
