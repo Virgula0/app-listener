@@ -47,6 +47,7 @@ var hookCoverage = map[string]struct {
 	"file_ioctl":           {none: "btrfs copy ioctls, refused superblock-wide: never proposed"},
 	"file_ioctl_compat":    {none: "btrfs copy ioctls (compat), refused superblock-wide: never proposed"},
 	"sb_mount":             {none: "mounting over a tree needs CAP_SYS_ADMIN: never proposed"},
+	"move_mount":           {none: "mounting over a tree needs CAP_SYS_ADMIN: never proposed"},
 	"ptrace_access_check":  {none: "process gate on tainted processes, not a file op"},
 	"perf_event_alloc":     {none: "process gate: perf events on tainted processes, not a file op"},
 	"task_prctl":           {none: "process gate: denies prctl(PR_SET_MM) exe_file rewrites, not a file op"},

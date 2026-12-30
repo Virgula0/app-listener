@@ -895,6 +895,7 @@ func guardLSMHooks(o *GuardObjects, missing map[string]bool) []lsmHook {
 		{o.GuardInodeListxattr, "inode_listxattr"},
 		{o.GuardInodeReadlink, "inode_readlink"},
 		{o.GuardSbMount, "sb_mount"},
+		{o.GuardMoveMount, "move_mount"},
 		{o.GuardTaskPrctl, "task_prctl"},
 		{o.GuardPtraceAccessCheck, "ptrace_access_check"},
 		{o.GuardPerfEventAlloc, "perf_event_alloc"},

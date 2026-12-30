@@ -41,7 +41,7 @@
 
 // guard_config[0] modes: 0/1 = blacklist/whitelist. GUARD_MODE_READONLY (2): every process may
 // READ, only whitelisted binaries may modify (write, truncate, rename, unlink, chmod, mkdir, mknod,
-// xattr, writable mmap). A mount over one passes (see guard_sb_mount). For /etc/app-listener
+// xattr, writable mmap). A mount over one passes (see judge_mount). For /etc/app-listener
 // (world-readable daemon.conf) and lib_dirs.
 #define GUARD_MODE_BLACKLIST 0
 #define GUARD_MODE_WHITELIST 1
@@ -3373,37 +3373,40 @@ int guard_socket_getsockopt(unsigned long long *ctx)
 // leak no content. Reads, writes, execs, deletes and stat are enforced in file_open and the
 // path_*/inode_* hooks, which carry a dentry.
 
-SEC("lsm/sb_mount")
-int guard_sb_mount(unsigned long long *ctx)
+// judge_mount: at is where something is about to be mounted. Over a guarded path it would show an
+// admitted program another tree. A file made since the last sweep has no row: its parent decides.
+static __always_inline int judge_mount(struct path *at)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	// ctx[1] is the mount point path (struct path *)
-	struct path *mount_path = (struct path *)ctx[1];
-	if (!mount_path)
+	struct dentry *dentry = NULL;
+	struct inode *inode = NULL;
+	if (!at)
 		return 0;
-
-	struct dentry *dentry;
-	bpf_probe_read_kernel(&dentry, sizeof(dentry), &mount_path->dentry);
+	bpf_probe_read_kernel(&dentry, sizeof(dentry), &at->dentry);
 	if (!dentry)
 		return 0;
-
-	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
-	if (!inode)
+	if (!inode || off_guarded_fs(dentry, inode) || !is_guarded_access(dentry, inode, &res))
 		return 0;
+	// Not write_intent: in GUARD_MODE_READONLY a mount over the guarded dir passes. systemd's
+	// namespace setup for the daemon unit's helpers (ExecReload=/bin/kill with
+	// ReadWritePaths=/etc/app-listener) bind-mounts the dir and fails with 226/NAMESPACE otherwise.
+	return check_and_emit(EVENT_OPEN, dentry, NULL, false, NULL, false, false, res);
+}
 
-	if (guarded_map_hit(dentry, inode, 32, &res)) {
-		// Not write_intent: in GUARD_MODE_READONLY a mount over the guarded dir passes. Blocking it
-		// broke systemd's namespace setup for the daemon unit's helpers (ExecReload=/bin/kill with
-		// ReadWritePaths=/etc/app-listener bind-mounts the dir, giving 226/NAMESPACE). mount(2)
-		// needs CAP_SYS_ADMIN, outside what an LSM file guard can contain; whitelist/blacklist
-		// still deny (mount-shadow regression test).
-		return check_and_emit(EVENT_OPEN, dentry, NULL, false, NULL, false, false, res);
-	}
+SEC("lsm/sb_mount")
+int guard_sb_mount(unsigned long long *ctx)
+{
+	return judge_mount((struct path *)ctx[1]);
+}
 
-	return 0;
+// move_mount(2) (open_tree, fsmount) attaches a mount without passing sb_mount.
+SEC("lsm/move_mount")
+int guard_move_mount(unsigned long long *ctx)
+{
+	return judge_mount((struct path *)ctx[1]);
 }
 
 // is_inspector: out of line so the answer is a scalar. Inlined, clang ORs the lookup's pointer into

@@ -1307,6 +1307,50 @@ func (s *IntegrationSuite) TestGuard_Bypass_Mount() {
 	s.stopGuard(c)
 }
 
+// Both mount APIs, over a directory, a file and a file no row names yet (made since the last sweep).
+func (s *IntegrationSuite) TestGuard_Bypass_MountOver() {
+	c := s.guardContainer()
+	// pooled: terminated at suite end
+
+	s.exec(c, []string{"sh", "-c", "mkdir -p /watch/dir /exploits /tmp/evildir && echo EVIL > /tmp/evildir/x && " +
+		"echo EVIL > /tmp/evilfile && echo SECRET > /watch/file"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/mount_over"), "/exploits/mount_over", 0o755), "copy mount_over")
+	s.startGuardStd(c, "/watch", "-w", "/usr/bin/bash")
+	defer s.stopGuard(c)
+
+	for _, tc := range []struct{ name, mode, src, dst string }{
+		{"mount(2) over a directory", "old", "/tmp/evildir", "/watch/dir"},
+		{"move_mount over a directory", "new", "/tmp/evildir", "/watch/dir"},
+		{"move_mount over the root", "new", "/tmp/evildir", "/watch"},
+		{"move_mount of a new filesystem", "fs", "tmpfs", "/watch/dir"},
+		{"mount(2) over a file", "old", "/tmp/evilfile", "/watch/file"},
+		{"move_mount over a file", "new", "/tmp/evilfile", "/watch/file"},
+		{"mount(2) over a file made just now", "old", "/tmp/evilfile", "/watch/new-old"},
+		{"move_mount over a file made just now", "new", "/tmp/evilfile", "/watch/new-new"},
+	} {
+		s.Run(tc.name, func() {
+			if strings.HasPrefix(tc.dst, "/watch/new-") {
+				code, out := s.exec(c, []string{"bash", "-c", "echo SECRET > " + tc.dst})
+				s.Require().Equalf(0, code, "the whitelisted bash must create %s: %s", tc.dst, out)
+			}
+			before := s.readGuardLog(c)
+			code, out := s.exec(c, []string{"/exploits/mount_over", tc.mode, tc.src, tc.dst})
+			if code == 0 {
+				s.exec(c, []string{"umount", tc.dst})
+			}
+			s.Require().Equalf(1, code, "mounting over a guarded path must be refused: %s", out)
+			s.requireBlockedEvent(guardDeltaEvents(before, s.readGuardLog(c)), "OPEN", "mount_over")
+		})
+	}
+
+	// Beside the tree: the hooks refuse nothing else.
+	for _, mode := range []string{"old", "new"} {
+		code, out := s.exec(c, []string{"sh", "-c",
+			"mkdir -p /tmp/other && /exploits/mount_over " + mode + " /tmp/evildir /tmp/other && umount /tmp/other"})
+		s.Require().Equalf(0, code, "a mount outside the guarded tree must work (%s): %s", mode, out)
+	}
+}
+
 // Bypass: process_vm_readv steals guarded content from memory without touching VFS. Blocked at
 // ptrace_access_check: any process that read a guarded file is tainted, and a non-whitelisted
 // caller gets -EPERM. If the taint/ptrace check is missing the dump succeeds (root has

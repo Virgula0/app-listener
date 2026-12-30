@@ -950,6 +950,10 @@ need_encryption: false
 	code, out := s.exec(c, []string{"sh", "-c",
 		"mkdir -p /tmp/mnt-probe && mount --bind /tmp/mnt-probe /etc/app-listener && umount /etc/app-listener && echo OK"})
 	s.Require().Equalf(0, code, "a bind mount over the RO-guarded dir must be allowed (systemctl reload namespacing): %s", out)
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/mount_over"), "/tmp/mount_over", 0o755), "copy mount_over")
+	code, out = s.exec(c, []string{"sh", "-c",
+		"/tmp/mount_over new /tmp/mnt-probe /etc/app-listener && umount /etc/app-listener"})
+	s.Require().Equalf(0, code, "so must one through move_mount(2), which newer systemd uses: %s", out)
 
 	// 1. daemon.conf stays world-readable.
 	code, out = s.exec(c, []string{"cat", "/etc/app-listener/daemon.conf"})
