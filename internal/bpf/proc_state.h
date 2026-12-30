@@ -157,7 +157,8 @@ static __always_inline int stamp_settle_row(struct stamp_pend *p, struct proc_ke
 // SUSPECT_UNJUDGED: exec'd, its launch not judged clean yet (trust_bprm_committed).
 // Either is refused every regular file below a secret root, any change below a code tree, its exe's
 // writer and updater rights (trust_suspect), guard_ptrace_access_check's inspector grant and, by the
-// guard's whitelist decision, any access below a secret (stat, readdir, xattrs).
+// guard's whitelist decisions, any access below a secret (stat, readdir, xattrs) or to a protected
+// process's memory.
 // Inherited across fork, cleared on exec (bar SUSPECT_PROFILE) and dropped with the leader, all by the
 // trust object. A mark that can't be recorded refuses the mapping / kills the launch.
 // networkguard.bpf.c keeps its own instance with the same values and lifecycle: a marked process

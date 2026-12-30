@@ -247,6 +247,7 @@ func (m *trustManager) afterUnlock(cat *install.Catalog, cfg *daemonconfig.Confi
 	if err := injectedTrustFault("after-unlock"); err != nil {
 		return trustStartupError(err)
 	}
+	awaitTrustGate()
 	if err := m.apply(cat, cfg); err != nil {
 		return trustStartupError(err)
 	}
@@ -386,6 +387,7 @@ func (m *trustManager) reload(cat *install.Catalog, cfg *daemonconfig.Config) er
 		log.Errorf("trust guard: CRITICAL: mount re-sync on reload failed (%v) — system libraries are "+
 			"refused to whitelisted binaries until it succeeds", err)
 	}
+	awaitTrustGate()
 	if err := m.apply(cat, cfg); err != nil {
 		log.Errorf("trust guard: CRITICAL: reload could not re-apply the trusted set (%v) — keeping the previous "+
 			"set; binaries added by this reload have no library allowlist until this is fixed", err)

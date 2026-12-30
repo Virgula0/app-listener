@@ -412,7 +412,8 @@ func planTrustedDirs(dirs []TrustedDir) (roots, loaders map[string]uint64, refus
 }
 
 // SetGuardedDirs records every guarded resource root and who may load libraries from below it
-// (under_guarded_tree in guard_trust.bpf.c). Unresolvable paths are skipped with a warning.
+// (under_guarded_tree in guard_trust.bpf.c), each by the inode its live guard protects (guardedRootKey).
+// Unresolvable paths are skipped with a warning.
 // Idempotent: synced to exactly the new set via syncMap (put-then-delete-stale), never cleared
 // first, so a reload never opens a window where the library allowlist trusts no one.
 func (t *TrustGuard) SetGuardedDirs(dirs []TrustedDir) error {
@@ -433,20 +434,42 @@ func (t *TrustGuard) SetGuardedDirs(dirs []TrustedDir) error {
 	if err := syncMap(t.objs.GuardLibdirUsers, userBits); err != nil {
 		return fmt.Errorf("syncing lib_dir loaders: %w", err)
 	}
-	rootKeys := make(map[GuardInodeKey]uint64, len(roots))
+	rootKeys, planned := make(map[GuardInodeKey]uint64, len(roots)), make(map[string]GuardInodeKey, len(roots))
 	for r, mask := range roots {
-		dev, ino, err := ebpf.StatInode(r)
+		key, err := t.guardedRootKey(r)
 		if err != nil {
-			log.Warnf("trust guard: skipping unresolvable guarded root %s: %v", r, err)
+			log.Warnf("trust guard: no library below guarded root %s is trusted: %v", r, err)
 			continue
 		}
-		rootKeys[GuardInodeKey{Dev: dev, Ino: ino}] = mask
+		rootKeys[key], planned[r] = mask, key
 	}
 	if err := syncMap(t.objs.GuardTrustedDirs, rootKeys); err != nil {
 		return fmt.Errorf("syncing guarded dirs: %w", err)
 	}
+	// A guard that left its root since its key was read may have untrusted it before the row was put back.
+	for r, key := range planned {
+		if now, err := t.guardedRootKey(r); err == nil && now == key {
+			continue
+		}
+		log.Warnf("trust guard: the guarded root %s changed: no library below the old one is trusted", r)
+		delete(rootKeys, key)
+		if err := t.objs.GuardTrustedDirs.Delete(key); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
+			return fmt.Errorf("untrusting the old root of %s: %w", r, err)
+		}
+	}
 	log.Infof("trust guard: %d guarded resource root(s) recorded (libraries inside them are trusted)", len(rootKeys))
 	return nil
+}
+
+// guardedRootKey is the inode guarded at path: looked up by path again, it could be a tree the user
+// swapped in since the guard anchored its own, full of libraries nobody protected. Before Start no
+// guard runs yet: what a process loads then, it could have loaded before the daemon ran.
+func (t *TrustGuard) guardedRootKey(path string) (GuardInodeKey, error) {
+	if guardedRoots.Load() == t {
+		return liveRootAt(path)
+	}
+	dev, ino, err := ebpf.StatInode(path)
+	return GuardInodeKey{Dev: dev, Ino: ino}, err
 }
 
 // guardedRoots is the started trust guard whose guard_trusted_dirs releaseRootTrust edits. Atomic

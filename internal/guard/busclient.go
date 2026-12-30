@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -350,6 +351,13 @@ func (c *BusClient) RunsExe(file GuardInodeKey) bool {
 // LiveGuardAt is a running guard rooted at path (a reload briefly runs two; either holds a whitelist
 // of a config that passed), nil if none.
 func LiveGuardAt(path string) *Guard {
+	if gs := liveGuardsAt(path); len(gs) > 0 {
+		return gs[0]
+	}
+	return nil
+}
+
+func liveGuardsAt(path string) []*Guard {
 	sharedEngine.mu.Lock()
 	var cands []*Guard
 	for _, g := range &sharedEngine.slots {
@@ -359,13 +367,31 @@ func LiveGuardAt(path string) *Guard {
 	}
 	sharedEngine.mu.Unlock()
 	// g.mu outside e.mu: publishPort takes them in the other order.
-	for _, g := range cands {
+	return slices.DeleteFunc(cands, func(g *Guard) bool {
 		g.mu.Lock()
-		stopped := g.stopped
-		g.mu.Unlock()
-		if !stopped {
-			return g
+		defer g.mu.Unlock()
+		return g.stopped
+	})
+}
+
+// liveRootAt is the root inode the running guards at path are anchored to. Several that disagree (a
+// refused reload's, kept because its vault would not lock) give an error.
+func liveRootAt(path string) (GuardInodeKey, error) {
+	var root GuardInodeKey
+	for _, g := range liveGuardsAt(path) {
+		key, alive, err := g.RootAnchor()
+		switch {
+		case err != nil:
+			return GuardInodeKey{}, err
+		case !alive:
+			return GuardInodeKey{}, errors.New("its root is gone")
+		case root != (GuardInodeKey{}) && key != root:
+			return GuardInodeKey{}, errors.New("its guards hold different roots")
 		}
+		root = key
 	}
-	return nil
+	if root == (GuardInodeKey{}) {
+		return root, errors.New("no guard is running there")
+	}
+	return root, nil
 }

@@ -243,6 +243,34 @@ func (s *IntegrationSuite) TestNetworkGuard_Blacklist_BlockedConnect() {
 	s.stopNetGuard(c)
 }
 
+// Families that carry IP traffic over a socket of the kernel's own, which no hook sees. -b: the host keeps its network.
+func (s *IntegrationSuite) TestNetworkGuard_Bypass_OtherInetFamilies() {
+	c := s.newNetGuardContainer(nil)
+	const probe = "/net_families"
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/net_families"), probe, 0o755))
+	s.exec(c, []string{"sh", "-c", "/net_tester tcp-server 8099 > /tmp/server.log 2>&1 &"})
+	s.awaitNetTesterServer(c, 8099, "tcp")
+	run := func(family string) string {
+		_, out := s.exec(c, []string{probe, family, "8099"})
+		return out
+	}
+	ops := map[string]string{"smc": "CONNECT", "rxrpc": "SEND"}
+	for family := range ops {
+		if out := run(family); strings.Contains(out, "SKIP|") {
+			s.T().Logf("%s: this kernel lacks it: %s", family, out)
+			delete(ops, family)
+		} else {
+			s.Require().NotContainsf(out, "Operation not permitted", "control, no guard: %s", family)
+		}
+	}
+	s.startNetworkGuardStd(c, "-b", probe)
+	defer s.stopNetGuard(c)
+	for family, op := range ops {
+		s.Require().Contains(run(family), family+"|"+op+"|Operation not permitted")
+		s.waitForNetGuardBlockedEvent(c, "net_families", op, 8*time.Second)
+	}
+}
+
 func (s *IntegrationSuite) TestNetworkGuard_Whitelist_Allowed() {
 	c := s.newNetGuardContainer([]string{"/other_tester"})
 	// pooled: terminated at suite end

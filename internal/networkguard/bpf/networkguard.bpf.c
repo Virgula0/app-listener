@@ -8,6 +8,11 @@
 
 #define AF_INET      2
 #define AF_INET6     10
+#define AF_RDS       21
+#define AF_TIPC      30
+#define AF_RXRPC     33
+#define AF_KCM       41
+#define AF_SMC       43
 #define IPPROTO_TCP  6
 #define IPPROTO_UDP  17
 #define GUARD_BLOCK  1
@@ -89,7 +94,7 @@ struct {
 } guard_net_config SEC(".maps");
 // config[0] = default_action (0=allow, 1=block)
 // config[1] = blocking_enabled (0=events only, 1=real blocking)
-// config[2] = unsafe_families (0=AF_INET/AF_INET6 only, 1=all families)
+// config[2] = unsafe_families (0=families that reach the IP network, 1=all families)
 // config[3] = throttle_enabled (0=emit every event, 1=rate-limit per (type, verdict, comm))
 
 struct {
@@ -250,6 +255,24 @@ static __always_inline int check_watched(__u32 *reason)
 	return WATCH_NONE;
 }
 
+// reaches_ip: family's sockets send over IP. All but AF_INET* do it through a TCP or UDP socket the kernel
+// opens or takes over itself, which no socket hook judges.
+static __always_inline int reaches_ip(short family)
+{
+	switch (family) {
+	case AF_INET:
+	case AF_INET6:
+	case AF_RDS:
+	case AF_TIPC:
+	case AF_RXRPC:
+	case AF_KCM:
+	case AF_SMC:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 static __always_inline int is_socket_guarded(struct socket *sock)
 {
 	if (!sock)
@@ -261,7 +284,6 @@ static __always_inline int is_socket_guarded(struct socket *sock)
 	if (unsafe && *unsafe == 1)
 		return 1; // unsafe: guard all socket families
 
-	// Safe mode: only guard AF_INET and AF_INET6.
 	struct sock *sk;
 	bpf_probe_read_kernel(&sk, sizeof(sk), &sock->sk);
 	if (!sk)
@@ -270,7 +292,7 @@ static __always_inline int is_socket_guarded(struct socket *sock)
 	short family;
 	bpf_probe_read_kernel(&family, sizeof(family),
 			      &sk->__sk_common.skc_family);
-	return (family == AF_INET || family == AF_INET6) ? 1 : 0;
+	return reaches_ip(family);
 }
 
 static __always_inline int should_block(void)

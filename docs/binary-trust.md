@@ -159,7 +159,9 @@ A risky launch still runs, but the process (and its forks; an exec is judged afr
 - loses the binary's updater and writer rights: it can't replace the app's binaries or create a
   reserved name (a new version's binary, `settings.json`), and nothing it creates is admitted as
   updater-made (`op=PLANT` / `op=WRITEBLOCK`);
-- gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr.
+- gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr;
+- can't attach to or read the memory of a process that may hold protected content, not even a clean one of
+  the same program (`DAEMON DENIED  op=PTRACE ... caller=LAUNCH`). Its own crash reporter is refused too.
 
 Fix: start the app without that variable or flag. A process that mapped untrusted code before its
 binary was whitelisted is refused the same way (`op=PRELOADED`), and so is one started before a

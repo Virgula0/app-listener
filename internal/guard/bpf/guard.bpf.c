@@ -3434,8 +3434,8 @@ int guard_task_prctl(unsigned long long *ctx)
 }
 
 // judge_process_access refuses access to a tainted process (one holding guarded content in memory)
-// unless the caller is whitelisted, or only reads metadata and is an inspector. One body for
-// ptrace_access_check and proc_mem_gate: a mem fd's use is judged as a fresh open would be.
+// unless the caller is whitelisted and not code-suspect, or only reads metadata and is an inspector.
+// One body for ptrace_access_check and proc_mem_gate: a mem fd's use is judged as a fresh open would be.
 static __noinline int judge_process_access(struct task_struct *child, __u32 mode, __u32 reason, __u32 type)
 {
 	// Judge the caller by the whitelist of the resource whose content the target holds.
@@ -3490,10 +3490,14 @@ static __noinline int judge_process_access(struct task_struct *child, __u32 mode
 						       &exe_ik.ino));
 
 	__u8 *action = bpf_map_lookup_elem(&guard_exe_actions, &exe_ik);
-	if (!is_allow_action(action))
-		return emit_process_denial(reason, type, child, 0, mode, res);
-
-	return 0;
+	if (is_allow_action(action)) {
+		// As for a file (check_and_emit_args): or a marked process takes the secret from a clean one's memory.
+		__u32 why = *action == GUARD_ALLOW ? code_suspect() : 0;
+		if (!why)
+			return 0;
+		reason |= why << GUARD_REASON_SUSPECT_SHIFT;
+	}
+	return deny_if(emit_process_denial(reason, type, child, 0, mode, res));
 }
 
 // judge_mem_target is judge_process_access for memory; a process's own memory is never refused.
@@ -4212,9 +4216,10 @@ int guard_inode_rename(unsigned long long *ctx)
 }
 
 // guard_refuse_traced marks code-suspect every process running a whitelisted image under a perf event, or
-// a tracer that image's whitelist doesn't admit: attached before the image was whitelisted, it would read all the
-// process reads from then on, through no further hook. Run by userspace between the image's
-// guard_exe_union row, which refuses later attaches, and its first ALLOW row. Writes each marked tgid.
+// a tracer that image's whitelist doesn't admit (a code-suspect one never): attached before the image was
+// whitelisted, it would read all the process reads from then on, through no further hook. Run by
+// userspace between the image's guard_exe_union row, which refuses later attaches, and its first ALLOW
+// row. Writes each marked tgid.
 SEC("iter/task")
 int guard_refuse_traced(struct bpf_iter__task *ctx)
 {
@@ -4232,7 +4237,7 @@ int guard_refuse_traced(struct bpf_iter__task *ctx)
 		return 0;
 	struct task_struct *tracer = BPF_CORE_READ(task, parent);
 	struct res_inode_key tk = {};
-	if (!watched && tracer && get_task_exe_inode(tracer, &tk.ino)) {
+	if (!watched && tracer && !suspect_of(tracer) && get_task_exe_inode(tracer, &tk.ino)) {
 		tk.res_id = *res | (0U - (__u32)exe_refused(tracer, &tk.ino));
 		if (is_allow_action(bpf_map_lookup_elem(&guard_exe_actions, &tk)))
 			return 0;

@@ -9,17 +9,24 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// reloadGateEnv names a file the reload waits for between config validation and guard build, so
-// the integration suite can change the filesystem inside that window deterministically. Compiled
-// only with -tags ci, which release builds never set.
-const reloadGateEnv = "APPLISTENER_TEST_RELOAD_GATE"
+// Each names a file the daemon waits for at one point, so the integration suite can change the
+// filesystem inside that window deterministically. Compiled only with -tags ci, which release builds
+// never set.
+const (
+	reloadGateEnv = "APPLISTENER_TEST_RELOAD_GATE" // between config validation and guard build
+	trustGateEnv  = "APPLISTENER_TEST_TRUST_GATE"  // between the guards' start and the trust apply
+)
 
-func awaitReloadGate() {
-	gate := os.Getenv(reloadGateEnv)
+func awaitReloadGate() { awaitGate(reloadGateEnv, "reload paused before guard build") }
+
+func awaitTrustGate() { awaitGate(trustGateEnv, "trust apply paused") }
+
+func awaitGate(env, what string) {
+	gate := os.Getenv(env)
 	if gate == "" {
 		return
 	}
-	log.Warnf("test: reload paused before guard build")
+	log.Warnf("test: %s", what)
 	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); {
 		if _, err := os.Stat(gate); err == nil {
 			_ = os.Remove(gate)

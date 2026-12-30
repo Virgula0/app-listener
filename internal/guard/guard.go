@@ -60,7 +60,7 @@ type GuardEvent struct {
 	// ConfinedConnectResourceLabel, AgentOnlyResourceLabel); don't attribute it to a watched path.
 	FsGate string
 	// Process names a process-gate denial ("PTRACE", "TRACED_EXEC", "PROC_MEM", "PERF"): no file involved;
-	// Path is "pid=<n> comm=<name>" of the other task. Empty for path-keyed events.
+	// Path is "pid=<n> comm=<name>" of the other task, with the caller's Suspect mark. Empty for path-keyed events.
 	Process string
 	// Scope labels a process-gate denial judged for several resources: MultipleResourceLabel (the
 	// GLOBAL slot) or a taint set's paths, comma-separated. Empty: the receiving guard's own.
@@ -1979,6 +1979,10 @@ func (g *Guard) reanchorRoot(oldKey GuardInodeKey, root *rootHandle) error {
 	if err := g.updateRootKey(root); err != nil {
 		return err
 	}
+	// Again: a trust apply that read the anchor before it moved may have put the row back.
+	if err := releaseRootTrust(g.resID, oldKey); err != nil {
+		return fmt.Errorf("untrusting libraries under the old root of %s: %w", g.path, err)
+	}
 	if delErr := g.objs().GuardInodes.Delete(oldKey); delErr != nil && !errors.Is(delErr, cilium.ErrKeyNotExist) {
 		log.Warnf("guard %s: evicting the stale root inode %+v: %v", g.path, oldKey, delErr)
 	}
@@ -2574,6 +2578,9 @@ func parseGuardEvent(raw []byte) (*GuardEvent, uint32, bool) {
 			// READ = /proc metadata only; ATTACH = memory access.
 			ge.Path += " mode=" + ge.Dest
 			ge.Dest = ""
+		}
+		if ge.Suspect != "" {
+			ge.Path += " caller=" + ge.Suspect // why a whitelisted program was refused
 		}
 	}
 	return ge, be.ResID, true

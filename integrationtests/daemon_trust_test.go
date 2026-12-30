@@ -442,6 +442,62 @@ func (s *IntegrationSuite) TestDaemon_Bypass_ReloadTrustsSwappedRootLibraries() 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
 
+// Bypass: the guards anchor a root by inode, then the trust apply looked it up by path again. An unguarded
+// ancestor exchanged in between made the user's own tree trusted for libraries, at start and at every reload.
+func (s *IntegrationSuite) TestDaemon_Bypass_RootSwappedBeforeTrustApply() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const gate, alt = "/tmp/trust-gate", swapHome + "/.config.alt"
+	s.exec(c, []string{"sh", "-c", "mkdir -p " + swapRoot + " " + alt + "/gh /protected /exploits /etc/app-listener /tmp/w && " +
+		"cp /usr/bin/cp /usr/bin/dash /tmp/w/ && printf '" + swapMarker + "' > " + swapRoot + "/hosts.yml && echo s > /protected/secret"})
+	for _, p := range []string{"/exploits/lib_probe.so", alt + "/gh/evil.so"} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/lib_probe.so"), p, 0o755))
+	}
+	s.exec(c, []string{"sh", "-c", "chown -R 65534:65534 " + swapHome + " && chmod 755 /protected " + swapHome})
+	config := `[watch ` + swapRoot + `]
+need_encryption: false
+/tmp/w/cp
+/tmp/w/dash
+
+[watch /protected]
+need_encryption: false
+/usr/bin/bash`
+	s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat > /etc/app-listener/daemon.conf <<'EOF'\n%s\nEOF", config)})
+	s.confirmConfigBinaries(c)
+	s.exec(c, []string{"sh", "-c", "APPLISTENER_TEST_TRUST_GATE=" + gate +
+		" nohup /app-listener daemon --config /etc/app-listener/daemon.conf --headless > /tmp/daemon.log 2>&1 &"})
+
+	lib := swapRoot + "/evil.so"
+	paused := 0
+	// swapped runs the pending trust apply with the user's tree in place of the guarded one, then puts it back.
+	swapped := func(when, done string) {
+		paused++
+		s.Require().Eventuallyf(func() bool { return strings.Count(s.readDaemonLog(c), "test: trust apply paused") == paused },
+			daemonShutdownTimeout, 100*time.Millisecond, "%s: never reached the gate:\n%s", when, s.readDaemonLog(c))
+		swap := func(from, to string) {
+			code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "sh -c 'cd " + swapHome + " && mv .config " + to +
+				" && mv " + from + " .config' 2>&1"})
+			s.Require().Zerof(code, "fixture: the user moves an unguarded ancestor: %s", out)
+		}
+		swap(".config.alt", ".config.real")
+		s.exec(c, []string{"touch", gate})
+		s.Require().Truef(s.awaitLog(c, done, daemonShutdownTimeout), "%s:\n%s", when, s.readDaemonLog(c))
+		loaded, out := s.preload(c, "/usr/bin/bash", lib)
+		s.Require().Falsef(loaded, "%s: a library in the user's own tree loaded into a whitelisted program: %s\n%s", when, out,
+			s.readDaemonLog(c))
+		swap(".config.real", ".config.alt")
+	}
+	swapped("start", "trust guard: enforcing write-protection")
+	s.awaitDaemonUp(c, config)
+	s.sigDaemon(c, "HUP")
+	swapped("reload", "trust guard: trusted set rebuilt after reload")
+
+	code, out := s.exec(c, []string{"/tmp/w/cp", "/exploits/lib_probe.so", swapRoot + "/good.so"})
+	s.Require().Zerof(code, "control: the root's writer adds a library: %s", out)
+	loaded, out := s.preload(c, "/tmp/w/dash", swapRoot+"/good.so")
+	s.Require().Truef(loaded, "control: a library below the guarded root loads: %s\n%s", out, s.readDaemonLog(c))
+}
+
 // Bypass: a lib_dir root its writer moved aside loses its guard once the sweep re-anchors onto the
 // recreated path, but guard_trusted_dirs kept the old root's inode until the next reload, so a
 // library anyone planted in the moved-aside tree preloaded into the lib_dir's writers.

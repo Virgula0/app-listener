@@ -10,6 +10,9 @@ sudo app-listener network guard -b /usr/bin/curl -e CONNECT,SEND
 sudo app-listener network guard -w /usr/lib/firefox/firefox --auto-infra
 ```
 
+It judges IPv4 and IPv6 sockets, and the families that reach the IP network through a socket of the
+kernel's own: SMC, RxRPC, RDS, TIPC and KCM.
+
 ## Flags
 
 | Flag | Default | Description |
@@ -17,7 +20,7 @@ sudo app-listener network guard -w /usr/lib/firefox/firefox --auto-infra
 | `-b, --blacklist <binary>` | none | Block network ops for these binaries only (exclusive with `-w`) |
 | `-w, --whitelist <binary>` | none | Block network ops for **all** binaries except these (default deny) |
 | `--auto-infra` | `false` | Auto-allow running infrastructure daemons (systemd-resolved, NetworkManager, ...). Without it DNS breaks for everyone in whitelist mode |
-| `--unsafe` | `false` | Also block AF_UNIX (X11, D-Bus, systemd); may break the desktop |
+| `--unsafe` | `false` | Also block AF_UNIX (X11, D-Bus, systemd) and every other family; may break the desktop |
 | `--no-throttle` | `false` | Disable rate limiting (default: 1 event per type, verdict and process name per 250 ms) |
 | `-e, --events <list>` | all | Events to show: `CONNECT,ACCEPT,SEND,RECV,CLOSE,DNS,BIND,LISTEN`. Display only: enforcement covers every operation |
 | `--headless` | `false` | No TUI; log `NETGUARD\|` lines to stderr |

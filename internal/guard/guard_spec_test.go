@@ -98,6 +98,21 @@ func TestParseGuardEventSuspectLabels(t *testing.T) {
 	}
 }
 
+// A process gate keeps its own label; the mark that made it refuse a whitelisted caller goes in the path.
+func TestParseGuardEventSuspectProcessGate(t *testing.T) {
+	be := bpfGuardEvent{Reason: suspectLaunch<<guardReasonSuspectShift | guardReasonPtrace, Blocked: 1, FD: 7}
+	copy(be.Path[:], "app")
+	copy(be.Dest[:], "ATTACH")
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.LittleEndian, be); err != nil {
+		t.Fatal(err)
+	}
+	ev, _, ok := parseGuardEvent(buf.Bytes())
+	if want := "pid=7 comm=app mode=ATTACH caller=LAUNCH"; !ok || ev.Op() != "PTRACE" || ev.Path != want {
+		t.Fatalf("Op=%q Path=%q, want PTRACE %q", ev.Op(), ev.Path, want)
+	}
+}
+
 func TestParseGuardEventFsGateLabels(t *testing.T) {
 	for reason, want := range map[uint32]string{
 		0:                     "",

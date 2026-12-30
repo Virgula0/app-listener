@@ -52,6 +52,30 @@ func (s *IntegrationSuite) launch(c testcontainers.Container, lc launchCase, ver
 	return out
 }
 
+// Bypass: a whitelisted runtime started to run its caller's code is refused the secret, but the ptrace gate judged it by
+// its inode alone: it read the secret out of a clean process of the same program instead.
+func (s *IntegrationSuite) TestDaemon_Bypass_SuspectProcessReachesCleanOne() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const app = "/opt/rt/suspect_attach"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener /opt/rt && printf '" + launchMarker + "' > " + launchSecret})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/suspect_attach"), app, 0o755))
+	s.startDaemon(c, "[watch /protected]\nneed_encryption: false\n"+app)
+
+	_, out := s.exec(c, []string{app, "attack", launchSecret})
+	for _, way := range []string{"OPEN", "CLEAN_CHILD", "VM_READV", "PIDFD_GETFD", "SEIZE"} {
+		s.Require().Containsf(out, way+"|ok", "control: a clean whitelisted process:\n%s", s.readDaemonLog(c))
+	}
+	_, out = s.exec(c, []string{"sh", "-c", "NODE_OPTIONS='--require /tmp/x.js' " + app + " attack " + launchSecret})
+	s.Require().Contains(out, "OPEN|Operation not permitted", "fixture: the marked process is refused the secret itself")
+	s.Require().Contains(out, "CLEAN_CHILD|ok", "fixture: the clean child reads it")
+	s.Require().NotContainsf(out, "STOLEN|", "a marked process read a clean one's memory:\n%s", s.readDaemonLog(c))
+	for _, way := range []string{"VM_READV", "PIDFD_GETFD", "PROC_MEM", "SEIZE"} {
+		s.Require().Containsf(out, way+"|Operation not permitted", "daemon log:\n%s", s.readDaemonLog(c))
+	}
+	s.Require().Regexp(`op=PTRACE .*comm=suspect_attach .*mode=ATTACH caller=LAUNCH`, s.readDaemonLog(c))
+}
+
 // A whitelisted runtime started with env or flags that load its caller's code is that code running
 // as the whitelisted inode: it must neither read, stat nor list the secret nor change the app's code
 // tree, while the same binary started cleanly, or with harmless options, does all of it.
