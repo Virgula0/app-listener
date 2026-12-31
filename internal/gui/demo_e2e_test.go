@@ -4,6 +4,7 @@ package gui
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/Virgula0/app-listener/internal/guard"
@@ -88,6 +90,7 @@ func TestDemoReel(t *testing.T) {
 	demoFiles(t, s, fe, r)
 	demoNetwork(t, s, ne, r)
 	demoProtected(t, s, link, r)
+	demoForensics(t, s, r)
 	demoInstall(s, r)
 }
 
@@ -242,6 +245,41 @@ func demoProtected(t *testing.T, s *shell, link *fakeLink, r *reel) {
 	r.shot(900 * time.Millisecond)
 	v.saveFile()
 	r.shot(2000 * time.Millisecond)
+}
+
+// demoForensics opens the finding of an npm script that read the SSH key and sent it out, then its graph
+// and timeline.
+func demoForensics(t *testing.T, s *shell, r *reel) {
+	t.Helper()
+	link := newForensicsLink()
+	s.startBackend = func() (backendLink, error) { return link, nil }
+	s.show(pageForensics)
+	p := s.forensics
+	r.shot(1200 * time.Millisecond)
+	// Earlier pages leave hidden dialogs in s.dialogs: confirm only the password prompt.
+	stale := maps.Clone(s.dialogs)
+	p.open()
+	for d := range s.dialogs {
+		if _, old := stale[d]; !old {
+			d.(interface{ Confirm() }).Confirm()
+		}
+	}
+	r.shot(1800 * time.Millisecond)
+	p.findings.Select(widget.TableCellID{Row: 0, Col: 0})
+	if p.cur == nil {
+		t.Fatal("no finding loaded")
+	}
+	r.shot(3200 * time.Millisecond)
+	a := p.activity
+	a.tabs.SelectIndex(1)
+	a.graph.flow.fit()
+	r.shot(1200 * time.Millisecond)
+	a.graph.cited.OnTapped()
+	r.shot(2400 * time.Millisecond)
+	a.tabs.SelectIndex(2)
+	a.table.OnSelected(widget.TableCellID{Row: len(a.events) - 1})
+	r.shot(2600 * time.Millisecond)
+	p.end()
 }
 
 // demoInstall runs the wizard's steps to completion.
