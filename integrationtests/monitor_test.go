@@ -47,7 +47,8 @@ func (s *IntegrationSuite) TestMonitorAllEvents() {
 	logBefore = logAfter
 
 	// 4. SYMLINK: create symlink
-	s.exec(c, []string{"ln", "-s", "/watch/renamed.txt", "/watch/link"})
+	// Relative: see TestGuard_Bypass_SymlinkAliasAccess_File.
+	s.exec(c, []string{"ln", "-s", "renamed.txt", "/watch/link"})
 	logAfter = s.waitForEventType(c, logBefore, "SYMLINK", 5*time.Second)
 	logBefore = logAfter
 
@@ -89,7 +90,7 @@ func (s *IntegrationSuite) TestMonitor_MetadataEvents() {
 
 	s.exec(c, []string{"mkdir", "-p", "/watch"})
 	s.exec(c, []string{"sh", "-c", "echo secret > /watch/file.txt"})
-	s.exec(c, []string{"ln", "-s", "/watch/file.txt", "/watch/link"})
+	s.exec(c, []string{"ln", "-s", "file.txt", "/watch/link"})
 
 	for _, bin := range []string{"truncate", "chmod", "chown", "utimes", "setxattr", "mknod", "statp", "statonly"} {
 		hostPath := absPath(fmt.Sprintf("./exploits/%s", bin))
@@ -486,28 +487,21 @@ func (s *IntegrationSuite) TestMonitor_SeparateMounts() {
 func (s *IntegrationSuite) waitForMonitorStd(c testcontainers.Container, needle string, timeout time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		_, out := s.exec(c, []string{"sh", "-c", "cat " + monitorLogPath + " 2>/dev/null || true"})
+		_, out := s.exec(c, []string{"sh", "-c", "cat " + s.monitorLogPath + " 2>/dev/null || true"})
 		if strings.Contains(out, needle) {
 			return out, true
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	_, out := s.exec(c, []string{"sh", "-c", "cat " + monitorLogPath + " 2>/dev/null || true"})
+	_, out := s.exec(c, []string{"sh", "-c", "cat " + s.monitorLogPath + " 2>/dev/null || true"})
 	return out, false
 }
 
-// Monitor-process state for the pooled container (see guard helpers for the
-// PID-scoped lifecycle rationale).
-var (
-	monitorPID     int
-	monitorLogPath string
-)
-
 func (s *IntegrationSuite) startMonitorStd(c testcontainers.Container, watchDir string, extraFlags ...string) {
 	flags := strings.Join(extraFlags, " ")
-	monitorLogPath = fmt.Sprintf("/tmp/monitor-%d.log", time.Now().UnixNano())
-	cmd := fmt.Sprintf("nohup /app-listener monitor %s --headless %s > %s 2>&1 &", watchDir, flags, monitorLogPath)
-	monitorPID = s.capturePID(c, cmd)
+	s.monitorLogPath = fmt.Sprintf("/tmp/monitor-%d.log", time.Now().UnixNano())
+	cmd := fmt.Sprintf("nohup /app-listener monitor %s --headless %s > %s 2>&1 &", watchDir, flags, s.monitorLogPath)
+	s.monitorPID = s.capturePID(c, cmd)
 
 	_, ok := s.waitForMonitorStd(c, "monitor started", 15*time.Second)
 	s.Require().True(ok, "monitor should become ready (waiting for 'monitor started')")
@@ -515,18 +509,18 @@ func (s *IntegrationSuite) startMonitorStd(c testcontainers.Container, watchDir 
 	// Readiness = the polled "monitor started" marker + the captured PID
 	// being alive; probes attach before the marker is printed.
 	code, out := s.exec(c, []string{"sh", "-c",
-		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", monitorPID)})
+		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", s.monitorPID)})
 	s.Require().Equalf(0, code, "monitor process not running after start: %s", out)
 }
 
 func (s *IntegrationSuite) stopMonitor(c testcontainers.Container) {
-	if monitorPID != 0 {
-		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", monitorPID)})
-		if !s.awaitGone(c, monitorPID, 3*time.Second) {
+	if s.monitorPID != 0 {
+		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", s.monitorPID)})
+		if !s.awaitGone(c, s.monitorPID, 3*time.Second) {
 			s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener monitor' || true"})
-			s.awaitGone(c, monitorPID, 3*time.Second)
+			s.awaitGone(c, s.monitorPID, 3*time.Second)
 		}
-		monitorPID = 0
+		s.monitorPID = 0
 	} else {
 		s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener' || true"})
 	}
@@ -543,212 +537,61 @@ func (s *IntegrationSuite) stopMonitor(c testcontainers.Container) {
 	s.Require().Fail("monitor cleanup", "stray app-listener processes survived stopMonitor")
 }
 
-// ---------------------------------------------------------------
-// Exploit tests — verify that the monitor captures events from
-// various syscall-based I/O paths (splice, sendfile, mmap, ...)
-// ---------------------------------------------------------------
-
-type exploitTest struct {
-	name           string
-	binary         string
-	args           []string
-	requiresRoot   bool
-	kernelOptional bool
-	events         []string
-	setupFile      bool
-}
-
-var exploitTests = []exploitTest{
-	{
-		name:   "pread64",
-		binary: "pread64",
-		events: []string{"OPEN", "READ"},
-	},
-	{
-		name:   "readv",
-		binary: "readv",
-		events: []string{"OPEN", "READ"},
-	},
-	{
-		name:   "sendfile",
-		binary: "sendfile",
-		events: []string{"OPEN", "READ"},
-	},
-	{
-		name:           "splice",
-		binary:         "splice",
-		events:         []string{"OPEN", "READ"},
-		kernelOptional: true,
-	},
-	{
-		name:   "copy_file_range",
-		binary: "copy_file_range",
-		events: []string{"OPEN", "READ"},
-	},
-	{
-		name:   "mmap",
-		binary: "mmap",
-		events: []string{"OPEN", "MMAP"},
-	},
-	{
-		name:      "execve",
-		binary:    "execve",
-		events:    []string{"OPEN"},
-		setupFile: true,
-	},
-	{
-		name:           "io_uring",
-		binary:         "io_uring",
-		events:         []string{"OPEN", "READ"},
-		kernelOptional: true,
-	},
-	{
-		name:         "open_by_handle_at",
-		binary:       "open_by_handle_at",
-		events:       []string{"OPEN", "READ"},
-		requiresRoot: true,
-	},
-}
-
-func (s *IntegrationSuite) runExploitExpect(c testcontainers.Container, et exploitTest, testFilePath string, oldLog string) ([]string, bool) {
-	exploitHostPath := absPath(fmt.Sprintf("./exploits/%s", et.binary))
-	err := c.CopyFileToContainer(s.ctx, exploitHostPath, fmt.Sprintf("/exploits/%s", et.binary), 0755)
-	if !s.NoError(err, "copy exploit binary") {
-		return nil, false
+// The monitor sees I/O whatever syscall does it. One monitor for all: each program gets its own file,
+// written before the monitor starts, so an event naming it is that program's.
+func (s *IntegrationSuite) TestExploit_SyscallPaths() {
+	cases := []struct {
+		name     string
+		events   []string
+		optional bool // skipped where this kernel refuses its setup, before it opens the file
+	}{
+		{"pread64", []string{"OPEN", "READ"}, false},
+		{"readv", []string{"OPEN", "READ"}, false},
+		{"sendfile", []string{"OPEN", "READ"}, false},
+		{"splice", []string{"OPEN", "READ"}, false},
+		{"copy_file_range", []string{"OPEN", "READ"}, false},
+		{"mmap", []string{"OPEN", "MMAP"}, false},
+		{"execve", []string{"OPEN"}, false},
+		// io_read -> f_op->read_iter skips vfs_read: only the io_read/io_write probes see it.
+		{"io_uring", []string{"OPEN", "READ"}, true},
 	}
-
-	args := []string{fmt.Sprintf("/exploits/%s", et.binary)}
-	if et.name == "execve" {
-		s.exec(c, []string{"sh", "-c", "echo '#!/bin/sh\necho executed' > /watch/.exec_target && chmod +x /watch/.exec_target"})
-		args = append(args, "/watch/.exec_target")
-	} else {
-		args = append(args, testFilePath)
-	}
-
-	code, out := s.exec(c, args)
-	if et.requiresRoot {
-		if code != 0 {
-			s.T().Logf("exploit %s exited with %d (may require root): %s", et.name, code, out)
-			return nil, false
-		}
-	} else {
-		s.Require().Equalf(0, code, "exploit %s should succeed:\n%s", et.name, out)
-	}
-
-	time.Sleep(2 * time.Second)
-
-	newLog := s.readMonitorLog(c)
-	deltaEvents := newEventTypes(oldLog, newLog)
-
-	eventSet := make(map[string]bool, len(deltaEvents))
-	for _, e := range deltaEvents {
-		eventSet[e] = true
-	}
-	var found []string
-	for _, evt := range et.events {
-		if eventSet[evt] {
-			found = append(found, evt)
-		}
-	}
-
-	s.T().Logf("exploit %s: expected %v, found %v (delta events: %v)", et.name, et.events, found, deltaEvents)
-	return found, len(found) == len(et.events)
-}
-
-func (s *IntegrationSuite) exploitSingle(name string) {
-	var et *exploitTest
-	for i := range exploitTests {
-		if exploitTests[i].name == name {
-			et = &exploitTests[i]
-			break
-		}
-	}
-	s.Require().NotNil(et, "unknown exploit %s", name)
-
 	c := s.monitorContainer()
-	// pooled: terminated at suite end
-
-	s.exec(c, []string{"mkdir", "-p", "/watch", "/exploits"})
-	testFilePath := "/watch/test_file.txt"
-	s.exec(c, []string{"sh", "-c", fmt.Sprintf("echo 'test data' > %s", testFilePath)})
-
-	s.startMonitorStd(c, "/watch")
-	logBefore := s.readMonitorLog(c)
-	found, allOk := s.runExploitExpect(c, *et, testFilePath, logBefore)
-	if !allOk && et.kernelOptional {
-		s.T().Skipf("%s: kernel may not support this probe: expected %v, got %v", name, et.events, found)
+	target := func(name string) string { return "/watch/" + name + ".target" }
+	for _, tc := range cases {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/"+tc.name), "/exploits/"+tc.name, 0o755))
+		code, out := s.exec(c, []string{"sh", "-c", "printf '#!/bin/sh\necho executed\n' > " + target(tc.name) +
+			" && chmod +x " + target(tc.name)})
+		s.Require().Equalf(0, code, "setup: %s", out)
 	}
-	s.Require().True(len(found) == len(et.events),
-		"%s: expected events %v, got %v", name, et.events, found)
+	s.startMonitorStd(c, "/watch")
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			code, out := s.exec(c, []string{"/exploits/" + tc.name, target(tc.name)})
+			missing := tc.events
+			for dl := time.Now().Add(5 * time.Second); len(missing) > 0 && time.Now().Before(dl); time.Sleep(200 * time.Millisecond) {
+				missing = slices.DeleteFunc(slices.Clone(missing), func(event string) bool {
+					return monitorSaw(s.readMonitorLog(c), event, target(tc.name))
+				})
+			}
+			if tc.optional && code != 0 && slices.Contains(missing, "OPEN") {
+				s.T().Skipf("%s is unavailable on this kernel (exit %d): %s", tc.name, code, out)
+			}
+			s.Require().Equalf(0, code, "%s should succeed: %s", tc.name, out)
+			s.Require().Emptyf(missing, "%s: events never reported\n%s", tc.name, s.readMonitorLog(c))
+		})
+	}
 	s.stopMonitor(c)
 }
 
-func (s *IntegrationSuite) TestExploit_pread64()         { s.exploitSingle("pread64") }
-func (s *IntegrationSuite) TestExploit_readv()           { s.exploitSingle("readv") }
-func (s *IntegrationSuite) TestExploit_sendfile()        { s.exploitSingle("sendfile") }
-func (s *IntegrationSuite) TestExploit_splice()          { s.exploitSingle("splice") }
-func (s *IntegrationSuite) TestExploit_mmap()            { s.exploitSingle("mmap") }
-func (s *IntegrationSuite) TestExploit_copy_file_range() { s.exploitSingle("copy_file_range") }
-
-func (s *IntegrationSuite) TestExploit_execve() {
-	et := exploitTests[6]
-
-	c := s.monitorContainer()
-	// pooled: terminated at suite end
-
-	s.exec(c, []string{"mkdir", "-p", "/watch", "/exploits"})
-	s.exec(c, []string{"sh", "-c", "echo '#!/bin/sh\necho executed' > /watch/.exec_target"})
-	s.exec(c, []string{"chmod", "+x", "/watch/.exec_target"})
-
-	s.startMonitorStd(c, "/watch")
-	logBefore := s.readMonitorLog(c)
-	found, _ := s.runExploitExpect(c, et, "/watch/.exec_target", logBefore)
-	s.Require().True(len(found) == len(et.events),
-		"execve: expected events %v, got %v", et.events, found)
-	s.stopMonitor(c)
-}
-
-// The monitor must see an io_uring READV, not just the preceding open(). io_uring's path (io_read
-// -> call_read_iter -> f_op->read_iter) skips vfs_read/vfs_readv/vfs_iter_read, so before the
-// io_read/io_write kprobes the READ was invisible and this could only skip. Still skips where
-// io_uring is unavailable (io_uring_setup fails, so not even OPEN lands).
-func (s *IntegrationSuite) TestExploit_io_uring() {
-	et := exploitTests[7]
-
-	c := s.monitorContainer()
-	// pooled: terminated at suite end
-
-	s.exec(c, []string{"mkdir", "-p", "/watch", "/exploits"})
-	testFilePath := "/watch/test_file.txt"
-	s.exec(c, []string{"sh", "-c", fmt.Sprintf("echo 'test data' > %s", testFilePath)})
-
-	s.startMonitorStd(c, "/watch")
-	logBefore := s.readMonitorLog(c)
-
-	exploitHostPath := absPath("./exploits/" + et.binary)
-	s.Require().NoError(
-		c.CopyFileToContainer(s.ctx, exploitHostPath, "/exploits/"+et.binary, 0755),
-		"copy io_uring exploit binary")
-
-	code, out := s.exec(c, []string{"/exploits/" + et.binary, testFilePath})
-
-	time.Sleep(2 * time.Second)
-	deltaEvents := newEventTypes(logBefore, s.readMonitorLog(c))
-	eventSet := make(map[string]bool, len(deltaEvents))
-	for _, e := range deltaEvents {
-		eventSet[e] = true
+// monitorSaw: the log has an event of that type naming path.
+func monitorSaw(log, event, path string) bool {
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.Contains(line, "EVENT|"+event+"|") && strings.Contains(line, path) {
+			return true
+		}
 	}
-
-	if code != 0 && !eventSet["OPEN"] {
-		s.T().Skipf("io_uring unavailable on this kernel (setup failed, exit %d): %s", code, out)
-	}
-	s.Require().Equalf(0, code, "io_uring exploit should succeed:\n%s", out)
-
-	for _, evt := range et.events {
-		s.Require().Truef(eventSet[evt],
-			"io_uring: expected %v, got %v (delta %v)", et.events, evt, deltaEvents)
-	}
-	s.stopMonitor(c)
+	return false
 }
 
 // The monitor must see an open (and read) via open_by_handle_at(2). /watch is tmpfs: the
@@ -757,8 +600,6 @@ func (s *IntegrationSuite) TestExploit_io_uring() {
 // the kprobe dentry walk at the mount root, so events carry the mount-relative path
 // (/test_file.txt), caught only by the single-file suffix match.
 func (s *IntegrationSuite) TestExploit_open_by_handle_at() {
-	et := exploitTests[8]
-
 	c := s.monitorContainer()
 	// pooled: terminated at suite end
 
@@ -773,12 +614,12 @@ func (s *IntegrationSuite) TestExploit_open_by_handle_at() {
 	s.startMonitorStd(c, testFilePath)
 	logBefore := s.readMonitorLog(c)
 
-	exploitHostPath := absPath("./exploits/" + et.binary)
+	exploitHostPath := absPath("./exploits/open_by_handle_at")
 	s.Require().NoError(
-		c.CopyFileToContainer(s.ctx, exploitHostPath, "/exploits/"+et.binary, 0755),
+		c.CopyFileToContainer(s.ctx, exploitHostPath, "/exploits/open_by_handle_at", 0755),
 		"copy open_by_handle_at exploit binary")
 
-	code, out = s.exec(c, []string{"/exploits/" + et.binary, testFilePath})
+	code, out = s.exec(c, []string{"/exploits/open_by_handle_at", testFilePath})
 	s.Require().Equalf(0, code, "open_by_handle_at exploit should succeed:\n%s", out)
 
 	time.Sleep(2 * time.Second)
@@ -787,9 +628,10 @@ func (s *IntegrationSuite) TestExploit_open_by_handle_at() {
 	for _, e := range deltaEvents {
 		eventSet[e] = true
 	}
-	for _, evt := range et.events {
+	want := []string{"OPEN", "READ"}
+	for _, evt := range want {
 		s.Require().Truef(eventSet[evt],
-			"open_by_handle_at: expected %v, got %v (delta %v)", et.events, evt, deltaEvents)
+			"open_by_handle_at: expected %v, missing %s (delta %v)", want, evt, deltaEvents)
 	}
 	s.stopMonitor(c)
 }

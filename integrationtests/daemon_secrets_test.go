@@ -12,7 +12,28 @@ const (
 	secretScope = "/run/app-listener/secret-scopes/gh"
 	secretRelay = "/run/app-listener/secret-relay"
 	keyringDir  = "/run/user/1000/keyring"
+
+	// Only the keyring dials the relay; the apps use the user bus. A restart waits out the old one: the
+	// gate refuses a second keyring connection while the first session lives.
+	keyring = "while pgrep -u 1000 gnome-keyring >/dev/null; do sleep 0.1; done; sleep 1; " +
+		"(echo -n hunter2 | DBUS_SESSION_BUS_ADDRESS=unix:path=" + secretRelay + "/1000.bus " +
+		"nohup gnome-keyring-daemon --foreground --unlock --components=pkcs11,secrets " +
+		"--control-directory=" + keyringDir + " >/tmp/gk.log 2>&1 &); "
 )
+
+// startSessionBus runs uid 1000's session bus and returns what runs a command as that user, on it.
+func (s *IntegrationSuite) startSessionBus(c testcontainers.Container) func(env, cmd string) (int, string) {
+	user := func(env, cmd string) (int, string) {
+		return s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c",
+			"export HOME=$(getent passwd 1000 | cut -d: -f6) XDG_RUNTIME_DIR=/run/user/1000 " +
+				"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus " + env + "; " + cmd})
+	}
+	code, out := user("", "(nohup dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --nofork "+
+		">/tmp/bus.log 2>&1 &) && for i in $(seq 50); do [ -S /run/user/1000/bus ] && exit 0; sleep 0.1; done; "+
+		"cat /tmp/bus.log; exit 1")
+	s.Require().Equalf(0, code, "session bus: %s", out)
+	return user
+}
 
 // A [secret gh] scope: gnome-keyring reaches the user bus only through the daemon's relay, and every
 // call touching a gh item needs a caller the scope admits, attested by the pidfd the bus took at
@@ -24,9 +45,7 @@ func (s *IntegrationSuite) TestDaemon_SecretService() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v gnome-keyring-daemon >/dev/null 2>&1 || " +
-		"(timeout 120 apt-get update -qq && DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq " +
-		"--no-install-recommends dbus-daemon gnome-keyring gnome-keyring-pkcs11 opensc >/dev/null)"})
+	code, out := s.aptInstall(c, "gnome-keyring-daemon", "dbus-daemon", "gnome-keyring", "gnome-keyring-pkcs11", "opensc")
 	if code != 0 {
 		s.T().Skipf("gnome-keyring unavailable: %s", out)
 	}
@@ -58,21 +77,7 @@ func (s *IntegrationSuite) TestDaemon_SecretService() {
 	code, out = s.exec(c, []string{"grep", "-c", " " + secretRelay + "/1000.bus$", "/proc/net/unix"})
 	s.Require().Equalf(0, code, "relay socket not bound: %s\n%s", out, s.readDaemonLog(c))
 
-	user := func(env, cmd string) (int, string) {
-		return s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c",
-			"export HOME=$(getent passwd 1000 | cut -d: -f6) XDG_RUNTIME_DIR=/run/user/1000 " +
-				"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus " + env + "; " + cmd})
-	}
-	code, out = user("", "(nohup dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --nofork "+
-		">/tmp/bus.log 2>&1 &) && for i in $(seq 50); do [ -S /run/user/1000/bus ] && exit 0; sleep 0.1; done; "+
-		"cat /tmp/bus.log; exit 1")
-	s.Require().Equalf(0, code, "session bus: %s", out)
-	// Only the keyring dials the relay; the apps use the user bus. A restart waits out the old one: the
-	// gate refuses a second keyring connection while the first session lives.
-	const keyring = "while pgrep -u 1000 gnome-keyring >/dev/null; do sleep 0.1; done; sleep 1; " +
-		"(echo -n hunter2 | DBUS_SESSION_BUS_ADDRESS=unix:path=" + secretRelay + "/1000.bus " +
-		"nohup gnome-keyring-daemon --foreground --unlock --components=pkcs11,secrets " +
-		"--control-directory=" + keyringDir + " >/tmp/gk.log 2>&1 &); "
+	user := s.startSessionBus(c)
 	code, out = user("", keyring+
 		"for i in $(seq 100); do /exploits/secret_probe_ok store service gh:github.com "+ghToken+
 		" >/tmp/store.log 2>&1 && exit 0; sleep 0.2; done; cat /tmp/store.log /tmp/gk.log; exit 1")

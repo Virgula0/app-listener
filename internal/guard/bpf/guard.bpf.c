@@ -4,6 +4,7 @@
 #include <bpf/bpf_endian.h>
 #include <errno.h>
 #include "inode_dev.h"
+#include "verdict.h"
 
 #define MAX_PATH 256
 // VFS access-mask bits for bpf_lsm_file_permission. This kernel (7.0-hardened)
@@ -40,7 +41,7 @@
 
 // guard_config[0] modes: 0/1 = blacklist/whitelist. GUARD_MODE_READONLY (2): every process may
 // READ, only whitelisted binaries may modify (write, truncate, rename, unlink, chmod, mkdir, mknod,
-// xattr, writable mmap). A mount over one passes (see guard_sb_mount). For /etc/app-listener
+// xattr, writable mmap). A mount over one passes (see judge_mount). For /etc/app-listener
 // (world-readable daemon.conf) and lib_dirs.
 #define GUARD_MODE_BLACKLIST 0
 #define GUARD_MODE_WHITELIST 1
@@ -70,6 +71,9 @@
 #define GUARD_REASON_COREDUMP 10
 // A HELPER_CONFINED exe's connect (any family), addressed send, or send on a non-AF_UNIX socket.
 #define GUARD_REASON_OFFLINE 11
+// A perf event reaching a protected process's stack or registers (guard_perf_event_alloc), or the exec of
+// a whitelisted image in a process one watches. `path`/`fd` = the process; none for a CPU-wide event.
+#define GUARD_REASON_PERF 12
 // Bits 8-15: the trust_code_suspect mark (SUSPECT_*) behind a whitelist denial, logged as PRELOADED /
 // LAUNCH: an LSM chain stops at the first denial, so when the guard runs first the trust object's
 // report never does. Its own byte keeps a gate's label (RAW_DEVICE, BTRFS_IOCTL) in bits 0-7.
@@ -116,8 +120,8 @@ struct inode_key {
 	__u64 ino;
 };
 
+#include "env_dial.h" // before proc_state.h, which carries its rows across fork
 #include "exe_supersede.h"
-#include "env_dial.h"
 
 // One attached program set serves every guarded resource: each resource owns a slot in
 // guard_res_config and is identified by its res_id, resolved from the accessed inode. Attaching
@@ -190,6 +194,16 @@ struct {
 	__type(value, struct inode_key);
 } guard_root_moved SEC(".maps");
 
+// guard_root_next: the file an allowed rename put in a single-file root's place (an atomic save), the
+// root too until userspace re-anchors on it. If the rename then fails both stay guarded. Not a
+// res_config field, for guard_quiet_allow's reason.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, GUARD_MAX_RES);
+	__type(key, __u32);  // res_id
+	__type(value, struct inode_key);
+} guard_root_next SEC(".maps");
+
 // Per-resource maps are keyed by (res_id, inode): a binary whitelisted for one resource must not
 // inherit that allow on another.
 struct res_inode_key {
@@ -207,6 +221,43 @@ struct {
 	__type(key, struct inode_key);
 	__type(value, __u32);  // res_id
 } guard_inodes SEC(".maps");
+
+// guard_left_behind: files a guarded tree gave up a name of (deleted, replaced) while they had others,
+// and the resource it was. What is left may be a name outside, which neither the link count nor a
+// guard_inodes row (ReconcileInodes) tells any more. A single-file root always: its row goes to its
+// successor, and a descriptor on the old file leaves no trace here. Written before the name goes; dropped with the inode.
+// restored: put back by userspace from an earlier run, during which the number may have been reused: it
+// holds only for the generation recorded. One of this run needs no such check, and not every filesystem
+// keeps i_generation.
+struct left_mark {
+	__u32 res_id;
+	__u32 gen;
+	__u32 restored;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 65536);
+	__type(key, struct inode_key);
+	__type(value, struct left_mark);
+} guard_left_behind SEC(".maps");
+
+// guard_left_seq: counts the kernel's changes to guard_left_behind, so userspace saves it only then.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} guard_left_seq SEC(".maps");
+
+static __noinline int left_changed(void)
+{
+	__u32 zero = 0;
+	__u64 *seq = bpf_map_lookup_elem(&guard_left_seq, &zero);
+	if (seq)
+		__sync_fetch_and_add(seq, 1);
+	return 0;
+}
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -235,14 +286,6 @@ struct {
 	__type(value, __u32);
 } guard_path SEC(".maps");
 
-// Zero-padded prefix of a symlink target, built one byte at a time as a guard_path key.
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
-	__type(value, char[MAX_PATH]);
-} path_key_buf SEC(".maps");
-
 // guard_taint_members: (taint set, member) rows, the member a resource or a smaller taint set.
 // Lets mark_tainted keep a set when a process gains content the set already covers.
 struct taint_member_key {
@@ -268,7 +311,8 @@ struct {
 
 // Union of every resource's whitelist: which resource allows this binary at all, or
 // GUARD_RES_GLOBAL when several do. bprm_committed_creds needs "whitelisted anywhere" to taint an
-// exec'd image, and scanning all resources per exec is not affordable in-kernel.
+// exec'd image, and scanning all resources per exec is not affordable in-kernel. Shared with
+// guard_trust.bpf.c: a trusted binary with no row isn't admitted yet (unadmitted_image).
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
@@ -305,10 +349,11 @@ struct {
 
 // Degradation counters: observability only, never consulted by a decision.
 //   [0] guard_inodes full: runtime discovery dropped an add (falls back to the ancestor walk)
-//   [1] guard_tainted_pids full: a taint stamp was lost (future ptrace/process_vm_readv on it isn't denied)
+//   [1] guard_tainted_pids full: a taint stamp was lost (from then on every process of a whitelisted exe is judged as tainted)
+//   [2] guard_left_behind full: a delete or replacement of a file with other names was refused
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 2);
+	__uint(max_entries, 3);
 	__type(key, __u32);
 	__type(value, __u64);
 } guard_degrade SEC(".maps");
@@ -329,18 +374,24 @@ static __always_inline void count_degrade(__u32 slot)
 // /proc/<pid>/mem against them are blocked unless the caller is whitelisted.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 4096);
-	__type(key, __u32);    // PID (TGID) of the tainted process
-	__type(value, __u32);  // res_id (or taint set) whose content it holds: the ptrace check
+	__uint(max_entries, 65536);
+	__type(key, struct proc_key);
+	__type(value, __u64);  // res_id (or taint set) whose content it holds: the ptrace check
 	                       // applies that slot's whitelist, as the per-resource guards did
 } guard_tainted_pids SEC(".maps");
+
+#define NAME_CHUNK 64 // a longer name is cut in a logged path
+struct path_scratch {
+	__u32 pos;
+	char buf[MAX_PATH + NAME_CHUNK]; // room for a name read at the last masked offset
+};
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, __u32);
-	__type(value, char[MAX_PATH]);
-} tmp_buf SEC(".maps"); // only used by guard_path_symlink for oldname_buf
+	__type(value, struct path_scratch);
+} tmp_buf SEC(".maps"); // fill_path: a preempting event can garble a logged path, no decision
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -395,13 +446,9 @@ static __noinline __u64 exe_tag_bits(struct task_struct *task, struct inode_key 
 	if (!bpf_map_lookup_elem(&guard_multicall, exe))
 		return 0;
 	__u64 tag = MC_TAG_NONE;
-	__u32 tgid = 0;
-	if (task) {
-		bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-		struct exec_stamp *st = bpf_map_lookup_elem(&exe_stamps, &tgid);
-		if (st && st->tag && st->start == leader_start(task))
-			tag = st->tag;
-	}
+	struct exec_stamp st = {};
+	if (task && stamp_of(task, &st) && st.tag)
+		tag = st.tag;
 	return tag << MC_TAG_SHIFT;
 }
 
@@ -472,6 +519,15 @@ static __always_inline struct res_config *res_cfg(__u32 res_id)
 	return cfg;
 }
 
+// guard_rows_left: per resource, how often an allowed operation took something out of the tree and may have
+// left rows behind (rows_left). SweepInodes then runs ReconcileInodes: a row denies wherever its file is.
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, GUARD_MAX_RES);
+	__type(key, __u32);
+	__type(value, __u64);
+} guard_rows_left SEC(".maps");
+
 // inode_key_of fills the (dev, ino) identity of an inode.
 static __always_inline int inode_key_of(struct inode *inode, struct inode_key *ikey)
 {
@@ -495,6 +551,22 @@ static __always_inline int read_inode_guard(struct inode *inode, __u32 *out_res)
 		return 0;
 	*out_res = *found;
 	return 1;
+}
+
+static __always_inline struct inode *dentry_inode(struct dentry *d)
+{
+	struct inode *i = NULL;
+	if (d)
+		bpf_probe_read_kernel(&i, sizeof(i), &d->d_inode);
+	return i;
+}
+
+static __always_inline struct dentry *dentry_dir(struct dentry *d)
+{
+	struct dentry *parent = NULL;
+	if (d)
+		bpf_probe_read_kernel(&parent, sizeof(parent), &d->d_parent);
+	return parent;
 }
 
 static __always_inline struct inode *get_inode_from_path(void *ctx_path)
@@ -563,8 +635,9 @@ static __always_inline int event_is_read_class(__u32 type, bool write_intent)
 // Each step (advance to parent, test guard membership and watch-root reachability) is written
 // inline in the loop, not as a helper: a ref-parameter helper plus per-iteration early exits kept
 // the loop head from converging and blew the 1M-insn verifier budget even at 16 steps.
-static __always_inline int guarded_ancestor_within_limit(struct dentry *parent, __u32 *out_res,
-							 int bound)
+//
+// below: parent is really the file, one step below where depth counts from.
+static __always_inline int guarded_ancestor_from(struct dentry *parent, int below, __u32 *out_res, int bound)
 {
 	if (!parent)
 		return 0;
@@ -622,7 +695,7 @@ static __always_inline int guarded_ancestor_within_limit(struct dentry *parent, 
 		if (read_inode_guard(anc_inode, &anc_res)) {
 			if (!found_guarded)
 				near_res = anc_res;
-			farthest_steps = i + 1;
+			farthest_steps = i + 1 - below;
 			found_guarded = true;
 			found_res = anc_res;
 			bpf_probe_read_kernel(&farthest_ino, sizeof(farthest_ino), &anc_inode->i_ino);
@@ -663,6 +736,11 @@ static __always_inline int guarded_ancestor_within_limit(struct dentry *parent, 
 	return 1;
 }
 
+static __always_inline int guarded_ancestor_within_limit(struct dentry *parent, __u32 *out_res, int bound)
+{
+	return guarded_ancestor_from(parent, 0, out_res, bound);
+}
+
 // Checks the file's own inode and its parent directory's.
 #define S_IFMT  00170000
 #define S_IFBLK 0060000
@@ -692,13 +770,22 @@ static __always_inline int is_guarded_block_device(struct inode *inode)
 	return val != NULL;
 }
 
+static __noinline int is_root_next(__u32 res, struct inode_key *k)
+{
+	struct inode_key *next = bpf_map_lookup_elem(&guard_root_next, &res);
+	return k && next && next->ino && next->ino == k->ino && next->dev == k->dev;
+}
+
 // inode_is_watch_root: is this inode the watch root of the resource that owns it? Every root is
 // registered in guard_inodes carrying its own inode number as root_ino, so the map hit decides it
 // without a dentry walk (the same equality root_in_chain treats as decisive). Used by path_rename
 // to deny clobbering the watch root, which the destination-parent check can't see for a
-// single-file watch (its parent isn't in guard_inodes).
-static __always_inline int inode_is_watch_root(struct inode *inode, __u32 *out_res)
+// single-file watch (its parent isn't in guard_inodes). Out of line: its key would take
+// path_rename's frame past the 512-byte stack.
+static __noinline int inode_is_watch_root(struct inode *inode, __u32 *out_res)
 {
+	if (!out_res)
+		return 0;
 	struct inode_key ikey = {};
 	if (!inode_key_of(inode, &ikey))
 		return 0;
@@ -707,12 +794,14 @@ static __always_inline int inode_is_watch_root(struct inode *inode, __u32 *out_r
 	if (!val)
 		return 0;
 
-	struct res_config *cfg = res_cfg(*val);
-	if (!cfg || cfg->root_dev != ikey.dev || cfg->root_ino != ikey.ino)
+	__u32 res = *val;
+	struct res_config *cfg = res_cfg(res);
+	if (!cfg)
+		return 0;
+	if ((cfg->root_dev != ikey.dev || cfg->root_ino != ikey.ino) && !is_root_next(res, &ikey))
 		return 0;
 
-	if (out_res)
-		*out_res = *val;
+	*out_res = res;
 	return 1;
 }
 
@@ -744,25 +833,117 @@ static __noinline __u32 taint_merge(__u32 cur, __u32 res)
 	return GUARD_RES_GLOBAL;
 }
 
-// Mark the current process tainted (it holds guarded content in memory): non-whitelisted
-// ptrace/process_vm_readv against it is blocked, judged by the whitelist of the resource (or taint
-// set) the content came from.
-static __always_inline void mark_tainted(__u32 res_id)
-{
-	__u32 pid = bpf_get_current_pid_tgid() >> 32;
+struct mm_struct___owner {
+	struct task_struct *owner; // CONFIG_MEMCG
+} __attribute__((preserve_access_index));
 
-	__u32 *cur = bpf_map_lookup_elem(&guard_tainted_pids, &pid);
-	__u32 val = res_id;
+// mm_owner: the process task's memory belongs to: for a CLONE_VM child, the one it shares it with.
+static __always_inline struct task_struct *mm_owner(struct task_struct *task)
+{
+	struct mm_struct___owner *mm = (void *)BPF_CORE_READ(task, mm);
+	if (!mm || !bpf_core_field_exists(mm->owner))
+		return NULL;
+	return BPF_CORE_READ(mm, owner);
+}
+
+// taint_add merges res into k's taint. Threads and CLONE_VM children taint at once: each swap applies
+// to the value it was computed from. Nonzero: not recorded.
+static __noinline int taint_add(struct proc_key *k, __u32 res)
+{
+	__u64 first = res;
+	if (!bpf_map_update_elem(&guard_tainted_pids, k, &first, BPF_NOEXIST))
+		return 0;
+	__u64 *cur = bpf_map_lookup_elem(&guard_tainted_pids, k);
+	if (!cur) {
+		count_degrade(1);
+		return -1;
+	}
+	for (int i = 0; i < 3; i++) {
+		__u32 c = *cur;
+		__u32 v = c == res ? c : taint_merge(c, res);
+		if (v == c || __sync_val_compare_and_swap(cur, c, v) == c)
+			return 0;
+	}
+	*cur = GUARD_RES_GLOBAL; // covers whatever the others wrote
+	return 0;
+}
+
+// pend_taint: the taint a fork snapshot gives. Another thread may have read a secret between the
+// snapshot and the copy of the memory, so the parent's row counts too; a parent gone, or running
+// another image, can't tell any more: GLOBAL.
+static __noinline __u32 pend_taint(struct stamp_pend *p)
+{
+	__u32 res = p->taint ? p->taint - 1 : GUARD_RES_NONE;
+	struct proc_key pk = p->parent;
+	__u64 *cur = bpf_map_lookup_elem(&guard_tainted_pids, &pk);
 	if (cur) {
 		__u32 c = *cur;
-		if (c == res_id)
-			return;
-		val = taint_merge(c, res_id);
-		if (val == c)
-			return;
+		return res == GUARD_RES_NONE || res == c ? c : taint_merge(res, c);
 	}
-	if (bpf_map_update_elem(&guard_tainted_pids, &pid, &val, BPF_ANY))
-		count_degrade(1);
+	if (res != GUARD_RES_NONE || !p->stamped)
+		return res;
+	struct exec_stamp *st = bpf_map_lookup_elem(&exe_stamps, &pk);
+	return st && st->seq == p->seq ? GUARD_RES_NONE : GUARD_RES_GLOBAL;
+}
+
+static __noinline __u32 group_taint(struct task_struct *task)
+{
+	__u64 ptr = (__u64)task_leader(task);
+	struct stamp_pend *p = bpf_map_lookup_elem(&stamp_pending, &ptr);
+	if (p) {
+		__u32 res = pend_taint(p);
+		barrier();
+		if (res != GUARD_RES_NONE && p->child == ptr)
+			return res;
+	}
+	struct proc_key k;
+	proc_key_of(task, &k);
+	__u64 *val = bpf_map_lookup_elem(&guard_tainted_pids, &k);
+	return val ? *val : GUARD_RES_NONE;
+}
+
+// taint_of: the slot judging access to task's memory, GUARD_RES_NONE when it holds nothing guarded.
+// What a CLONE_VM child or its creator reads lies in both's memory.
+static __noinline __u32 taint_of(struct task_struct *task)
+{
+	__u32 res = group_taint(task);
+	if (res != GUARD_RES_NONE)
+		return res;
+	struct task_struct *owner = mm_owner(task);
+	return owner ? group_taint(owner) : GUARD_RES_NONE;
+}
+
+// proc_settle turns task's fork snapshot, if any, into rows. Nonzero: not recorded, it stays.
+static __noinline int proc_settle(struct task_struct *task)
+{
+	__u64 ptr = (__u64)task_leader(task);
+	struct stamp_pend *p = bpf_map_lookup_elem(&stamp_pending, &ptr);
+	if (!p)
+		return 0;
+	struct proc_key k;
+	proc_key_of(task, &k);
+	__u32 res = pend_taint(p);
+	if (stamp_settle_row(p, &k) || (res != GUARD_RES_NONE && taint_add(&k, res)))
+		return -1;
+	bpf_map_delete_elem(&stamp_pending, &ptr);
+	return 0;
+}
+
+// Mark the current process tainted (it holds guarded content in memory): non-whitelisted
+// ptrace/process_vm_readv against it is blocked, judged by the whitelist of the resource (or taint
+// set) the content came from. Also the owner of the memory it runs in, if another process.
+static __noinline int mark_tainted(__u32 res_id)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct proc_key k;
+	proc_key_of(task, &k);
+	taint_add(&k, res_id);
+	struct task_struct *owner = mm_owner(task);
+	if (owner && (__u64)task_leader(owner) != (__u64)task_leader(task)) {
+		proc_key_of(owner, &k);
+		taint_add(&k, res_id);
+	}
+	return 0;
 }
 
 // Add an inode to guard_inodes (runtime discovery from inode_mkdir/path_rename), inheriting the
@@ -788,14 +969,65 @@ static __noinline int note_root_moved(struct inode *src, struct inode *victim)
 		struct inode_key ikey = {};
 		if (!in || !inode_is_watch_root(in, &res) || !inode_key_of(in, &ikey))
 			continue;
-		bpf_map_update_elem(&guard_root_moved, &res, &ikey, BPF_ANY);
+		// Userspace matches it against the root it anchored: a successor's own move must not replace that.
+		struct res_config *cfg = res_cfg(res);
+		if (cfg && cfg->root_ino == ikey.ino && cfg->root_dev == ikey.dev)
+			bpf_map_update_elem(&guard_root_moved, &res, &ikey, BPF_ANY);
 	}
 	return 0;
 }
 
-// tainted_pid_by_name returns the tainted pid that a "mem" dentry's directory names, else 0. The name
-// is a tgid only for /proc/<pid>/mem in the init pid namespace: proc_mem_gate judges the process too.
-static __always_inline __u32 tainted_pid_by_name(struct dentry *dentry, __u32 *out_res)
+// succeed_root: an allowed rename puts next in root's place. A regular file is guarded from now on
+// (guard_root_next). 1 = root is one.
+static __noinline int succeed_root(struct inode *root, struct inode *next)
+{
+	__u32 res = GUARD_RES_NONE;
+	struct inode_key ikey = {};
+	if (!root || !next || !inode_is_watch_root(root, &res) || !inode_key_of(next, &ikey) ||
+	    (BPF_CORE_READ(next, i_mode) & S_IFMT) != S_IFREG)
+		return 0;
+	bpf_map_update_elem(&guard_root_next, &res, &ikey, BPF_ANY);
+	if (bpf_map_update_elem(&guard_inodes, &ikey, &res, BPF_ANY))
+		count_degrade(0);
+	return 1;
+}
+
+// rename_allowed: what an allowed rename does to the watch roots among its two inodes. One call, so the
+// hook, whose frame is at the stack limit, keeps nothing live across it.
+// evict: inode leaves its resource for a peer's, and its row with it.
+// again: the inode hook, which an exchange runs in both directions with no flag. Only a file with no row
+// is new there: the other direction would put the displaced root back.
+static __noinline int rename_allowed(struct inode *inode, struct inode *victim, bool exchange, bool evict,
+				     bool again)
+{
+	__u32 row = GUARD_RES_NONE;
+	note_root_moved(inode, victim);
+	// Never both ways: the first makes inode a root, and the second would hand that back to victim.
+	if ((again && read_inode_guard(inode, &row)) || !succeed_root(victim, inode)) {
+		if (exchange)
+			succeed_root(inode, victim);
+	}
+	struct inode_key ikey = {};
+	if (evict && inode_key_of(inode, &ikey))
+		bpf_map_delete_elem(&guard_inodes, &ikey);
+	return 0;
+}
+
+// guard_moved_in gives what is moved into res a row: a directory so its new location is guarded, a
+// file for guarded_by_other_name.
+static __noinline int guard_moved_in(struct inode *inode, __u32 res)
+{
+	if (!inode)
+		return 0;
+	umode_t type = BPF_CORE_READ(inode, i_mode) & S_IFMT;
+	if (type == S_IFREG || (type == S_IFDIR && should_add_new_dir(res)))
+		add_inode_to_guard(inode, res);
+	return 0;
+}
+
+// pid_named returns the pid a "mem" dentry's directory names, else 0. The name is a tgid only for
+// /proc/<pid>/mem in the init pid namespace: proc_mem_gate judges the process too.
+static __always_inline __u32 pid_named(struct dentry *dentry)
 {
 	// Check parent dentry (the PID directory)
 	struct dentry *parent;
@@ -824,14 +1056,6 @@ static __always_inline __u32 tainted_pid_by_name(struct dentry *dentry, __u32 *o
 			return 0;  // not a numeric directory
 		}
 	}
-	if (pid == 0)
-		return 0;
-
-	__u32 *val = bpf_map_lookup_elem(&guard_tainted_pids, &pid);
-	if (!val)
-		return 0;
-	if (out_res)
-		*out_res = *val;
 	return pid;
 }
 
@@ -890,12 +1114,19 @@ static __always_inline int emit_process_denial(__u32 reason, __u32 type, struct 
 // /proc/<pid>/fd/<n>: opening it goes through file_open with the real file's dentry, so
 // is_guarded_access already catches it; only /proc/<pid>/mem needs an explicit check (proc_mem_gate).
 
+// is_sb_root: d is its filesystem's root. Any other dentry without a parent is disconnected: opened by
+// handle (open_by_handle_at) while no path to it was cached, so where it lies can't be told.
+static __noinline int is_sb_root(struct dentry *d)
+{
+	return !d || BPF_CORE_READ(d, d_sb, s_root) == d;
+}
+
 // True when the accessed file's dentry chain (own inode included) reaches the watch root
 // (guard_config[3..4]). A map entry only guards an access when the chain is rooted: a stale entry
 // whose inode number was reused elsewhere (ext4) has no root in its chain and must not deny.
 //
-// Fails closed in both ambiguous cases (root not configured; bound exhausted before the fs root):
-// the access is treated as rooted.
+// Fails closed in every ambiguous case (root not configured; bound exhausted before the fs root; a
+// disconnected dentry): the access is treated as rooted.
 //
 // The superblock is read once from the file; the watch root's chain shares it, so a file on another
 // superblock can't have the root in its chain and the check is skipped. Per-ancestor probes are
@@ -914,11 +1145,10 @@ static __noinline int root_in_chain(struct dentry *dentry, struct inode *file_in
 		return 1;  // root not yet recorded (pre-populate window): fail closed
 
 	bool on_dev = false;
-	__u64 ino = 0;
-	if (file_inode) {
-		bpf_probe_read_kernel(&ino, sizeof(ino), &file_inode->i_ino);
+	struct inode_key own = {};
+	if (inode_key_of(file_inode, &own)) {
 		on_dev = sb_dev(file_inode) == cfg->root_sbdev;
-		if (on_dev && ino == want_ino && inode_dev((__u64)file_inode) == want_dev)
+		if (on_dev && ((own.ino == want_ino && own.dev == want_dev) || is_root_next(res_id, &own)))
 			return 1;
 	}
 	// A chain from a file on a different superblock can never contain the watch root.
@@ -937,7 +1167,7 @@ static __noinline int root_in_chain(struct dentry *dentry, struct inode *file_in
 		struct dentry *next;
 		bpf_probe_read_kernel(&next, sizeof(next), &ancestor->d_parent);
 		if (!next || next == ancestor)
-			return 0;  // filesystem root reached, root inode not seen
+			return !is_sb_root(ancestor);  // filesystem root reached, root inode not seen
 		ancestor = next;
 
 		struct inode *anc_inode;
@@ -959,7 +1189,7 @@ static __noinline int root_in_chain(struct dentry *dentry, struct inode *file_in
 	struct dentry *final_next;
 	bpf_probe_read_kernel(&final_next, sizeof(final_next), &ancestor->d_parent);
 	if (!final_next || final_next == ancestor)
-		return 0;
+		return !is_sb_root(ancestor);
 
 	// Bound exhausted without reaching the filesystem root: fail closed.
 	return 1;
@@ -1009,6 +1239,81 @@ static __always_inline bool off_guarded_fs(struct dentry *dentry, struct inode *
 	return d_inode == file_inode || sb_unguarded(d_inode);
 }
 
+// disconnected_file: a non-directory with no parent (is_sb_root) on a filesystem hosting a guarded root.
+// It has no row, so it may be a file made below a root since the last sweep: only what every guard
+// admits may use it. Kernel threads pass: an NFS server serves by handle, and only what root exports.
+static __noinline int disconnected_file(struct dentry *dentry, struct inode *inode)
+{
+	umode_t mode = 0;
+	if (!inode || sb_unguarded(inode) || is_sb_root(dentry) || is_kthread((struct task_struct *)bpf_get_current_task()))
+		return 0;
+	bpf_probe_read_kernel(&mode, sizeof(mode), &inode->i_mode);
+	return (mode & S_IFMT) != S_IFDIR;
+}
+
+static __always_inline bool regular_file(struct inode *inode)
+{
+	return inode && (BPF_CORE_READ(inode, i_mode) & S_IFMT) == S_IFREG;
+}
+
+// named_elsewhere: a regular file may be reached through more than the one name at hand: a hard link, or a
+// descriptor on a name removed since (O_PATH, or opened before the guard), which leaves i_nlink at 1 and
+// its dentry an alias of the inode. An alias being unlinked from the list as we read it changes the head.
+static __noinline int named_elsewhere(struct inode *inode)
+{
+	if (!regular_file(inode))
+		return 0;
+	if (BPF_CORE_READ(inode, i_nlink) > 1)
+		return 1;
+	struct hlist_node *first = BPF_CORE_READ(inode, i_dentry.first);
+	return first && (BPF_CORE_READ(first, next) || BPF_CORE_READ(inode, i_dentry.first) != first);
+}
+
+// guarded_by_other_name: the file is in a guarded tree under another of its names, or was until that one
+// went (guard_left_behind). No link out of a tree is admitted while its guard runs, but one made before
+// (or before the file was moved in) stays. Its row alone tells: neither i_nlink nor a hashed dentry does,
+// for a descriptor on an outside name removed since, or being removed now. So a row must go when its file
+// leaves the tree (settle_moved, guard_inode_free, ReconcileInodes).
+static __noinline int guarded_by_other_name(struct inode *inode, __u32 *out_res)
+{
+	struct inode_key ikey = {};
+	if (!out_res || !regular_file(inode) || !inode_key_of(inode, &ikey))
+		return 0;
+	__u32 res = GUARD_RES_NONE;
+	struct left_mark *mark = bpf_map_lookup_elem(&guard_left_behind, &ikey);
+	if (mark && (!mark->restored || mark->gen == BPF_CORE_READ(inode, i_generation)))
+		res = mark->res_id;
+	else if (!read_inode_guard(inode, &res))
+		return 0;
+	if (!res_cfg(res))
+		return 0;
+	*out_res = res;
+	return 1;
+}
+
+// note_named gives a file opened inside res a row of its own when it is reachable otherwise, for
+// guarded_by_other_name: one that came in with a directory has none before the next sweep.
+static __noinline int note_named(struct inode *inode, __u32 res)
+{
+	struct inode_key ikey = {};
+	if (res != GUARD_RES_GLOBAL && named_elsewhere(inode) && inode_key_of(inode, &ikey) &&
+	    bpf_map_update_elem(&guard_inodes, &ikey, &res, BPF_NOEXIST) == -E2BIG)
+		count_degrade(0);
+	return 0;
+}
+
+// guarded_past_rows judges a name neither the file's nor its parent's row settles (runtime-created dir, file
+// deeper than the eager scan, map filled mid-scan, stale row): inside the guarded region = guarded, which
+// guarded_ancestor_from confines to the root itself. The name used decides before another one does: each
+// may lie in a resource of its own. Out of line for file_open's and file_permission's frames.
+static __noinline int guarded_past_rows(struct dentry *dentry, struct inode *file_inode, __u32 *out_res)
+{
+	if (!dentry || !out_res)
+		return 0;
+	return guarded_ancestor_from(dentry, 1, out_res, ANCESTOR_WALK + 1) ||
+	       guarded_by_other_name(file_inode, out_res);
+}
+
 static __always_inline int is_guarded_access(struct dentry *dentry, struct inode *file_inode,
 					     __u32 *out_res)
 {
@@ -1017,117 +1322,73 @@ static __always_inline int is_guarded_access(struct dentry *dentry, struct inode
 	// two-walk hooks past the verifier's 1M-insn budget.
 	__u32 res = GUARD_RES_NONE;
 	bool hit = read_inode_guard(file_inode, &res);
+	struct dentry *parent = dentry_dir(dentry);
 
 	if (!hit) {
-		if (!dentry)
+		if (!parent)
 			return 0;
-
-		struct dentry *parent;
-		bpf_probe_read_kernel(&parent, sizeof(parent), &dentry->d_parent);
-		if (!parent || parent == dentry)
-			return 0;
-
-		struct inode *parent_inode;
-		bpf_probe_read_kernel(&parent_inode, sizeof(parent_inode), &parent->d_inode);
-		if (!(parent_inode && parent_inode != file_inode &&
-		      read_inode_guard(parent_inode, &res))) {
-			// Neither the file nor its parent is in the map (runtime-created dir, file deeper
-			// than the eager scan, or map filled mid-scan): walk the dentry chain; inside the
-			// guarded region = guarded. guarded_ancestor_within_limit applies root confinement
-			// itself.
-			return guarded_ancestor_within_limit(parent, out_res, ANCESTOR_WALK);
+		if (parent == dentry) {
+			if (!disconnected_file(dentry, file_inode))
+				return 0;
+			if (out_res)
+				*out_res = GUARD_RES_GLOBAL;
+			return 1;
 		}
+		struct inode *parent_inode = dentry_inode(parent);
+		hit = parent_inode && parent_inode != file_inode && read_inode_guard(parent_inode, &res);
 	}
 
-	// A stale entry (inode number reused outside the tree) must not deny, so confine to the watch
-	// root. An unrooted chain is outside the tree and none of its ancestors can be genuinely
-	// guarded either, so this is decisive.
-	if (!root_in_chain(dentry, file_inode, 32, res))
-		return 0;
-	if (out_res)
-		*out_res = res;
-	return 1;
+	// A stale entry (an inode number reused, or a file moved here from another resource) must not
+	// decide: confine to the watch root.
+	if (hit && root_in_chain(dentry, file_inode, 32, res)) {
+		if (out_res)
+			*out_res = res;
+		return 1;
+	}
+	return guarded_past_rows(dentry, file_inode, out_res);
 }
 
-static __always_inline long read_path(struct dentry *dentry, char *buf, int buf_size)
-{
-    char tmp[64];
-    int pos = MAX_PATH;
-
-    pos--;
-    buf[pos & (MAX_PATH - 1)] = '\0';
-
-    struct dentry *d = dentry;
-
-    for (int i = 0; i < 32; i++) {
-        if (!d)
-            break;
-
-        struct dentry *parent;
-        bpf_probe_read_kernel(&parent, sizeof(parent), &d->d_parent);
-        if (!parent || parent == d)
-            break;
-
-        const unsigned char *name_ptr;
-        bpf_probe_read_kernel(&name_ptr, sizeof(name_ptr), &d->d_name.name);
-        if (!name_ptr)
-            break;
-
-        long ret = bpf_probe_read_kernel_str(tmp, sizeof(tmp), name_ptr);
-        if (ret <= 1)
-            break;
-
-        int name_len = ret - 1;
-
-        if (pos < name_len)
-            break;
-
-        pos -= name_len;
-
-        // Cache the masked position to help the verifier understand the baseline
-        int start_pos = pos & (MAX_PATH - 1);
-
-        // Removed #pragma unroll here as well
-        for (int j = 0; j < 64; j++) {
-            if (j >= name_len) break;
-            buf[(start_pos + j) & (MAX_PATH - 1)] = tmp[j & 63];
-        }
-
-        if (pos <= 0)
-            break;
-
-        pos--;
-        buf[pos & (MAX_PATH - 1)] = '/';
-
-        d = parent;
-    }
-
-    // Return the offset directly (no bounds check needed here, already bounded)
-    return pos;
-}
-
+// fill_path writes dentry's path from its filesystem's root to out, for the event only: no decision reads
+// it. The write offset lives in the scratch map: a tracked scalar would fork the verifier at every
+// step (E2BIG on 6.1).
 static void fill_path(struct dentry *dentry, char *out)
 {
-    if (!dentry) {
-        out[0] = '\0';
-        return;
-    }
-    __u32 key = 0;
-    char *buf = bpf_map_lookup_elem(&tmp_buf, &key);
-    if (!buf) {
-        out[0] = '\0';
-        return;
-    }
+	out[0] = '\0';
+	__u32 key = 0;
+	struct path_scratch *s = bpf_map_lookup_elem(&tmp_buf, &key);
+	if (!s || !dentry)
+		return;
+	s->pos = MAX_PATH - 1;
+	s->buf[MAX_PATH - 1] = '\0';
 
-    long off = read_path(dentry, buf, MAX_PATH);
+	for (int i = 0; i < 32; i++) {
+		struct dentry *parent = dentry_dir(dentry);
+		if (!parent || parent == dentry)
+			break;
+		const unsigned char *name = NULL;
+		bpf_probe_read_kernel(&name, sizeof(name), &dentry->d_name.name);
+		if (!name)
+			break;
 
-    // 'off' is guaranteed to be >= 0 based on our new read_path implementation
-    if (off < MAX_PATH) {
-        off &= (MAX_PATH - 1);
-        bpf_probe_read_kernel_str(out, MAX_PATH, buf + off);
-    } else {
-        out[0] = '\0';
-    }
+		// In place: a copy through the stack takes path_rename's chain (hook, decision, fill_path) to
+		// the 512-byte limit, and its byte loop is walked again at every call site.
+		__u32 len = 0;
+		bpf_probe_read_kernel(&len, sizeof(len), &dentry->d_name.len);
+		if (len > NAME_CHUNK - 1)
+			len = NAME_CHUNK - 1;
+		__u32 pos = s->pos;
+		if (!len || pos < len)
+			break;
+		pos -= len;
+		s->pos = pos;
+		if (bpf_probe_read_kernel(s->buf + (pos & (MAX_PATH - 1)), len & (NAME_CHUNK - 1), name) || !pos)
+			break;
+		pos--;
+		s->buf[pos & (MAX_PATH - 1)] = '/';
+		s->pos = pos;
+		dentry = parent;
+	}
+	bpf_probe_read_kernel_str(out, MAX_PATH, s->buf + (s->pos & (MAX_PATH - 1)));
 }
 
 // is_allow_action: GUARD_ALLOW always allows; GUARD_ALLOW_ROOT only for uid 0 (the guard owner).
@@ -1141,12 +1402,6 @@ static __always_inline int is_allow_action(const __u8 *action)
 	if (*action == GUARD_ALLOW_ROOT)
 		return (bpf_get_current_uid_gid() & 0xffffffff) == 0;
 	return 0;
-}
-
-static __always_inline __u8 *code_suspect(void)
-{
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	return bpf_map_lookup_elem(&trust_code_suspect, &tgid);
 }
 
 // guard_unix_roles: exe inodes (userspace's ConnectConfinedNames and AgentNames, held open so the
@@ -1190,6 +1445,24 @@ struct emit_args {
 	bool write_intent;
 	bool move_out; // a rename/link of a guarded file to outside every guarded tree
 };
+
+// exec_target_allowed: the file being exec'd is itself whitelisted in res_id; ik then names it. res_id is
+// passed: ik's may hold the launcher's refusal. Out of line for its key, see read_path.
+static __noinline int exec_target_allowed(struct dentry *dentry, __u32 res_id, struct res_inode_key *ik)
+{
+	struct inode *target = dentry_inode(dentry);
+	if (!target || !ik)
+		return 0;
+	struct res_inode_key target_ik = {};
+	bpf_probe_read_kernel(&target_ik.ino.ino, sizeof(target_ik.ino.ino), &target->i_ino);
+	target_ik.ino.dev = inode_dev((__u64)target);
+	// This exec runs now, after any supersede of its image.
+	target_ik.res_id = res_id | (0U - (__u32)exe_is_superseded(&target_ik.ino));
+	if (!is_allow_action(bpf_map_lookup_elem(&guard_exe_actions, &target_ik)))
+		return 0;
+	*ik = target_ik;
+	return 1;
+}
 
 static __noinline int check_and_emit_args(struct emit_args *a)
 {
@@ -1252,10 +1525,10 @@ static __noinline int check_and_emit_args(struct emit_args *a)
 			// secret, metadata included (the trust object refuses only its regular-file opens).
 			// The uid-0 self entry is not judged. An exec-open below still goes to its target.
 			if (!is_blocked && action && *action == GUARD_ALLOW) {
-				__u8 *why = code_suspect();
+				__u32 why = code_suspect();
 				if (why) {
 					is_blocked = 1;
-					reason |= (__u32)*why << GUARD_REASON_SUSPECT_SHIFT;
+					reason |= why << GUARD_REASON_SUSPECT_SHIFT;
 				}
 			}
 
@@ -1275,25 +1548,9 @@ static __noinline int check_and_emit_args(struct emit_args *a)
 			if (is_blocked &&
 			    ((type == EVENT_OPEN && is_exec_open) ||
 			     BPF_CORE_READ_BITFIELD_PROBED(task, in_execve))) {
-				struct inode *target;
-				bpf_probe_read_kernel(&target, sizeof(target), &dentry->d_inode);
-				if (target) {
-					struct res_inode_key target_ik = {};
-					__u8 *target_action;
-					target_ik.res_id = res_id;
-					bpf_probe_read_kernel(&target_ik.ino.ino, sizeof(target_ik.ino.ino),
-							      &target->i_ino);
-					target_ik.ino.dev = inode_dev((__u64)target);
-					// This exec runs now, after any supersede of its image.
-					target_ik.res_id = res_id | (0U - (__u32)exe_is_superseded(&target_ik.ino));
-					target_action = bpf_map_lookup_elem(&guard_exe_actions, &target_ik);
-					if (target_action) {
-						if (is_allow_action(target_action)) {
-							exe_ik = target_ik;
-							is_blocked = 0;
-							reason &= GUARD_REASON_GATE_MASK;
-						}
-					}
+				if (exec_target_allowed(dentry, res_id, &exe_ik)) {
+					is_blocked = 0;
+					reason &= GUARD_REASON_GATE_MASK;
 				}
 			}
 
@@ -1354,7 +1611,7 @@ static __noinline int check_and_emit_args(struct emit_args *a)
 		bpf_ringbuf_submit(e, 0);
 	}
 
-	return is_blocked ? -EPERM : 0;
+	return deny_if(is_blocked);
 }
 
 // check_and_emit_ex keeps the original argument list at the call sites and packs it for the shared
@@ -1564,8 +1821,15 @@ static __always_inline bool agent_dialed(struct sock *sk)
 // env_dialed: k is the path an ARGV_DIAL variable named at the current process's exec.
 static __always_inline bool env_dialed(struct agent_path *k)
 {
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	struct agent_path *v = bpf_map_lookup_elem(&trust_env_dials, &tgid);
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	__u64 ptr = (__u64)task_leader(task);
+	struct proc_key dk;
+	struct suspect_pend *p = bpf_map_lookup_elem(&suspect_pending, &ptr);
+	if (p && p->dial)
+		dk = p->parent; // that row gone, the process is code-suspect (pend_why)
+	else
+		proc_key_of(task, &dk);
+	struct agent_path *v = bpf_map_lookup_elem(&trust_env_dials, &dk);
 	if (!v)
 		return false;
 	for (int i = 0; i < AGENT_PATH_MAX / 8; i++)
@@ -1855,6 +2119,8 @@ int guard_file_open(unsigned long long *ctx)
 		bpf_probe_read_kernel(&f_mode, sizeof(f_mode), &file->f_mode);
 		bool is_write_open = (f_mode & FMODE_WRITE) != 0;
 		int ret = check_and_emit_ex(EVENT_OPEN, dentry, NULL, false, NULL, is_exec_open, false, is_write_open, GUARD_REASON_NONE, res);
+		if (ret == 0)
+			note_named(inode, res);
 		if (ret == 0 && !is_readonly_mode(res))
 			mark_tainted(res);
 		return ret;
@@ -2042,16 +2308,16 @@ int guard_file_truncate(unsigned long long *ctx)
 	return 0;
 }
 
-SEC("lsm/path_unlink")
-int guard_path_unlink(unsigned long long *ctx)
+// Name changes are judged twice. The path_* hooks run for syscalls only: a stacked filesystem (overlayfs
+// with an upperdir above a guarded tree) or a kernel server changes the names of the tree below it
+// through the VFS, which calls just the inode_* hooks. So each judge_* body runs from both, on the
+// dentries of the filesystem that changes. again: the inode_* run, which reports no allow: for a syscall
+// its path_* hook did, with the same answer.
+static __always_inline int judge_unlink(struct dentry *parent, struct dentry *dentry, bool again)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	struct dentry *dentry = (struct dentry *)ctx[1];
-	if (!dentry)
-		return 0;
-
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
 
@@ -2065,26 +2331,26 @@ int guard_path_unlink(unsigned long long *ctx)
 	if (inode)
 		bpf_probe_read_kernel(&nlink, sizeof(nlink), &inode->i_nlink);
 
-	struct dentry *parent = get_dentry_from_path((void *)ctx[0]);
-	struct inode *parent_inode = parent ? get_inode_from_path((void *)ctx[0]) : NULL;
+	struct inode *parent_inode = dentry_inode(parent);
 
-	int ret;
-	if (guarded_map_hit(dentry, inode, 16, &res)) {
-		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, false, res);
-	} else if (parent_inode && parent_inode != inode && guarded_map_hit(parent, parent_inode, 12, &res)) {
-		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, false, res);
-	} else if (parent && guarded_ancestor_within_limit(parent, &res, ANCESTOR_WALK)) {
-		// Deep-file coverage: parent not in the map but the file may be inside the guarded region
-		// (ancestor walk).
-		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, false, res);
-	} else {
-		ret = 0;
-	}
+	// Last: the ancestor walk, for a file deeper than the rows go.
+	int ret = 0;
+	if (guarded_map_hit(dentry, inode, 16, &res) ||
+	    (parent_inode && parent_inode != inode && guarded_map_hit(parent, parent_inode, 12, &res)) ||
+	    guarded_ancestor_within_limit(parent, &res, ANCESTOR_WALK))
+		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, again, res);
 
 	// The row stays, as in path_rmdir: may_delete (immutable, sticky) and EBUSY come after this hook.
 	if (ret == 0 && inode_was_guarded && nlink <= 1)
 		note_root_moved(inode, NULL);
 	return ret;
+}
+
+SEC("lsm/path_unlink")
+int guard_path_unlink(unsigned long long *ctx)
+{
+	struct dentry *dentry = (struct dentry *)ctx[1];
+	return dentry ? judge_unlink(get_dentry_from_path((void *)ctx[0]), dentry, false) : 0;
 }
 
 // xres_judge picks the slot deciding a rename/link from source resource src_res. Across two
@@ -2130,22 +2396,39 @@ static __always_inline __u32 xres_judge_move(__u32 src_res, bool dst_guarded, __
 	return GUARD_RES_GLOBAL;
 }
 
-SEC("lsm/path_rename")
-int guard_path_rename(unsigned long long *ctx)
+// plain_move: one non-directory changes place, the only move two peer resources may share. Out of line,
+// with rename_owner: their locals would take path_rename's frame past the stack limit before 6.9.
+static __noinline int plain_move(struct inode *inode, unsigned int flags)
+{
+	umode_t mode = 0;
+	if (inode)
+		bpf_probe_read_kernel(&mode, sizeof(mode), &inode->i_mode);
+	return !(flags & RENAME_EXCHANGE) && (mode & S_IFMT) != S_IFDIR;
+}
+
+// rename_owner: the resource whose row covers inode, in the directory parent. The two rows disagree
+// where the file is a nested root, or where its own is another resource's (moved here, or linked in
+// both): this tree's is then the parent's. root_in_chain confines the answer.
+static __noinline __u32 rename_owner(struct inode *inode, struct inode *parent)
+{
+	__u32 own = GUARD_RES_NONE, up = GUARD_RES_NONE, tmp = GUARD_RES_NONE;
+	bool has_own = read_inode_guard(inode, &own);
+	if (!parent || parent == inode || !read_inode_guard(parent, &up))
+		return has_own ? own : GUARD_RES_NONE;
+	return has_own && (own == up || inode_is_watch_root(inode, &tmp)) ? own : up;
+}
+
+static __always_inline int judge_rename(struct dentry *old_parent, struct dentry *old_dentry,
+					struct dentry *new_parent, struct dentry *new_dentry,
+					unsigned int flags, bool again)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	struct dentry *old_dentry = (struct dentry *)ctx[1];
-	struct dentry *new_dentry = (struct dentry *)ctx[3];
-	if (!old_dentry)
-		return 0;
-
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &old_dentry->d_inode);
 
-	struct dentry *new_parent = get_dentry_from_path((void *)ctx[2]);
-	struct inode *new_parent_inode = new_parent ? get_inode_from_path((void *)ctx[2]) : NULL;
+	struct inode *new_parent_inode = dentry_inode(new_parent);
 
 	// Destination resource, if the rename targets a guarded tree: the victim IS a watch root (a
 	// rename onto an existing file silently unlinks it — security_path_unlink never fires for a
@@ -2166,11 +2449,6 @@ int guard_path_rename(unsigned long long *ctx)
 	    guarded_map_hit(new_parent, new_parent_inode, 12, &dst_res))
 		dst_parent_guarded = true;
 	bool dst_guarded = dst_victim_root || dst_parent_guarded;
-	umode_t src_mode = 0;
-	if (inode)
-		bpf_probe_read_kernel(&src_mode, sizeof(src_mode), &inode->i_mode);
-	bool peer_ok = !dst_victim_root && !((unsigned int)ctx[4] & RENAME_EXCHANGE) &&
-		       (src_mode & S_IFMT) != S_IFDIR;
 	bool evict = false;
 	// Walked here, not after the source side: a guarded source returns early, and a destination
 	// dir with no row of its own (moved in, runtime-created, full map) must still make the move
@@ -2183,68 +2461,65 @@ int guard_path_rename(unsigned long long *ctx)
 	// Source side, one rooted walk: the file and its parent are both on old_dentry's chain, so a
 	// single root check confines both map hits (two 32-step walks would exceed the verifier
 	// budget).
-	struct inode *parent_inode = get_inode_from_path((void *)ctx[0]);
-	struct dentry *old_parent = get_dentry_from_path((void *)ctx[0]);
-	__u32 own_res = GUARD_RES_NONE, parent_res = GUARD_RES_NONE;
-	bool own_guarded = read_inode_guard(inode, &own_res);
-	bool parent_guarded = parent_inode && parent_inode != inode &&
-			      read_inode_guard(parent_inode, &parent_res);
+	struct inode *parent_inode = dentry_inode(old_parent);
 	int ret;
-	if (own_guarded || parent_guarded) {
-		res = own_guarded ? own_res : parent_res;
+	res = rename_owner(inode, parent_inode);
+	if (res != GUARD_RES_NONE) {
 		if (root_in_chain(old_dentry, inode, 16, res)) {
-			res = xres_judge_move(res, dst_guarded, dst_res, peer_ok, &evict);
-			ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, false, res);
+			res = xres_judge_move(res, dst_guarded, dst_res, !dst_victim_root && plain_move(inode, flags), &evict);
+			ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, again, res);
 			goto decided;
 		}
 	}
 
 	// Deep-file coverage, source side.
 	if (old_parent && guarded_ancestor_within_limit(old_parent, &res, ANCESTOR_WALK)) {
-		res = xres_judge_move(res, dst_guarded, dst_res, peer_ok, &evict);
-		ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, false, res);
+		res = xres_judge_move(res, dst_guarded, dst_res, !dst_victim_root && plain_move(inode, flags), &evict);
+		ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, again, res);
 		goto decided;
 	}
 
 	// Destination-target side (source not guarded): victim is a watch root. RENAME_EXCHANGE with the
 	// root as destination lands here too.
 	if (dst_victim_root) {
-		ret = check_and_emit(EVENT_RENAME, new_dentry, NULL, false, NULL, false, false, dst_res);
+		ret = check_and_emit(EVENT_RENAME, new_dentry, NULL, false, NULL, false, again, dst_res);
 		goto decided;
 	}
 
 	// Destination guarded (source not): blocks renaming files from outside INTO a guarded dir,
 	// mapped or reached by the ancestor walk.
 	if (dst_guarded) {
-		int ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, false, dst_res);
+		int ret = check_and_emit(EVENT_RENAME, old_dentry, NULL, false, new_dentry, false, again, dst_res);
 		if (ret != 0)
 			return ret;  // blocked — reject the rename
-		// Allowed: a renamed directory's inode is added to guard_inodes so its new location is
-		// guarded.
-		if (should_add_new_dir(dst_res)) {
-			umode_t old_mode;
-			bpf_probe_read_kernel(&old_mode, sizeof(old_mode), &inode->i_mode);
-			if ((old_mode & S_IFMT) == S_IFDIR)
-				add_inode_to_guard(inode, dst_res);
-		}
+		// The path hook runs before checks that can still refuse the rename: a row it left would deny
+		// a file that never moved in.
+		if (again)
+			guard_moved_in(inode, dst_res);
 	}
 	return 0;
 
 decided:
 	// A root can only move past the checks above, so every root move lands here.
-	if (ret == 0) {
-		note_root_moved(inode, victim);
-		struct inode_key ikey = {};
-		if (evict && inode_key_of(inode, &ikey))
-			bpf_map_delete_elem(&guard_inodes, &ikey);
-	}
+	if (ret == 0)
+		rename_allowed(inode, victim, flags & RENAME_EXCHANGE, evict, again);
 	return ret;
+}
+
+SEC("lsm/path_rename")
+int guard_path_rename(unsigned long long *ctx)
+{
+	struct dentry *old_dentry = (struct dentry *)ctx[1];
+	if (!old_dentry)
+		return 0;
+	return judge_rename(get_dentry_from_path((void *)ctx[0]), old_dentry, get_dentry_from_path((void *)ctx[2]),
+			    (struct dentry *)ctx[3], (unsigned int)ctx[4], false);
 }
 
 // symlink_scan / symlink_scan_step find which watch roots a symlink target names, for
 // path_symlink's check (2).
 //
-// A root P matches when the target is P itself or lies below it (P followed by '/'): path_key_buf
+// A root P matches when the target is P itself or lies below it (P followed by '/'): prefix
 // holds target[0..i) zero-padded, so at every '/' or end it is an exact guard_path key, and a
 // similarly named sibling (/bypasses_fake for /bypasses) never forms it. If roots nest (a [narrow]
 // subtree), the innermost (deepest) match wins, as guard_inodes records one owning res_id per
@@ -2257,33 +2532,40 @@ decided:
 //
 // Run under bpf_loop, so the verifier checks this body once: unrolled, a map lookup per step with
 // the match result carried along pushed path_symlink past the 1M-insn budget.
-// Kept in a per-CPU map, not in the callback's stack context: since kernel 6.7 the verifier
-// re-simulates a bpf_loop callback until its state converges, and precisely tracked stack scalars
-// (compared against GUARD_RES_NONE) never do. Map contents are not tracked, so this converges.
+// Kept in a map, not in the callback's stack context: since kernel 6.7 the verifier re-simulates a
+// bpf_loop callback until its state converges, and precisely tracked stack scalars (compared against
+// GUARD_RES_NONE) never do. Map contents are not tracked, so this converges.
+//
+// Per CPU is not per call: an LSM program can be preempted and another symlink judged on the same
+// CPU meanwhile, over this one's target. Each call owns a slot; none free refuses the symlink.
+#define SYMLINK_SLOTS 8
+
 struct symlink_scan {
+	__u64 busy;
 	__u32 res;
+	__u32 pad;
+	char target[MAX_PATH];
+	char prefix[MAX_PATH]; // target[0..i) zero-padded, a guard_path key
 };
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, SYMLINK_SLOTS);
 	__type(key, __u32);
 	__type(value, struct symlink_scan);
-} symlink_scan_buf SEC(".maps");
+} symlink_scans SEC(".maps");
 
-static long symlink_scan_step(__u64 i, void *unused)
+static long symlink_scan_step(__u64 i, __u32 *slot)
 {
-	__u32 key = 0;
-	char *target = bpf_map_lookup_elem(&tmp_buf, &key);
-	char *prefix = bpf_map_lookup_elem(&path_key_buf, &key);
-	struct symlink_scan *scan = bpf_map_lookup_elem(&symlink_scan_buf, &key);
-	if (!target || !prefix || !scan || i >= MAX_PATH)
+	__u32 key = *slot;
+	struct symlink_scan *scan = bpf_map_lookup_elem(&symlink_scans, &key);
+	if (!scan || i >= MAX_PATH)
 		return 1;
 	__u32 idx = (__u32)i;
 
-	char c = target[idx];
+	char c = scan->target[idx];
 	if ((c == '/' || c == '\0') && idx > 0) {
-		__u32 *hit = bpf_map_lookup_elem(&guard_path, prefix);
+		__u32 *hit = bpf_map_lookup_elem(&guard_path, scan->prefix);
 		if (hit) {
 			__u32 owner = *hit;
 			if (!is_readonly_mode(owner))
@@ -2292,7 +2574,97 @@ static long symlink_scan_step(__u64 i, void *unused)
 	}
 	if (c == '\0')
 		return 1;
-	prefix[idx] = c;
+	scan->prefix[idx] = c;
+	return 0;
+}
+
+// symlink_target_res: the resource whose watch root target names, GUARD_RES_NONE for none. Nonzero:
+// not judged.
+static __noinline int symlink_target_res(const char *target, __u32 *res)
+{
+	struct symlink_scan *scan = NULL;
+	__u32 slot = 0;
+	*res = GUARD_RES_NONE;
+	for (int i = 0; i < SYMLINK_SLOTS; i++) {
+		slot = i;
+		scan = bpf_map_lookup_elem(&symlink_scans, &slot);
+		if (scan && __sync_val_compare_and_swap(&scan->busy, 0, 1) == 0)
+			break;
+		scan = NULL;
+	}
+	if (!scan)
+		return -1;
+	scan->res = GUARD_RES_NONE;
+	__builtin_memset(scan->prefix, 0, MAX_PATH);
+	if (bpf_probe_read_kernel_str(scan->target, MAX_PATH, target) > 0)
+		bpf_loop(MAX_PATH, symlink_scan_step, &slot, 0);
+	*res = scan->res;
+	barrier();
+	scan->busy = 0;
+	return 0;
+}
+
+// guarded_dir: names in dir are guarded: dir has a row, or lies deeper in a guarded region than rows do.
+static __always_inline int guarded_dir(struct dentry *dir, __u32 *res)
+{
+	return dir && (guarded_map_hit(dir, dentry_inode(dir), 32, res) ||
+		       guarded_ancestor_within_limit(dir, res, ANCESTOR_WALK));
+}
+
+static __always_inline void rows_left(__u32 res)
+{
+	__u64 *n = bpf_map_lookup_elem(&guard_rows_left, &res);
+	if (n)
+		__sync_fetch_and_add(n, 1);
+}
+
+// note_left_behind: the allowed operation takes this name from its file. One of a guarded tree, and not the
+// last way to it: see guard_left_behind. A read-only tree's content is no secret, and package stores link it a
+// lot: that file is given up. Nonzero: not recorded, so the operation must be refused.
+static __noinline int note_left_behind(struct dentry *dentry)
+{
+	struct inode *inode = dentry_inode(dentry);
+	struct inode_key ikey = {};
+	__u32 res = GUARD_RES_NONE;
+	int root = regular_file(inode) ? inode_is_watch_root(inode, &res) : 0;
+	if ((!root && !named_elsewhere(inode)) || !inode_key_of(inode, &ikey) ||
+	    (!root && !guarded_dir(dentry_dir(dentry), &res)))
+		return 0;
+	if (is_readonly_mode(res)) {
+		rows_left(res);
+		return 0;
+	}
+	struct left_mark mark = {.res_id = res, .gen = BPF_CORE_READ(inode, i_generation)};
+	if (!bpf_map_update_elem(&guard_left_behind, &ikey, &mark, BPF_ANY)) {
+		left_changed();
+		return 0;
+	}
+	count_degrade(2);
+	return 1;
+}
+
+// settle_moved: an allowed rename takes a name inside a tree to another place. A file reachable only by it needs
+// no mark, and outside the tree no row: the whitelist gave it up. The kernel can still refuse the rename, but
+// then nothing outside reaches the file. What keeps its rows out there (a directory's files, a file reachable
+// otherwise) is for ReconcileInodes to judge. A watch root's row stays (note_root_moved).
+static __noinline int settle_moved(struct dentry *dentry, struct dentry *to)
+{
+	struct inode *inode = dentry_inode(dentry);
+	struct inode_key ikey = {};
+	__u32 res = GUARD_RES_NONE, dst = GUARD_RES_NONE;
+	if (sb_unguarded(inode) || !guarded_dir(dentry_dir(dentry), &res) || inode_is_watch_root(inode, &dst) ||
+	    !inode_key_of(inode, &ikey))
+		return 0;
+	int inside = guarded_dir(dentry_dir(to), &dst);
+	if ((BPF_CORE_READ(inode, i_mode) & S_IFMT) == S_IFDIR || named_elsewhere(inode)) {
+		if (!inside)
+			rows_left(res);
+		return 0;
+	}
+	if (!bpf_map_delete_elem(&guard_left_behind, &ikey))
+		left_changed();
+	if (!inside)
+		bpf_map_delete_elem(&guard_inodes, &ikey);
 	return 0;
 }
 
@@ -2306,55 +2678,24 @@ int guard_path_symlink(unsigned long long *ctx)
     const char *old_name = (const char *)ctx[2];
 
     // 1. Check if the symlink is being created INSIDE a guarded directory
-    struct inode *parent_inode = get_inode_from_path((void *)ctx[0]);
-    struct dentry *parent = get_dentry_from_path((void *)ctx[0]);
-    if (parent && parent_inode && guarded_map_hit(parent, parent_inode, 32, &res)) {
+    if (guarded_dir(get_dentry_from_path((void *)ctx[0]), &res))
         return check_and_emit(EVENT_SYMLINK, dentry, old_name, false, NULL, false, false, res);
-    }
 
-    // Deep-file coverage: symlink created inside a guarded region whose parent isn't in the map.
-    if (parent && guarded_ancestor_within_limit(parent, &res, ANCESTOR_WALK)) {
-        return check_and_emit(EVENT_SYMLINK, dentry, old_name, false, NULL, false, false, res);
-    }
-
-    __u32 key = 0;
-    char *oldname_buf = bpf_map_lookup_elem(&tmp_buf, &key);
-    if (!oldname_buf)
-        return 0;
-    char *prefix = bpf_map_lookup_elem(&path_key_buf, &key);
-    if (!prefix)
-        return 0;
-
-    long ret = bpf_probe_read_kernel_str(oldname_buf, MAX_PATH, old_name);
-    if (ret <= 0)
-        return 0;
-
-    for (int i = 0; i < MAX_PATH; i += 8)
-        *(__u64 *)(prefix + i) = 0;
-
-    struct symlink_scan *scan = bpf_map_lookup_elem(&symlink_scan_buf, &key);
-    if (!scan)
-        return 0;
-    scan->res = GUARD_RES_NONE;
-    bpf_loop(MAX_PATH, symlink_scan_step, NULL, 0);
-    __u32 target_res = scan->res;
+    __u32 target_res = GUARD_RES_NONE;
+    if (symlink_target_res(old_name, &target_res))
+        return -EAGAIN;
     if (target_res == GUARD_RES_NONE)
         return 0;
 
     return check_and_emit(EVENT_SYMLINK, dentry, old_name, false, NULL, false, false, target_res);
 }
 
-SEC("lsm/path_link")
-int guard_path_link(unsigned long long *ctx)
+static __always_inline int judge_link(struct dentry *old_dentry, struct dentry *new_parent,
+				      struct dentry *new_dentry, bool again)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	struct dentry *old_dentry = (struct dentry *)ctx[0];
-	struct dentry *new_dentry = (struct dentry *)ctx[2];
-	if (!old_dentry)
-		return 0;
-
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &old_dentry->d_inode);
 
@@ -2362,8 +2703,7 @@ int guard_path_link(unsigned long long *ctx)
 	// the destination dir. A hardlink from one guarded resource INTO a different one is judged by
 	// GUARD_RES_GLOBAL (see xres_judge). Computed once, reused below; root-confined so a stale inode
 	// never false-denies.
-	struct dentry *new_parent = get_dentry_from_path((void *)ctx[1]);
-	struct inode *new_parent_inode = new_parent ? get_inode_from_path((void *)ctx[1]) : NULL;
+	struct inode *new_parent_inode = dentry_inode(new_parent);
 	__u32 dst_res = GUARD_RES_NONE;
 	bool dst_guarded = new_parent_inode && new_parent_inode != inode &&
 			   guarded_map_hit(new_parent, new_parent_inode, 12, &dst_res);
@@ -2374,7 +2714,7 @@ int guard_path_link(unsigned long long *ctx)
 
 	if (guarded_map_hit(old_dentry, inode, 16, &res)) {
 		res = xres_judge(res, dst_guarded, dst_res);
-		return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, false, res);
+		return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, again, res);
 	}
 
 	// Source-side confinement: link(2) needs no read access to the source, so a file created after
@@ -2389,20 +2729,27 @@ int guard_path_link(unsigned long long *ctx)
 		if (old_parent_inode && old_parent_inode != inode &&
 		    guarded_map_hit(old_parent, old_parent_inode, 16, &res)) {
 			res = xres_judge(res, dst_guarded, dst_res);
-			return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, false, res);
+			return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, again, res);
 		}
 	}
 	// Deep-file coverage, source side.
 	if (old_parent && guarded_ancestor_within_limit(old_parent, &res, ANCESTOR_WALK)) {
 		res = xres_judge(res, dst_guarded, dst_res);
-		return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, false, res);
+		return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, again, res);
 	}
 
 	// Destination guarded (source not guarded): linking from outside INTO a guarded region.
 	if (dst_guarded)
-		return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, false, dst_res);
+		return check_and_emit(EVENT_HARDLINK, old_dentry, NULL, false, new_dentry, false, again, dst_res);
 
 	return 0;
+}
+
+SEC("lsm/path_link")
+int guard_path_link(unsigned long long *ctx)
+{
+	struct dentry *old_dentry = (struct dentry *)ctx[0];
+	return old_dentry ? judge_link(old_dentry, get_dentry_from_path((void *)ctx[1]), (struct dentry *)ctx[2], false) : 0;
 }
 
 SEC("lsm/path_mkdir")
@@ -2487,9 +2834,7 @@ int guard_inode_setattr(unsigned long long *ctx)
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	// ctx[0]=mnt_idmap, [1]=dentry, [2]=iattr. Size changes are skipped:
-	// path_truncate/file_truncate own them and already deny (ATTR_FILE follows ftruncate(2));
-	// re-emitting would duplicate events.
+	// ctx[0]=mnt_idmap, [1]=dentry, [2]=iattr.
 	struct dentry *dentry = (struct dentry *)ctx[1];
 	if (!dentry)
 		return 0;
@@ -2504,8 +2849,11 @@ int guard_inode_setattr(unsigned long long *ctx)
 	if (attr) {
 		__u32 ia_valid;
 		bpf_probe_read_kernel(&ia_valid, sizeof(ia_valid), &attr->ia_valid);
-		if (ia_valid & (ATTR_SIZE | ATTR_FILE))
-			return 0;
+		if (ia_valid & ATTR_FILE)
+			return 0; // ftruncate, O_TRUNC: file_truncate's
+		// path_truncate judged and reported it, unless an overlay came past it (it drops ATTR_FILE).
+		if (ia_valid & ATTR_SIZE)
+			return check_and_emit(EVENT_ATTR, dentry, NULL, false, NULL, false, true, res);
 		if (chmod_only_drops_write(res, inode, ia_valid, attr))
 			return 0;
 	}
@@ -2513,42 +2861,88 @@ int guard_inode_setattr(unsigned long long *ctx)
 	return check_and_emit(EVENT_ATTR, dentry, NULL, false, NULL, false, false, res);
 }
 
-SEC("lsm/inode_setxattr")
-int guard_inode_setxattr(unsigned long long *ctx)
+// is_root_dir: a watch root that is a DIRECTORY, whose own metadata is readable: it leaks almost nothing
+// (the path is in the config) and denying breaks `mkdir -p`, path probes and `ls` of the parent. A
+// single-file watch root IS the secret, so its stat stays denied, as does a [narrow] root's, which its
+// parent tree denied before the narrow existed.
+static __always_inline int is_root_dir(struct inode *inode)
+{
+	__u32 res = GUARD_RES_NONE;
+	if (!inode || !inode_is_watch_root(inode, &res))
+		return 0;
+	umode_t mode = 0;
+	bpf_probe_read_kernel(&mode, sizeof(mode), &inode->i_mode);
+	struct res_config *rc = res_cfg(res);
+	return (mode & S_IFMT) == S_IFDIR && rc && !rc->nested;
+}
+
+static __always_inline int judge_dentry(struct dentry *dentry, __u32 event)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	struct dentry *dentry = (struct dentry *)ctx[1];
 	if (!dentry)
 		return 0;
 
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
 
-	if (is_guarded_access(dentry, inode, &res))
-		return check_and_emit(EVENT_ATTR, dentry, NULL, false, NULL, false, false, res);
+	if (off_guarded_fs(dentry, inode) || !is_guarded_access(dentry, inode, &res))
+		return 0;
+	if (event == EVENT_STAT && is_root_dir(inode))
+		return 0;
+	return check_and_emit(event, dentry, NULL, false, NULL, false, false, res);
+}
 
-	return 0;
+SEC("lsm/inode_setxattr")
+int guard_inode_setxattr(unsigned long long *ctx)
+{
+	return judge_dentry((struct dentry *)ctx[1], EVENT_ATTR);
 }
 
 SEC("lsm/inode_removexattr")
 int guard_inode_removexattr(unsigned long long *ctx)
 {
-	struct emit_args ea_buf = {};
-	struct emit_args *ea = &ea_buf;
-	__u32 res = GUARD_RES_NONE;
-	struct dentry *dentry = (struct dentry *)ctx[1];
-	if (!dentry)
-		return 0;
+	return judge_dentry((struct dentry *)ctx[1], EVENT_ATTR);
+}
 
-	struct inode *inode;
-	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
+// Since 6.2 the POSIX ACL xattrs (setfacl, getfacl) pass these instead of inode_*xattr.
+SEC("lsm/inode_set_acl")
+int guard_inode_set_acl(unsigned long long *ctx)
+{
+	return judge_dentry((struct dentry *)ctx[1], EVENT_ATTR);
+}
 
-	if (is_guarded_access(dentry, inode, &res))
-		return check_and_emit(EVENT_ATTR, dentry, NULL, false, NULL, false, false, res);
+SEC("lsm/inode_remove_acl")
+int guard_inode_remove_acl(unsigned long long *ctx)
+{
+	return judge_dentry((struct dentry *)ctx[1], EVENT_ATTR);
+}
 
-	return 0;
+SEC("lsm/inode_get_acl")
+int guard_inode_get_acl(unsigned long long *ctx)
+{
+	return judge_dentry((struct dentry *)ctx[1], EVENT_STAT);
+}
+
+// Since 6.17: file_getattr(2)/file_setattr(2) name a file they don't open; also FS_IOC_[GS]ETFLAGS.
+SEC("lsm/inode_file_setattr")
+int guard_inode_file_setattr(unsigned long long *ctx)
+{
+	return judge_dentry((struct dentry *)ctx[0], EVENT_ATTR);
+}
+
+SEC("lsm/inode_file_getattr")
+int guard_inode_file_getattr(unsigned long long *ctx)
+{
+	return judge_dentry((struct dentry *)ctx[0], EVENT_STAT);
+}
+
+// An inotify or fanotify watch reports the names and activity in a tree: judged as listing it.
+SEC("lsm/path_notify")
+int guard_path_notify(unsigned long long *ctx)
+{
+	return judge_dentry(get_dentry_from_path((void *)ctx[0]), EVENT_READ);
 }
 
 SEC("lsm/path_mknod")
@@ -2572,34 +2966,24 @@ int guard_path_mknod(unsigned long long *ctx)
 	return 0;
 }
 
-SEC("lsm/path_rmdir")
-int guard_path_rmdir(unsigned long long *ctx)
+static __always_inline int judge_rmdir(struct dentry *parent, struct dentry *dentry, bool again)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	struct dentry *dentry = (struct dentry *)ctx[1];
-	if (!dentry)
-		return 0;
-
 	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
 	__u32 ires = GUARD_RES_NONE;
 	bool inode_was_guarded = read_inode_guard(inode, &ires);
-
-	struct inode *parent_inode = get_inode_from_path((void *)ctx[0]);
-	struct dentry *parent = get_dentry_from_path((void *)ctx[0]);
 
 	int ret;
 	if (inode && inode_is_watch_root(inode, &res)) {
 		// A root is judged by its own resource: removed from an unguarded parent, the parent's
 		// owner can put an unguarded directory or a symlink at its name; from a [narrow]'s parent
 		// tree, a writer of that tree would recreate it under the wider whitelist.
-		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, false, res);
-	} else if (parent && parent_inode && guarded_map_hit(parent, parent_inode, 32, &res)) {
-		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, false, res);
-	} else if (parent && guarded_ancestor_within_limit(parent, &res, ANCESTOR_WALK)) {
-		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, false, res);
+		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, again, res);
+	} else if (guarded_dir(parent, &res)) {
+		ret = check_and_emit(EVENT_DELETE, dentry, NULL, false, NULL, false, again, res);
 	} else {
 		ret = 0;
 	}
@@ -2609,6 +2993,64 @@ int guard_path_rmdir(unsigned long long *ctx)
 	if (ret == 0 && inode_was_guarded)
 		note_root_moved(inode, NULL);
 	return ret;
+}
+
+SEC("lsm/path_rmdir")
+int guard_path_rmdir(unsigned long long *ctx)
+{
+	struct dentry *dentry = (struct dentry *)ctx[1];
+	return dentry ? judge_rmdir(get_dentry_from_path((void *)ctx[0]), dentry, false) : 0;
+}
+
+// The inode_* runs (see judge_unlink); guard_inode_unlink and guard_inode_rename hold theirs.
+SEC("lsm/inode_rmdir")
+int guard_inode_rmdir(unsigned long long *ctx)
+{
+	struct dentry *dentry = (struct dentry *)ctx[1];
+	return dentry ? judge_rmdir(dentry_dir(dentry), dentry, true) : 0;
+}
+
+SEC("lsm/inode_link")
+int guard_inode_link(unsigned long long *ctx)
+{
+	struct dentry *old_dentry = (struct dentry *)ctx[0];
+	struct dentry *new_dentry = (struct dentry *)ctx[2];
+	return old_dentry && new_dentry ? judge_link(old_dentry, dentry_dir(new_dentry), new_dentry, true) : 0;
+}
+
+// inode_new judges a name made in a guarded directory.
+static __always_inline int inode_new(struct dentry *dentry, __u32 type)
+{
+	struct emit_args ea_buf = {};
+	struct emit_args *ea = &ea_buf;
+	__u32 res = GUARD_RES_NONE;
+	if (!guarded_dir(dentry_dir(dentry), &res))
+		return 0;
+	return check_and_emit(type, dentry, NULL, false, NULL, false, true, res);
+}
+
+SEC("lsm/inode_create")
+int guard_inode_create(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1], EVENT_MKNOD);
+}
+
+SEC("lsm/inode_mknod")
+int guard_inode_mknod(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1], EVENT_MKNOD);
+}
+
+SEC("lsm/inode_mkdir")
+int guard_inode_mkdir(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1], EVENT_MKDIR);
+}
+
+SEC("lsm/inode_symlink")
+int guard_inode_symlink(unsigned long long *ctx)
+{
+	return inode_new((struct dentry *)ctx[1], EVENT_SYMLINK);
 }
 
 // stat/statx/lstat on a guarded path leaks size, mtime, mode, owner, nlink and existence: denied
@@ -2632,18 +3074,13 @@ int guard_inode_getattr(unsigned long long *ctx)
 
 	if (off_guarded_fs(dentry, inode) || !is_guarded_access(dentry, inode, &res))
 		return 0;
+	// disconnected_file: before 6.7 overlayfs stats a copied-up file's origin that way, so `ls` would fail
+	// in containers. Metadata of a file that can't be opened; one with a row is judged below.
+	if (res == GUARD_RES_GLOBAL)
+		return 0;
 
-	// Allow stat of the watch-root DIRECTORY itself: leaks almost nothing (the path is in the
-	// config) and denying breaks `mkdir -p`, path probes and `ls` of the parent. A single-file
-	// watch root IS the secret, so its stat stays denied, as does a [narrow] root's, which its
-	// parent tree denied before the narrow existed.
-	if (inode && inode_is_watch_root(inode, &res)) {
-		umode_t mode = 0;
-		bpf_probe_read_kernel(&mode, sizeof(mode), &inode->i_mode);
-		struct res_config *rc = res_cfg(res);
-		if ((mode & S_IFMT) == S_IFDIR && rc && !rc->nested)
-			return 0;
-	}
+	if (is_root_dir(inode))
+		return 0;
 
 	return check_and_emit(EVENT_STAT, dentry, NULL, false, NULL, false, false, res);
 }
@@ -2894,9 +3331,11 @@ static __always_inline int note_bus_connect(struct sock *sk, struct sock *peer, 
 	struct bus_conn *cur = bpf_map_lookup_elem(&guard_bus_conns, &key);
 	if (cur && cur->start == v.start && cur->htgid == tgid)
 		return 0; // keep this process's first connect
-	struct exec_stamp *st = bpf_map_lookup_elem(&exe_stamps, &tgid);
+	// Userspace attests by the rows alone.
+	struct exec_stamp st = {};
+	int settled = !proc_settle(task) && !suspect_settle(task);
 	// No stamp: exec'd before the guard. Started before the registration: never attested either.
-	v.seq = st && v.start >= since ? st->seq : 0;
+	v.seq = settled && stamp_of(task, &st) && v.start >= since ? st.seq : 0;
 	bpf_map_update_elem(&guard_bus_conns, &key, &v, BPF_ANY); // full: no row, refused
 	return 0;
 }
@@ -3108,37 +3547,40 @@ int guard_socket_getsockopt(unsigned long long *ctx)
 // leak no content. Reads, writes, execs, deletes and stat are enforced in file_open and the
 // path_*/inode_* hooks, which carry a dentry.
 
-SEC("lsm/sb_mount")
-int guard_sb_mount(unsigned long long *ctx)
+// judge_mount: at is where something is about to be mounted. Over a guarded path it would show an
+// admitted program another tree. A file made since the last sweep has no row: its parent decides.
+static __always_inline int judge_mount(struct path *at)
 {
 	struct emit_args ea_buf = {};
 	struct emit_args *ea = &ea_buf;
 	__u32 res = GUARD_RES_NONE;
-	// ctx[1] is the mount point path (struct path *)
-	struct path *mount_path = (struct path *)ctx[1];
-	if (!mount_path)
+	struct dentry *dentry = NULL;
+	struct inode *inode = NULL;
+	if (!at)
 		return 0;
-
-	struct dentry *dentry;
-	bpf_probe_read_kernel(&dentry, sizeof(dentry), &mount_path->dentry);
+	bpf_probe_read_kernel(&dentry, sizeof(dentry), &at->dentry);
 	if (!dentry)
 		return 0;
-
-	struct inode *inode;
 	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
-	if (!inode)
+	if (!inode || off_guarded_fs(dentry, inode) || !is_guarded_access(dentry, inode, &res))
 		return 0;
+	// Not write_intent: in GUARD_MODE_READONLY a mount over the guarded dir passes. systemd's
+	// namespace setup for the daemon unit's helpers (ExecReload=/bin/kill with
+	// ReadWritePaths=/etc/app-listener) bind-mounts the dir and fails with 226/NAMESPACE otherwise.
+	return check_and_emit(EVENT_OPEN, dentry, NULL, false, NULL, false, false, res);
+}
 
-	if (guarded_map_hit(dentry, inode, 32, &res)) {
-		// Not write_intent: in GUARD_MODE_READONLY a mount over the guarded dir passes. Blocking it
-		// broke systemd's namespace setup for the daemon unit's helpers (ExecReload=/bin/kill with
-		// ReadWritePaths=/etc/app-listener bind-mounts the dir, giving 226/NAMESPACE). mount(2)
-		// needs CAP_SYS_ADMIN, outside what an LSM file guard can contain; whitelist/blacklist
-		// still deny (mount-shadow regression test).
-		return check_and_emit(EVENT_OPEN, dentry, NULL, false, NULL, false, false, res);
-	}
+SEC("lsm/sb_mount")
+int guard_sb_mount(unsigned long long *ctx)
+{
+	return judge_mount((struct path *)ctx[1]);
+}
 
-	return 0;
+// move_mount(2) (open_tree, fsmount) attaches a mount without passing sb_mount.
+SEC("lsm/move_mount")
+int guard_move_mount(unsigned long long *ctx)
+{
+	return judge_mount((struct path *)ctx[1]);
 }
 
 // is_inspector: out of line so the answer is a scalar. Inlined, clang ORs the lookup's pointer into
@@ -3156,8 +3598,7 @@ static __always_inline int current_is_inspector(void)
 	struct inode_key ik = {};
 	if (!get_current_exe_inode(&ik) || !is_inspector(&ik))
 		return 0;
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	if (bpf_map_lookup_elem(&trust_code_suspect, &tgid))
+	if (code_suspect())
 		return 0;
 	return !exe_refused((struct task_struct *)bpf_get_current_task(), &ik);
 }
@@ -3170,19 +3611,13 @@ int guard_task_prctl(unsigned long long *ctx)
 }
 
 // judge_process_access refuses access to a tainted process (one holding guarded content in memory)
-// unless the caller is whitelisted, or only reads metadata and is an inspector. One body for
-// ptrace_access_check and proc_mem_gate: a mem fd's use is judged as a fresh open would be.
+// unless the caller is whitelisted and not code-suspect, or only reads metadata and is an inspector.
+// One body for ptrace_access_check and proc_mem_gate: a mem fd's use is judged as a fresh open would be.
 static __noinline int judge_process_access(struct task_struct *child, __u32 mode, __u32 reason, __u32 type)
 {
-	__u32 res = GUARD_RES_NONE;
-	__u32 pid;
-	bpf_probe_read_kernel(&pid, sizeof(pid), &child->tgid);
-
 	// Judge the caller by the whitelist of the resource whose content the target holds.
-	__u32 *val = bpf_map_lookup_elem(&guard_tainted_pids, &pid);
-	if (val)
-		res = *val;
-	else if (!(mode & PTRACE_MODE_ATTACH))
+	__u32 res = taint_of(child);
+	if (res == GUARD_RES_NONE && !(mode & PTRACE_MODE_ATTACH))
 		return 0;
 
 	if (mode & PTRACE_MODE_ATTACH) {
@@ -3193,12 +3628,13 @@ static __noinline int judge_process_access(struct task_struct *child, __u32 mode
 				// memory must satisfy every guard.
 				res = GUARD_RES_GLOBAL;
 			} else if (res == GUARD_RES_NONE) {
-				// A read-only tree's writer is never tainted, but its image is what may write that
-				// tree (and the tree is trusted code): memory access needs a caller that tree also
-				// allows. Metadata-only inspection stays open.
-				__u32 *writer_res = bpf_map_lookup_elem(&guard_exe_union, &child_ino);
-				if (writer_res && is_readonly_mode(*writer_res))
-					res = *writer_res;
+				// Not tainted, but whoever attaches now reads what it reads later: a process older
+				// than the guard, or one whose taint could not be recorded. A read-only tree's writer
+				// never is, and its image is what may write that tree (trusted code). Metadata-only
+				// inspection stays open.
+				__u32 *exe_res = bpf_map_lookup_elem(&guard_exe_union, &child_ino);
+				if (exe_res)
+					res = *exe_res;
 			}
 		}
 		if (res == GUARD_RES_NONE)
@@ -3231,27 +3667,143 @@ static __noinline int judge_process_access(struct task_struct *child, __u32 mode
 						       &exe_ik.ino));
 
 	__u8 *action = bpf_map_lookup_elem(&guard_exe_actions, &exe_ik);
-	if (!is_allow_action(action))
-		return emit_process_denial(reason, type, child, 0, mode, res);
-
-	return 0;
+	if (is_allow_action(action)) {
+		// As for a file (check_and_emit_args): or a marked process takes the secret from a clean one's memory.
+		__u32 why = *action == GUARD_ALLOW ? code_suspect() : 0;
+		if (!why)
+			return 0;
+		reason |= why << GUARD_REASON_SUSPECT_SHIFT;
+	}
+	return deny_if(emit_process_denial(reason, type, child, 0, mode, res));
 }
 
-#define PROC_SUPER_MAGIC 0x9fa0
-
-struct mm_struct___owner {
-	struct task_struct *owner; // CONFIG_MEMCG
-} __attribute__((preserve_access_index));
-
 // judge_mem_target is judge_process_access for memory; a process's own memory is never refused.
-static __always_inline int judge_mem_target(struct task_struct *target, __u32 type)
+static __always_inline int judge_mem_target(struct task_struct *target, __u32 type, __u32 reason)
 {
 	__u32 tgid = 0;
 	bpf_probe_read_kernel(&tgid, sizeof(tgid), &target->tgid);
 	if (tgid == bpf_get_current_pid_tgid() >> 32)
 		return 0;
-	return judge_process_access(target, PTRACE_MODE_ATTACH, GUARD_REASON_PROC_MEM, type);
+	return judge_process_access(target, PTRACE_MODE_ATTACH, reason, type);
 }
+
+// A perf event copies its target's user stack and registers into a buffer its opener maps, past every
+// ptrace and file hook, and stays through the target's exec. Opening one is judged as an attach.
+// guard_perf_watched: processes an event was opened on. An open first adds the row, then reads the
+// target's taint; an exec of a whitelisted image first taints, then reads the row (perf_watched): one
+// of two racing sees the other, though the event joins the target's context only later.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct proc_key);
+	__type(value, __u8);
+} guard_perf_watched SEC(".maps");
+
+#define PERF_SAMPLE_REGS_USER (1U << 12)
+#define PERF_SAMPLE_STACK_USER (1U << 13)
+#define PERF_SAMPLE_REGS_INTR (1U << 18)
+#define PERF_SAMPLE_MEMORY (PERF_SAMPLE_REGS_USER | PERF_SAMPLE_STACK_USER | PERF_SAMPLE_REGS_INTR)
+
+struct task_struct___two_ctx { // before 6.2: one context per kind of PMU
+	struct perf_event_context *perf_event_ctxp[2];
+} __attribute__((preserve_access_index));
+
+static __always_inline int ctx_has_events(struct perf_event_context *c)
+{
+	return c && BPF_CORE_READ(c, nr_events) != 0;
+}
+
+// perf_watched: a perf event reads task's memory, or may: its context has one (inherited, or older than
+// the guard), or one was opened on its process.
+static __noinline int perf_watched(struct task_struct *task)
+{
+	struct proc_key k;
+	proc_key_of(task, &k);
+	if (bpf_map_lookup_elem(&guard_perf_watched, &k))
+		return 1;
+	struct task_struct___two_ctx *old = (void *)task;
+	if (bpf_core_field_exists(old->perf_event_ctxp))
+		return ctx_has_events(BPF_CORE_READ(old, perf_event_ctxp[0])) ||
+		       ctx_has_events(BPF_CORE_READ(old, perf_event_ctxp[1]));
+	return ctx_has_events(BPF_CORE_READ(task, perf_event_ctxp));
+}
+
+#define CAP_SYS_PTRACE 19
+#define CAP_SYS_ADMIN 21
+#define CAP_PERFMON 38
+#define USERNS_WALK 8
+
+// may_open_perf: perf_check_permission's credential check, which the kernel makes only after this hook.
+// Answered here, or a refused open would leave its row, and with it any user could keep another's
+// process from starting whitelisted programs. A user namespace nested deeper counts as may.
+static __noinline int may_open_perf(struct task_struct *target)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!task || !target)
+		return 1;
+	if (BPF_CORE_READ(target, tgid) == bpf_get_current_pid_tgid() >> 32)
+		return 1;
+	const struct cred *cred = BPF_CORE_READ(task, cred);
+	const struct cred *tcred = BPF_CORE_READ(target, real_cred);
+	__u64 ids = bpf_get_current_uid_gid();
+	__u32 uid = (__u32)ids, gid = ids >> 32;
+	if (uid == BPF_CORE_READ(tcred, euid.val) && uid == BPF_CORE_READ(tcred, suid.val) &&
+	    uid == BPF_CORE_READ(tcred, uid.val) && gid == BPF_CORE_READ(tcred, egid.val) &&
+	    gid == BPF_CORE_READ(tcred, sgid.val) && gid == BPF_CORE_READ(tcred, gid.val))
+		return 1;
+
+	__u64 caps = 0;
+	bpf_probe_read_kernel(&caps, sizeof(caps), __builtin_preserve_access_index(&cred->cap_effective));
+	struct user_namespace *own = BPF_CORE_READ(cred, user_ns);
+	int level = BPF_CORE_READ(own, level);
+	if (!level && (caps & (1ULL << CAP_PERFMON | 1ULL << CAP_SYS_ADMIN)))
+		return 1;
+	struct user_namespace *ns = BPF_CORE_READ(tcred, user_ns);
+	for (int i = 0; i < USERNS_WALK; i++) {
+		if (ns == own)
+			return !!(caps & 1ULL << CAP_SYS_PTRACE);
+		if (BPF_CORE_READ(ns, level) <= level)
+			return 0;
+		struct user_namespace *up = BPF_CORE_READ(ns, parent);
+		if (up == own && BPF_CORE_READ(ns, owner.val) == BPF_CORE_READ(cred, euid.val))
+			return 1;
+		ns = up;
+	}
+	return 1;
+}
+
+// CPU-wide events (no target) that sample memory are refused to all but what every guard admits: they
+// see each process that runs there. Coarse, like the raw block-device gate.
+SEC("lsm/perf_event_alloc")
+int guard_perf_event_alloc(unsigned long long *ctx)
+{
+	struct perf_event *event = (struct perf_event *)ctx[0];
+	if (!event || BPF_CORE_READ(event, parent))
+		return 0; // a child's copy at fork: its original was judged, its exec will be
+	struct task_struct *target = BPF_CORE_READ(event, hw.target);
+	if (!target) {
+		if (!(BPF_CORE_READ(event, attr.sample_type) & PERF_SAMPLE_MEMORY))
+			return 0;
+		struct res_inode_key ek = {};
+		if (get_current_exe_inode(&ek.ino)) {
+			ek.res_id = GUARD_RES_GLOBAL |
+				    (0U - (__u32)exe_refused((struct task_struct *)bpf_get_current_task(), &ek.ino));
+			if (is_allow_action(bpf_map_lookup_elem(&guard_exe_actions, &ek)))
+				return 0;
+		}
+		return emit_process_denial(GUARD_REASON_PERF, EVENT_READ, NULL, 0, PTRACE_MODE_ATTACH, GUARD_RES_GLOBAL);
+	}
+	if (!may_open_perf(target))
+		return -EACCES;
+	struct proc_key k;
+	__u8 on = 1;
+	proc_key_of(target, &k);
+	if (bpf_map_update_elem(&guard_perf_watched, &k, &on, BPF_ANY))
+		return -ENOMEM;
+	return judge_mem_target(target, EVENT_READ, GUARD_REASON_PERF);
+}
+
+#define PROC_SUPER_MAGIC 0x9fa0
 
 // proc_mem_gate refuses opening (EVENT_OPEN) or using (EVENT_READ) /proc/<pid>/mem or
 // /proc/<pid>/task/<tid>/mem of a process ptrace_access_check would protect. The process comes from
@@ -3271,12 +3823,6 @@ static __noinline int proc_mem_gate(struct file *file, struct dentry *dentry, __
 	if (name[0] != 'm' || name[1] != 'e' || name[2] != 'm')
 		return 0;
 
-	// Refuses whitelisted callers too, unlike the judgement below.
-	__u32 res = GUARD_RES_NONE;
-	__u32 named = tainted_pid_by_name(dentry, &res);
-	if (named)
-		return emit_process_denial(GUARD_REASON_PROC_MEM, type, NULL, named, PTRACE_MODE_ATTACH, res);
-
 	struct inode *inode = BPF_CORE_READ(file, f_inode);
 	if (!inode || BPF_CORE_READ(inode, i_sb, s_magic) != PROC_SUPER_MAGIC)
 		return 0;
@@ -3285,6 +3831,16 @@ static __noinline int proc_mem_gate(struct file *file, struct dentry *dentry, __
 	struct pid *pid = BPF_CORE_READ(pi, pid);
 	if (!pid)
 		return 0;
+
+	struct hlist_node *link = BPF_CORE_READ(pid, tasks[PIDTYPE_PID].first);
+	struct task_struct *target = link ? (void *)link - bpf_core_field_offset(struct task_struct, pid_links) : NULL;
+	__u32 named = target ? pid_named(dentry) : 0;
+	if (named && named == BPF_CORE_READ(target, tgid)) {
+		// Refuses whitelisted callers too, unlike the judgement below.
+		__u32 res = group_taint(target);
+		if (res != GUARD_RES_NONE)
+			return emit_process_denial(GUARD_REASON_PROC_MEM, type, NULL, named, PTRACE_MODE_ATTACH, res);
+	}
 
 	struct task_struct *owner = NULL;
 	if (type == EVENT_READ) {
@@ -3298,13 +3854,12 @@ static __noinline int proc_mem_gate(struct file *file, struct dentry *dentry, __
 		struct mm_struct___owner *omm = (void *)mm;
 		if (bpf_core_field_exists(omm->owner))
 			owner = BPF_CORE_READ(omm, owner);
-		if (owner && judge_mem_target(owner, type))
+		if (owner && judge_mem_target(owner, type, GUARD_REASON_PROC_MEM))
 			return -EPERM;
 	}
 
-	struct hlist_node *link = BPF_CORE_READ(pid, tasks[PIDTYPE_PID].first);
-	if (link)
-		return judge_mem_target((void *)link - bpf_core_field_offset(struct task_struct, pid_links), type);
+	if (target)
+		return judge_mem_target(target, type, GUARD_REASON_PROC_MEM);
 	// Thread gone and no owner, but the memory lives: whose it is can't be told. An open is left to
 	// ptrace_access_check, which mem_open runs next.
 	if (type == EVENT_READ && !owner)
@@ -3325,7 +3880,7 @@ int guard_ptrace_access_check(unsigned long long *ctx)
 	return judge_process_access(child, (__u32)ctx[1], GUARD_REASON_PTRACE, EVENT_READ);
 }
 
-// include/linux/sched.h, include/linux/sched/signal.h: stable since before the 5.17 floor.
+// include/linux/sched.h, include/linux/sched/signal.h: stable since before the 6.1 floor.
 #define PF_SIGNALED 0x00000400
 #define SIGNAL_GROUP_EXIT 0x00000004
 
@@ -3349,12 +3904,8 @@ int guard_cred_prepare(unsigned long long *ctx)
 	if (BPF_CORE_READ(t, signal, flags) & SIGNAL_GROUP_EXIT)
 		return 0;
 
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u32 res;
-	__u32 *taint = bpf_map_lookup_elem(&guard_tainted_pids, &tgid);
-	if (taint) {
-		res = *taint;
-	} else {
+	__u32 res = taint_of((struct task_struct *)bpf_get_current_task());
+	if (res == GUARD_RES_NONE) {
 		struct inode *exe = BPF_CORE_READ(t, mm, exe_file, f_inode);
 		if (!exe)
 			return 0;  // kernel thread: no image, no secrets
@@ -3369,17 +3920,34 @@ int guard_cred_prepare(unsigned long long *ctx)
 	return emit_process_denial(GUARD_REASON_COREDUMP, EVENT_READ, t, 0, 0, res);
 }
 
+// sheds_tracer_identity: a whitelisted program (or inspector) that traces a process execs. It was let
+// attach for what it is, and its tracees go with it to whatever image comes next.
+static __noinline int sheds_tracer_identity(void)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	if (!task)
+		return 0;
+	struct list_head *first = BPF_CORE_READ(task, ptraced.next);
+	if (!first || first == __builtin_preserve_access_index(&task->ptraced))
+		return 0;
+	// The real key, as guard_exe_union's: a multicall applet (nohup, env) execs its caller's command too.
+	struct inode_key exe = {};
+	return inode_key_of(BPF_CORE_READ(task, mm, exe_file, f_inode), &exe) &&
+	       (bpf_map_lookup_elem(&guard_exe_union, &exe) || is_inspector(&exe));
+}
+
 SEC("lsm/bprm_check_security")
 int guard_bprm_check_security(unsigned long long *ctx)
 {
 	__u32 res = GUARD_RES_NONE;
 	// Executing a whitelisted binary while ptraced hands the tracer the victim's whole memory: the
-	// tracer may have attached BEFORE the victim's exe identity was whitelisted (so the attach
-	// check couldn't deny) and PEEKDATA fires no further hook. Allow the exec only if the tracer is
-	// whitelisted.
+	// tracer attached before the victim had that identity (so the attach check couldn't deny) and
+	// PEEKDATA fires no further hook.
 	struct linux_binprm *bprm = (struct linux_binprm *)ctx[0];
 	if (!bprm)
 		return 0;
+	if (sheds_tracer_identity())
+		return emit_process_denial(GUARD_REASON_TRACED_EXEC, EVENT_OPEN, NULL, 0, 0, GUARD_RES_GLOBAL);
 
 	struct file *file = NULL;
 	bpf_probe_read_kernel(&file, sizeof(file), &bprm->file);
@@ -3426,31 +3994,33 @@ int guard_bprm_check_security(unsigned long long *ctx)
 	if (!task)
 		return 0;
 
-	// Only TRACED processes race: an untraced exec is the normal exec-open attribution path (a
-	// non-whitelisted launcher may run a whitelisted in-tree binary; the exec fd is never exposed
-	// to it).
+	// Its memory would reach whoever opened the event, whitelisted or not: the opener isn't known.
+	if (perf_watched(task))
+		return emit_process_denial(GUARD_REASON_PERF, EVENT_OPEN, task, 0, 0, res);
+
+	// Whoever the tracer is: it is checked by no hook again, and may exec another program at once
+	// (`ssh-agent CMD`, `gpg-agent --daemon CMD`) and keep its tracee. For a traced task ->parent is the
+	// tracer. An untraced exec is the exec-open attribution path (a non-whitelisted launcher may run a
+	// whitelisted in-tree binary; the exec fd is never exposed to it).
 	__u32 ptrace_flags = 0;
 	bpf_probe_read_kernel(&ptrace_flags, sizeof(ptrace_flags), &task->ptrace);
 	if (!ptrace_flags)
 		return 0;
+	return emit_process_denial(GUARD_REASON_TRACED_EXEC, EVENT_OPEN, BPF_CORE_READ(task, parent), 0, 0, res);
+}
 
-	// For a traced task ->parent is the tracer (real_parent is the biological parent). A
-	// non-whitelisted tracer must not gain a whitelisted image's memory via exec (it attached
-	// before the victim's identity existed and can PEEKDATA the content once read).
-	struct task_struct *tracer = NULL;
-	bpf_probe_read_kernel(&tracer, sizeof(tracer), &task->parent);
-	if (!tracer)
-		return emit_process_denial(GUARD_REASON_TRACED_EXEC, EVENT_OPEN, NULL, 0, 0, res);
+static long note_exe_sb(struct bpf_map *map, struct inode_key *k, __u32 *res, __u64 *sbdev)
+{
+	exe_note_sb_gone(k, *sbdev);
+	return 0;
+}
 
-	struct res_inode_key tracer_ik = {};
-	if (!get_task_exe_inode(tracer, &tracer_ik.ino))
-		return emit_process_denial(GUARD_REASON_TRACED_EXEC, EVENT_OPEN, tracer, 0, 0, res);  // no resolvable identity: fail closed
-	tracer_ik.res_id = res | (0U - (__u32)exe_refused(tracer, &tracer_ik.ino));
-
-	__u8 *tracer_action = bpf_map_lookup_elem(&guard_exe_actions, &tracer_ik);
-	if (!is_allow_action(tracer_action))
-		return emit_process_denial(GUARD_REASON_TRACED_EXEC, EVENT_OPEN, tracer, 0, 0, res);
-
+// guard_sb_delete: an unmounted filesystem's whitelisted binaries (exe_supersede.h).
+SEC("lsm/sb_delete")
+int guard_sb_delete(unsigned long long *ctx)
+{
+	__u64 sbdev = super_dev((struct super_block *)ctx[0]);
+	bpf_for_each_map_elem(&guard_exe_union, note_exe_sb, &sbdev, 0);
 	return 0;
 }
 
@@ -3461,10 +4031,12 @@ int guard_bprm_check_security(unsigned long long *ctx)
 // ReconcileInodes caused false DENYs: past root_in_chain's bounded walk a collision fails closed,
 // and a recycled watch-root number exact-matched the root.
 //
-// i_nlink == 0 is the load-bearing check. inode_free_security fires for EVERY inode leaving memory,
+// inode_gone is the load-bearing check. inode_free_security fires for EVERY inode leaving memory,
 // incl. live files evicted from the cache (memory pressure, drop_caches, fscrypt lock). Forgetting
 // a live file would unguard it, and a live watch root the entire tree. Only a nameless file is
-// really gone.
+// really gone, and tmpfs's at unmount: the next filesystem gets its device and numbers. On any other
+// filesystem the rows outlive an unmount: it may come back under the same device, and must not be
+// readable before the next sweep.
 //
 // Separate program so it adds nothing to the verifier budget of rename/unlink/link
 // (guard_path_rename sits at the 1M-insn limit, issue #45). Best-effort: without it stale entries
@@ -3476,9 +4048,7 @@ int guard_inode_free(unsigned long long *ctx)
 	if (!inode)
 		return 0;
 
-	unsigned int nlink = 1;
-	bpf_probe_read_kernel(&nlink, sizeof(nlink), &inode->i_nlink);
-	if (nlink != 0)
+	if (!inode_gone(inode))
 		return 0; // live file leaving the cache, not a deletion
 
 	__u64 ino = 0;
@@ -3500,6 +4070,8 @@ int guard_inode_free(unsigned long long *ctx)
 	__u32 *val = bpf_map_lookup_elem(&guard_inodes, &ikey);
 	__u32 owner = val ? *val : GUARD_RES_NONE;
 	bpf_map_delete_elem(&guard_inodes, &ikey);
+	if (!bpf_map_delete_elem(&guard_left_behind, &ikey))
+		left_changed();
 
 	// A deleted watch root protects nothing and its number is about to be reused: forget it (0
 	// matches no inode) so another file can't exact-match the root. Userspace re-anchors on its
@@ -3508,6 +4080,9 @@ int guard_inode_free(unsigned long long *ctx)
 		struct res_config *cfg = bpf_map_lookup_elem(&guard_res_config, &owner);
 		if (cfg && cfg->root_dev == ikey.dev && cfg->root_ino == ino)
 			cfg->root_ino = 0;
+		struct inode_key *next = bpf_map_lookup_elem(&guard_root_next, &owner);
+		if (next && next->dev == ikey.dev) // compare-and-swap: a save may be replacing it
+			__sync_val_compare_and_swap(&next->ino, ino, 0);
 	}
 	return 0;
 }
@@ -3529,10 +4104,12 @@ int guard_inode_free(unsigned long long *ctx)
 SEC("lsm/bprm_committed_creds")
 int guard_bprm_committed(unsigned long long *ctx)
 {
+	proc_settle((struct task_struct *)bpf_get_current_task());
 	exe_stamp_exec();
 
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	__u32 *taint_res = bpf_map_lookup_elem(&guard_tainted_pids, &tgid);
+	struct proc_key pk;
+	current_key(&pk);
+	__u64 *taint_res = bpf_map_lookup_elem(&guard_tainted_pids, &pk);
 	if (!taint_res)
 		return 0;
 	__u32 res = *taint_res;
@@ -3574,8 +4151,15 @@ int guard_bprm_committed(unsigned long long *ctx)
 			return 0; // a whitelisted image may read the resource: stays tainted
 	}
 
-	bpf_map_delete_elem(&guard_tainted_pids, &tgid);
+	bpf_map_delete_elem(&guard_tainted_pids, &pk);
 	return 0;
+}
+
+// mc_at keeps the mask in the code: clang drops one it can prove redundant, which a 6.5 verifier can't.
+static __always_inline long mc_at(long i)
+{
+	barrier_var(i);
+	return i & (MAX_PATH - 1);
 }
 
 // mc_basename copies the last '/'-separated component of the string read into s (n: the read's
@@ -3593,7 +4177,7 @@ static __always_inline int mc_basename(const char *s, long n, char *name)
 			start = 0;
 			break;
 		}
-		if (s[idx & (MAX_PATH - 1)] == '/') {
+		if (s[mc_at(idx)] == '/') {
 			start = idx + 1;
 			break;
 		}
@@ -3602,7 +4186,7 @@ static __always_inline int mc_basename(const char *s, long n, char *name)
 	if (start < 0 || blen <= 0 || blen >= MC_NAME)
 		return 0;
 	for (int k = 0; k < MC_NAME; k++)
-		name[k] = k < blen ? s[(start + k) & (MAX_PATH - 1)] : 0;
+		name[k] = k < blen ? s[mc_at(start + k)] : 0;
 	return 1;
 }
 
@@ -3632,10 +4216,10 @@ int guard_exec_applet(unsigned long long *ctx)
 	if (!bpf_map_lookup_elem(&guard_multicall, &real))
 		return 0;
 
-	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
-	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
-	struct exec_stamp *st = bpf_map_lookup_elem(&exe_stamps, &tgid);
-	if (!st || st->start != leader_start(task))
+	struct proc_key pk;
+	current_key(&pk);
+	struct exec_stamp *st = bpf_map_lookup_elem(&exe_stamps, &pk);
+	if (!st)
 		return 0;
 	// A script or binfmt_misc image runs with an argv the kernel rewrote.
 	const char *filename = NULL, *interp = NULL;
@@ -3669,94 +4253,203 @@ int guard_exec_applet(unsigned long long *ctx)
 	return 0;
 }
 
-// guard_sched_process_fork taints the child of a tainted parent (it inherits the address space,
-// incl. guarded content; else process_vm_readv on the child reads the secret). Runs at
-// sched_process_fork, NOT security_task_alloc: at task_alloc the child's pid/tgid are still the
-// PARENT's (assigned later in copy_process), so only the parent would be re-stamped. Also fires for
-// thread creation (child->tgid == parent->tgid): a harmless no-op.
+// Fork (proc_state.h): the child runs its parent's image and inherits its address space, guarded
+// content included, so it gets the exec stamp and the taint.
+static __always_inline int proc_snapshot(struct task_struct *parent, __u64 child)
+{
+	struct stamp_pend p = {};
+	stamp_snapshot(parent, child, &p);
+	__u32 res = taint_of(parent);
+	p.taint = res == GUARD_RES_NONE ? 0 : (__u64)res + 1;
+	return bpf_map_update_elem(&stamp_pending, &child, &p, BPF_ANY);
+}
+
+// A process settles before its first thread, so an exec by another thread than the leader finds its
+// rows. A fork whose state can't be recorded is refused.
+SEC("lsm/task_alloc")
+int guard_task_alloc(unsigned long long *ctx)
+{
+	__u64 child = ctx[0];
+	struct task_struct *cur = (struct task_struct *)bpf_get_current_task();
+	if (is_kthread(cur)) {
+		bpf_map_delete_elem(&stamp_pending, &child);
+		return 0;
+	}
+	int unsettled = proc_settle(cur);
+	if (ctx[1] & CLONE_THREAD)
+		return unsettled ? -EAGAIN : 0;
+	return proc_snapshot(cur, child) ? -EAGAIN : 0;
+}
+
 SEC("tp_btf/sched_process_fork")
 int guard_sched_process_fork(unsigned long long *ctx)
 {
 	struct task_struct *parent = (struct task_struct *)ctx[0];
 	struct task_struct *child = (struct task_struct *)ctx[1];
-	if (!parent || !child)
+	if (!parent || !child || !leads(child))
 		return 0;
-
-	exe_stamp_fork(parent, child);
-
-	__u32 parent_tgid = 0;
-	bpf_probe_read_kernel(&parent_tgid, sizeof(parent_tgid), &parent->tgid);
-	__u32 *parent_res = bpf_map_lookup_elem(&guard_tainted_pids, &parent_tgid);
-	if (!parent_res)
-		return 0; // parent not tainted
-
-	__u32 child_tgid = 0;
-	bpf_probe_read_kernel(&child_tgid, sizeof(child_tgid), &child->tgid);
-
-	// The child holds the same content, so it inherits the same resource's judgement.
-	__u32 v = *parent_res;
-	if (bpf_map_update_elem(&guard_tainted_pids, &child_tgid, &v, BPF_ANY))
+	__u64 ptr = (__u64)child;
+	// No snapshot: forked while task_alloc wasn't attached.
+	if (!bpf_map_lookup_elem(&stamp_pending, &ptr) && !is_kthread(parent) && proc_snapshot(parent, ptr)) {
+		struct proc_key k;
+		proc_key_of(child, &k);
+		exe_stamp_lost(&k);
 		count_degrade(1);
+		return 0;
+	}
+	proc_settle(child);
 	return 0;
 }
 
-// Clear the tainted-PID entry on exit so a reused PID isn't stale-tainted.
+// guard_carry_taint gives the taint of a retired slot to its reload replacement, by swap: a taint
+// merged meanwhile keeps its value. Run by userspace (Guard.AdoptTaint).
+struct taint_carry {
+	__u32 from;
+	__u32 to;
+};
+
+static long carry_row(struct bpf_map *map, struct proc_key *k, __u64 *val, struct taint_carry *c)
+{
+	__sync_val_compare_and_swap(val, c->from, c->to);
+	return 0;
+}
+
+static long carry_pending(struct bpf_map *map, __u64 *k, struct stamp_pend *p, struct taint_carry *c)
+{
+	__sync_val_compare_and_swap(&p->taint, (__u64)c->from + 1, (__u64)c->to + 1);
+	return 0;
+}
+
+// guard_owner: the process that attached these guards, while it exists. Pinned with them: a later process
+// admits itself under what a killed daemon left only once this is empty (guard.LeftGuards). By the kernel's
+// own key: a pid means nothing to a reader in another pid namespace, or once it is reused.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1);
+	__type(key, struct proc_key);
+	__type(value, __u8);
+} guard_owner SEC(".maps");
+
+SEC("syscall")
+int guard_own(void *ctx)
+{
+	struct proc_key k;
+	__u8 one = 1;
+	current_key(&k);
+	return bpf_map_update_elem(&guard_owner, &k, &one, BPF_ANY) ? 1 : 0;
+}
+
+SEC("syscall")
+int guard_carry_taint(struct taint_carry *arg)
+{
+	struct taint_carry c = {.from = arg->from, .to = arg->to};
+	// Snapshots first: one settled in between becomes a row the second walk sees.
+	bpf_for_each_map_elem(&stamp_pending, carry_pending, &c, 0);
+	bpf_for_each_map_elem(&guard_tainted_pids, carry_row, &c, 0);
+	return 0;
+}
+
+// Per task, threads and failed forks included (leads): only the leader takes the rows with it, or a
+// thread's exit would strip a running process's taint and reopen process_vm_readv/ptrace.
 SEC("lsm/task_free")
 int guard_task_free(unsigned long long *ctx)
 {
 	struct task_struct *task = (struct task_struct *)ctx[0];
-
 	if (!task)
 		return 0;
-
-	// guard_tainted_pids is keyed on tgid: clear only when the GROUP LEADER exits.
-	// security_task_free fires per task incl. threads; deleting on any thread's exit (pid != tgid)
-	// would strip a running multithreaded process's taint and reopen process_vm_readv/ptrace.
-	__u32 pid, tgid;
-	bpf_probe_read_kernel(&pid, sizeof(pid), &task->pid);
-	bpf_probe_read_kernel(&tgid, sizeof(tgid), &task->tgid);
-	if (pid != tgid)
+	__u64 ptr = (__u64)task;
+	bpf_map_delete_elem(&stamp_pending, &ptr);
+	if (!leads(task))
 		return 0;
-
-	bpf_map_delete_elem(&guard_tainted_pids, &tgid);
+	struct proc_key k;
+	proc_key_of(task, &k);
+	bpf_map_delete_elem(&guard_tainted_pids, &k);
+	bpf_map_delete_elem(&exe_stamps, &k);
+	bpf_map_delete_elem(&guard_perf_watched, &k);
+	bpf_map_delete_elem(&guard_owner, &k);
 	// Keyed by host tgid only while the daemon is in the init pid namespace; otherwise a dead
 	// process's row stays until its key's next connect, and its htgid's stamp no longer matches.
+	__u32 tgid = k.tgid;
 	struct bus_conn *bc = bpf_map_lookup_elem(&guard_bus_conns, &tgid);
-	if (bc && bc->start == leader_start(task) && bc->htgid == tgid)
+	if (bc && bc->start == k.start && bc->htgid == tgid)
 		bpf_map_delete_elem(&guard_bus_conns, &tgid);
-	exe_stamp_free(task, tgid);
 	return 0;
 }
 
-// Superseded keys (exe_supersede.h): a whitelisted binary losing its last link. Separate programs,
-// so guard_path_rename's verifier budget is untouched.
+// The inode_* run of judge_unlink / judge_rename, then superseded keys (exe_supersede.h): a whitelisted
+// binary losing its last link. Separate programs, so guard_path_rename's verifier budget is untouched.
 SEC("lsm/inode_unlink")
 int guard_inode_unlink(unsigned long long *ctx)
 {
 	struct dentry *dentry = (struct dentry *)ctx[1];
 	if (!dentry)
 		return 0;
-	struct inode *inode = NULL;
-	bpf_probe_read_kernel(&inode, sizeof(inode), &dentry->d_inode);
+	int ret = judge_unlink(dentry_dir(dentry), dentry, true);
+	if (ret)
+		return ret;
+	if (note_left_behind(dentry))
+		return -EPERM;
+	struct inode *inode = dentry_inode(dentry);
 	struct inode_key k = {};
 	if (!exe_last_link_key(inode, &k) || !bpf_map_lookup_elem(&guard_exe_union, &k))
 		return 0;
-	return exe_note_supersede(&k, 0) ? -EPERM : 0;
+	return deny_if(exe_note_supersede(&k, 0));
 }
 
 // A rename over a file unlinks the victim with no inode_unlink. The hook carries no flags: for
 // RENAME_EXCHANGE it runs once per side, marking a whitelisted side that keeps its link (stricter:
-// later execs of it are refused).
+// later execs of it are refused), and one with other names as left behind.
 SEC("lsm/inode_rename")
 int guard_inode_rename(unsigned long long *ctx)
 {
+	struct dentry *old_dentry = (struct dentry *)ctx[1];
 	struct dentry *new_dentry = (struct dentry *)ctx[3];
-	if (!new_dentry)
+	if (!old_dentry || !new_dentry)
 		return 0;
-	struct inode *victim = NULL;
-	bpf_probe_read_kernel(&victim, sizeof(victim), &new_dentry->d_inode);
+	int ret = judge_rename(dentry_dir(old_dentry), old_dentry, dentry_dir(new_dentry), new_dentry, 0, true);
+	if (ret)
+		return ret;
+	settle_moved(old_dentry, new_dentry);
+	if (note_left_behind(new_dentry))
+		return -EPERM;
+	struct inode *victim = dentry_inode(new_dentry);
 	struct inode_key k = {};
 	if (!exe_last_link_key(victim, &k) || !bpf_map_lookup_elem(&guard_exe_union, &k))
 		return 0;
-	return exe_note_supersede(&k, 0) ? -EPERM : 0;
+	return deny_if(exe_note_supersede(&k, 0));
+}
+
+// guard_refuse_traced marks code-suspect every process running a whitelisted image under a perf event, or
+// a tracer that image's whitelist doesn't admit (a code-suspect one never): attached before the image was
+// whitelisted, it would read all the process reads from then on, through no further hook. Run by
+// userspace between the image's guard_exe_union row, which refuses later attaches, and its first ALLOW
+// row. Writes each marked tgid.
+SEC("iter/task")
+int guard_refuse_traced(struct bpf_iter__task *ctx)
+{
+	struct task_struct *task = ctx->task;
+	if (!task)
+		return 0;
+	int watched = perf_watched(task);
+	if (!watched && !BPF_CORE_READ(task, ptrace))
+		return 0;
+	struct inode_key exe = {};
+	if (!get_task_exe_inode(task, &exe))
+		return 0;
+	__u32 *res = bpf_map_lookup_elem(&guard_exe_union, &exe);
+	if (!res)
+		return 0;
+	struct task_struct *tracer = BPF_CORE_READ(task, parent);
+	struct res_inode_key tk = {};
+	if (!watched && tracer && !suspect_of(tracer) && get_task_exe_inode(tracer, &tk.ino)) {
+		tk.res_id = *res | (0U - (__u32)exe_refused(tracer, &tk.ino));
+		if (is_allow_action(bpf_map_lookup_elem(&guard_exe_actions, &tk)))
+			return 0;
+	}
+	struct proc_key k;
+	proc_key_of(task, &k);
+	__u32 failed = suspect_set(&k, SUSPECT_PRELOAD) ? 1U << 31 : 0;
+	__u32 out = k.tgid | failed;
+	bpf_seq_write(ctx->meta->seq, &out, sizeof(out));
+	return 0;
 }

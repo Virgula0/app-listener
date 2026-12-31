@@ -52,6 +52,30 @@ func (s *IntegrationSuite) launch(c testcontainers.Container, lc launchCase, ver
 	return out
 }
 
+// Bypass: a whitelisted runtime started to run its caller's code is refused the secret, but the ptrace gate judged it by
+// its inode alone: it read the secret out of a clean process of the same program instead.
+func (s *IntegrationSuite) TestDaemon_Bypass_SuspectProcessReachesCleanOne() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const app = "/opt/rt/suspect_attach"
+	s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener /opt/rt && printf '" + launchMarker + "' > " + launchSecret})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/suspect_attach"), app, 0o755))
+	s.startDaemon(c, "[watch /protected]\nneed_encryption: false\n"+app)
+
+	_, out := s.exec(c, []string{app, "attack", launchSecret})
+	for _, way := range []string{"OPEN", "CLEAN_CHILD", "VM_READV", "PIDFD_GETFD", "SEIZE"} {
+		s.Require().Containsf(out, way+"|ok", "control: a clean whitelisted process:\n%s", s.readDaemonLog(c))
+	}
+	_, out = s.exec(c, []string{"sh", "-c", "NODE_OPTIONS='--require /tmp/x.js' " + app + " attack " + launchSecret})
+	s.Require().Contains(out, "OPEN|Operation not permitted", "fixture: the marked process is refused the secret itself")
+	s.Require().Contains(out, "CLEAN_CHILD|ok", "fixture: the clean child reads it")
+	s.Require().NotContainsf(out, "STOLEN|", "a marked process read a clean one's memory:\n%s", s.readDaemonLog(c))
+	for _, way := range []string{"VM_READV", "PIDFD_GETFD", "PROC_MEM", "SEIZE"} {
+		s.Require().Containsf(out, way+"|Operation not permitted", "daemon log:\n%s", s.readDaemonLog(c))
+	}
+	s.Require().Regexp(`op=PTRACE .*comm=suspect_attach .*mode=ATTACH caller=LAUNCH`, s.readDaemonLog(c))
+}
+
 // A whitelisted runtime started with env or flags that load its caller's code is that code running
 // as the whitelisted inode: it must neither read, stat nor list the secret nor change the app's code
 // tree, while the same binary started cleanly, or with harmless options, does all of it.
@@ -737,6 +761,53 @@ func (s *IntegrationSuite) TestDaemon_UserMadeFileViewRefused() {
 	s.exec(c, []string{"sh", "-c", "pkill -f ' await '; pkill -f 'app-listener daemon' || true"})
 }
 
+// A whitelisted program started under a seccomp filter that can answer its syscalls in the kernel's
+// place (ssh's open of its configuration returning its caller's file) reads no secret. Filters that only
+// refuse or kill, as containers install, change nothing.
+func (s *IntegrationSuite) TestDaemon_ForgingSeccompFilterRefused() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+
+	const dir, tool, forge = "/home/u1000/.sec", "/home/u1000/bin/tool", "/exploits/seccomp_forge"
+	const secret = dir + "/secret"
+	s.exec(c, []string{"mkdir", "-p", "/exploits", "/etc/app-listener", "/home/u1000/bin", dir})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/launch_probe_plain"), tool, 0o755),
+		"copy launch_probe_plain (run make -C integrationtests/exploits)")
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("."+forge), forge, 0o755))
+	code, out := s.exec(c, []string{"sh", "-c", "printf '" + launchMarker + "' > " + secret + " && chown -R 1000:1000 " + dir + " 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	read := func(launcher string) string {
+		_, out := s.exec(c, []string{"setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c",
+			launcher + " " + tool + " read " + secret + " 2>&1"})
+		return out
+	}
+	kinds := []string{"notify", "zero", "accum", "hidden", "deep", "under"}
+	for _, k := range append(kinds, "sandbox") {
+		s.Require().Containsf(read(forge+" "+k), "STOLEN|"+launchMarker, "control, no daemon: %s must reach the file", k)
+	}
+
+	s.startDaemon(c, "[watch "+dir+"]\nneed_encryption: false\n"+tool)
+	check := func(when string) {
+		for _, launcher := range []string{"", forge + " sandbox"} {
+			out := read(launcher)
+			if !strings.Contains(out, "STOLEN|"+launchMarker) {
+				time.Sleep(time.Second) // the denial's log line
+			}
+			s.Require().Containsf(out, "STOLEN|"+launchMarker, "%s: %q must read its resource: %s\ndaemon log:\n%s", when, launcher,
+				out, s.readDaemonLog(c))
+		}
+		for _, k := range kinds {
+			s.Require().NotContainsf(read(forge+" "+k), launchMarker, "%s: %s read the secret\ndaemon log:\n%s", when, k,
+				s.readDaemonLog(c))
+		}
+	}
+	check("at start")
+	s.Require().Contains(s.readDaemonLog(c), "word=seccomp-filter")
+	s.requireDenialLogged(c, "ARGV", "secret")
+	s.reloadAndAwait(c)
+	check("after a reload")
+}
+
 // A whitelisted browser that locks or opens one of its profile anchors outside every guarded tree
 // (--profile, --user-data-dir, HOME) runs on a profile its caller made: it, and what it forks and
 // execs, are refused the secret. Inside the tree, under another binary's name or with a name no
@@ -884,5 +955,34 @@ func (s *IntegrationSuite) TestDaemon_LaunchRulesMergedOrRefused() {
 	s.Require().Contains(s.readDaemonLog(c), "argv rules", "the refusal must name the rule cap")
 	_, out = s.exec(c, []string{"sh", "-c", gpg + " --export-secret-keys read " + launchSecret + " 2>&1"})
 	s.Require().NotContainsf(out, launchMarker, "the running config lost its rules\ndaemon log:\n%s", s.readDaemonLog(c))
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// The kernel skips a tracepoint program still running on its CPU, and since 7.0 an exec can be
+// preempted inside one: launches overlapping on one CPU, their env long to scan, must not get past
+// their launch rules unjudged. Older kernels skip none: the test then only shows the rules hold.
+func (s *IntegrationSuite) TestDaemon_LaunchRules_HoldForOverlappingExecs() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const secret, marker = "/root/.aws/credentials", "TOP-SECRET-OVERLAP-19D4"
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /etc/app-listener /root/.aws && cp /usr/bin/dash /usr/bin/aws && " +
+		"printf '" + marker + "\\n' > " + secret})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	s.startDaemon(c, "[watch /root/.aws]\nneed_encryption: false\n/usr/bin/aws")
+	read := "/usr/bin/aws -c 'read l < " + secret + " && echo $l'"
+	_, out = s.exec(c, []string{"sh", "-c", read})
+	s.Require().Contains(out, marker, "a clean launch reads")
+
+	storm := "PAD=$(head -c 120000 /dev/zero | tr '\\0' x); for n in $(seq 12); do timeout 20 taskset -c 0 env P1=$PAD P2=$PAD " +
+		"P3=$PAD P4=$PAD sh -c \"while :; do echo run >&2; " + strings.ReplaceAll(read, "$l", "\\$l") +
+		" configure get 2>/dev/null; done\" >> /tmp/storm.log 2>> /tmp/runs.log & done; wait"
+	s.exec(c, []string{"sh", "-c", storm})
+	_, runs := s.exec(c, []string{"sh", "-c", "wc -l < /tmp/runs.log"})
+	_, got := s.exec(c, []string{"sh", "-c", "grep -c " + marker + " /tmp/storm.log"})
+	s.T().Logf("%s launches, %s read the secret, %d refused as never judged", runs, got,
+		strings.Count(s.readDaemonLog(c), "op=UNJUDGED"))
+	s.Require().Equal("0", got, "a launch its rules refuse read the secret")
+	_, out = s.exec(c, []string{"sh", "-c", read})
+	s.Require().Contains(out, marker, "a clean launch still reads")
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }

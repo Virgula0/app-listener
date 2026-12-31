@@ -130,42 +130,18 @@ func AdmitSelfInHandover(base string, events []ebpf.EventType) (string, error) {
 	if err != nil || gen == "" {
 		return gen, err
 	}
-	dev, ino, err := ebpf.StatInode("/proc/self/exe")
-	if err != nil {
-		return gen, fmt.Errorf("resolving own executable: %w", err)
-	}
-	mask, err := eventMask(events)
-	if err != nil {
-		return gen, err
-	}
-	shared := SharedPinPrefix(base, gen)
-	actions, err := cilium.LoadPinnedMap(shared+ExeActionsPinName, nil)
-	if err != nil {
-		return gen, fmt.Errorf("loading the handover's %s: %w", ExeActionsPinName, err)
-	}
-	defer actions.Close()
-	masks, err := cilium.LoadPinnedMap(shared+ExeEventsPinName, nil)
-	if err != nil {
-		return gen, fmt.Errorf("loading the handover's %s: %w", ExeEventsPinName, err)
-	}
-	defer masks.Close()
-
 	prefixes, err := handoverResources(base, gen)
 	if err != nil {
 		return gen, err
 	}
+	rows, err := openSelfRows(SharedPinPrefix(base, gen))
+	if err != nil {
+		return gen, err
+	}
+	defer rows.close()
 	for _, prefix := range prefixes {
-		resID, idErr := readPinnedResID(prefix)
-		if idErr != nil {
-			return gen, idErr
-		}
-		key := GuardResInodeKey{ResId: resID, Ino: GuardInodeKey{Dev: dev, Ino: ino}}
-		// The mask first: a row without one would allow every event.
-		if putErr := masks.Put(key, mask); putErr != nil {
-			return gen, fmt.Errorf("admitting this binary on handed-over slot %d: %w", resID, putErr)
-		}
-		if putErr := actions.Put(key, uint8(GUARD_ALLOW_ROOT)); putErr != nil {
-			return gen, fmt.Errorf("admitting this binary on handed-over slot %d: %w", resID, putErr)
+		if err := rows.admit(prefix, events, true); err != nil {
+			return gen, err
 		}
 	}
 	log.Infof("guard: %d runtime section(s) still guarded by the stopped run's pins (generation %s)", len(prefixes), gen)

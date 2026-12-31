@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -128,39 +129,41 @@ func (f *fakeTicker) Ack()               {}
 
 // A baseline past its cap switches to detection by itself, and can't be restarted or resumed.
 func TestCollector_BaselineCapSwitchesToDetection(t *testing.T) {
-	c, st, _ := newTestCollector(t, noEngines(), nil)
-	tick := &fakeTicker{c: make(chan struct{})}
-	c.cfg.Tick = func() Ticker { return tick }
-	ctx := context.Background()
-	ds, _, err := c.Start(ctx, store.DatasetConfig{Name: "x", BaselineMaxSec: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(1100 * time.Millisecond)
-	tick.c <- struct{}{}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		back, err := st.Dataset(ctx, ds.ID)
+	synctest.Test(t, func(t *testing.T) {
+		c, st, _ := newTestCollector(t, noEngines(), nil)
+		tick := &fakeTicker{c: make(chan struct{})}
+		c.cfg.Tick = func() Ticker { return tick }
+		ctx := context.Background()
+		ds, _, err := c.Start(ctx, store.DatasetConfig{Name: "x", BaselineMaxSec: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if back.Phase == store.PhaseDetection {
-			break
+		time.Sleep(1100 * time.Millisecond)
+		tick.c <- struct{}{}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			back, err := st.Dataset(ctx, ds.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if back.Phase == store.PhaseDetection {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("baseline past its cap still collecting: %+v", back)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("baseline past its cap still collecting: %+v", back)
+		if _, _, _, err := c.BaselineRestart(ctx); err == nil || !strings.Contains(err.Error(), "cap") {
+			t.Fatalf("baseline restart past the cap: %v, want refused", err)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, _, _, err := c.BaselineRestart(ctx); err == nil || !strings.Contains(err.Error(), "cap") {
-		t.Fatalf("baseline restart past the cap: %v, want refused", err)
-	}
-	if _, err := c.Stop(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, seg, err := c.Resume(ctx, ds.ID); err != nil || seg.Phase != store.PhaseDetection {
-		t.Fatalf("resume: %+v, %v; want detection", seg, err)
-	}
+		if _, err := c.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, seg, err := c.Resume(ctx, ds.ID); err != nil || seg.Phase != store.PhaseDetection {
+			t.Fatalf("resume: %+v, %v; want detection", seg, err)
+		}
+	})
 }
 
 // Each analysis covers only the time since the last one that completed (a failed one is

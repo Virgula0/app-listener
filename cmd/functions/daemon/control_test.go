@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Virgula0/app-listener/cmd/functions/editprotected"
@@ -167,33 +168,35 @@ func newTestSession(timeout time.Duration, events chan usecase.TapEvent) (*editC
 }
 
 func TestRunSessionIdleTimeoutResetsOnPing(t *testing.T) {
-	server, client := net.Pipe()
-	defer client.Close()
-	session, revokes := newTestSession(150*time.Millisecond, nil)
-	finished := make(chan struct{})
-	go func() {
-		(&controlServer{}).runSession(server, bufio.NewReader(server), session)
-		close(finished)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		server, client := net.Pipe()
+		defer client.Close()
+		session, revokes := newTestSession(150*time.Millisecond, nil)
+		finished := make(chan struct{})
+		go func() {
+			(&controlServer{}).runSession(server, bufio.NewReader(server), session)
+			close(finished)
+		}()
 
-	// Pinging every 50ms keeps a 150ms idle timeout alive well past 150ms.
-	for range 8 {
-		if _, err := client.Write([]byte("PING\n")); err != nil {
-			t.Fatal(err)
+		// Pinging every 50ms keeps a 150ms idle timeout alive well past 150ms.
+		for range 8 {
+			if _, err := client.Write([]byte("PING\n")); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if revokes.Load() != 0 {
-		t.Fatal("an active session hit the idle timeout")
-	}
-	select {
-	case <-finished:
-	case <-time.After(2 * time.Second):
-		t.Fatal("an idle session was never revoked")
-	}
-	if revokes.Load() != 1 {
-		t.Fatalf("revoked %d times, want 1", revokes.Load())
-	}
+		if revokes.Load() != 0 {
+			t.Fatal("an active session hit the idle timeout")
+		}
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+			t.Fatal("an idle session was never revoked")
+		}
+		if revokes.Load() != 1 {
+			t.Fatalf("revoked %d times, want 1", revokes.Load())
+		}
+	})
 }
 
 func TestRunSessionStreamsEventsAsActivity(t *testing.T) {

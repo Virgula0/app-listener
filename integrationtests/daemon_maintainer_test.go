@@ -88,12 +88,11 @@ print "WROTE\n"' 2>&1`})
 // gets a tmpfs: the container's overlayfs root can't hold an overlay's writable layer. xz is
 // installed only for tests that build runtime archives.
 func (s *IntegrationSuite) steamFixture(c testcontainers.Container, script string, withXz bool) string {
-	setup := ""
 	if withXz {
-		setup = "(command -v xz >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-			"timeout 120 apt-get install -y -qq --no-install-recommends xz-utils)) && "
+		code, out := s.aptInstall(c, "xz", "xz-utils")
+		s.Require().Equalf(0, code, "installing xz: %s", out)
 	}
-	code, out := s.exec(c, []string{"sh", "-c", setup + "(id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 ubuntu)" +
+	code, out := s.exec(c, []string{"sh", "-c", "(id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 ubuntu)" +
 		" && mkdir -p /etc/app-listener /var/lib/app-listener /r " + steamRT +
 		" && mount -t tmpfs -o mode=0755 app-listener-stage /var/lib/app-listener && printf s > /r/secret" +
 		" && printf old > " + steamRT + "/version.txt && printf 'old  steam-runtime.tar.xz\\n' > " + steamRT + "/checksum" +
@@ -187,7 +186,8 @@ done`
 // userImage is the user's own ext4 image, every file root-owned as its author wrote it, mounted at
 // /media/ubuntu/EVIL as udisks2 mounts one for an active-session user (nosuid,nodev). Built as
 // nobody; only the mount runs as root, standing in for udisksd.
-const userImage = `set -e
+func userImage(attach string) string {
+	return `set -e
 rm -rf /tmp/u && mkdir -p /tmp/u/tree && echo 'steal()' > '/tmp/u/tree/libraries~00299a408.js'
 chmod 755 /tmp/u/tree && chmod 644 /tmp/u/tree/*.js && chown -R 65534:65534 /tmp/u
 ` + nobodyRun + `env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -ec '
@@ -195,11 +195,12 @@ cd /tmp/u && dd if=/dev/zero of=img bs=1M count=8 status=none
 mkfs.ext4 -q -F -E root_owner=0:0 -d tree img
 debugfs -w -R "sif /libraries~00299a408.js uid 0" img >/dev/null 2>&1
 debugfs -w -R "sif /libraries~00299a408.js gid 0" img >/dev/null 2>&1'
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
 mkdir -p /media/ubuntu/EVIL
-mount -o nosuid,nodev "$(losetup -f --show /tmp/u/img)" /media/ubuntu/EVIL
+LOOP=` + attach + `
+mount -o nosuid,nodev "$LOOP" /media/ubuntu/EVIL
 stat -c 'owner=%u:%g' /media/ubuntu/EVIL '/media/ubuntu/EVIL/libraries~00299a408.js' | sort -u
 echo READY`
+}
 
 // Whatever writes the run's overlay may be hostile: malware of the same uid reaches it through
 // /proc/<pid>/cwd while steam.sh runs. A symlink it plants there must not be committed: the lib_dir
@@ -209,27 +210,30 @@ echo READY`
 // image, or the name where udisks2 would mount one later. steam.sh sleeps as long as a real runtime
 // unpack takes, the window the racer needs.
 func (s *IntegrationSuite) TestDaemon_Maintainer_RefusesPlantedSymlink() {
-	for _, tc := range []struct{ name, link, target, setup string }{
-		{"user file", "planted.js", evilJS, ""},
-		{"user home", "libraries", "/home/ubuntu", ""},
-		{"world-writable dir", "libraries", "/tmp", ""},
-		{"user-mounted image", "libraries", "/media/ubuntu/EVIL", userImage},
-		{"user mount point", "libraries", "/media/ubuntu/EVIL", ""},
+	for _, tc := range []struct {
+		name, link, target string
+		image              bool
+	}{
+		{"user file", "planted.js", evilJS, false},
+		{"user home", "libraries", "/home/ubuntu", false},
+		{"world-writable dir", "libraries", "/tmp", false},
+		{"user-mounted image", "libraries", "/media/ubuntu/EVIL", true},
+		{"user mount point", "libraries", "/media/ubuntu/EVIL", false},
 	} {
-		s.Run(tc.name, func() { s.plantedSymlinkRefused(tc.link, tc.target, tc.setup) })
+		s.Run(tc.name, func() { s.plantedSymlinkRefused(tc.link, tc.target, tc.image) })
 	}
 }
 
-func (s *IntegrationSuite) plantedSymlinkRefused(link, target, setup string) {
+func (s *IntegrationSuite) plantedSymlinkRefused(link, target string, image bool) {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 	conf := s.steamFixture(c, strings.Replace(fakeSteamSh, "\nexec ", "\nsleep 6\nexec ", 1), false)
-	if setup != "" {
-		code, out := s.exec(c, []string{"sh", "-c", setup})
+	if image {
+		code, out := s.exec(c, []string{"sh", "-c", userImage(s.loopAttach("/tmp/u/img"))})
 		if code != 0 || !strings.Contains(out, "READY") {
 			s.T().Skipf("unprivileged image build / loop mount unavailable here (exit %d): %s", code, out)
 		}
-		defer s.exec(c, []string{"sh", "-c", "umount /media/ubuntu/EVIL 2>/dev/null; losetup -j /tmp/u/img | cut -d: -f1 | xargs -r losetup -d; true"})
+		defer s.exec(c, []string{"sh", "-c", "umount /media/ubuntu/EVIL 2>/dev/null; " + s.loopDetach() + "; true"})
 		s.Require().Containsf(out, "owner=0:0\nREADY", "the image's tree must present as root-owned: %s", out)
 	}
 

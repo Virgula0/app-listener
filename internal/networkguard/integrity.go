@@ -13,12 +13,13 @@ import (
 
 const memfdTarget = "memfd_alloc_file"
 
-// integrityProgs only whitelist mode attaches. They need bpf_loop (5.17) and lsm/sb_delete (5.11):
+// integrityProgs only whitelist mode runs. They need bpf_loop (5.17), lsm/sb_delete (5.11), syscall
+// programs (5.14) and compare-and-swap (5.12):
 // a blacklist swaps them for inert programs, so it still loads on the 5.10 BPF-LSM floor.
 var integrityProgs = []string{
 	GuardNetProgNetgMmapFile, GuardNetProgNetgFileMprotect, GuardNetProgNetgFileOpen,
 	GuardNetProgNetgExecEnv, GuardNetProgNetgPtraceAccessCheck, GuardNetProgNetgBprmCheck,
-	GuardNetProgNetgSbDelete, GuardNetProgNetgMemfdAlloc,
+	GuardNetProgNetgSbDelete, GuardNetProgNetgMemfdAlloc, GuardNetProgNetgMark,
 }
 
 // netSpec returns the object's spec and whether netg_memfd_alloc can attach: an fexit's target is
@@ -73,6 +74,7 @@ func (g *NetGuard) attachRequired(hooks []hook, what string) error {
 func (g *NetGuard) lifecycleHooks() []hook {
 	return []hook{
 		{g.objs.NetgTaskPrctl, "task_prctl", true},
+		{g.objs.NetgTaskAlloc, "task_alloc", true}, // before the tracepoint: see proc_state.h
 		{g.objs.NetgSchedFork, "sched_process_fork", false},
 		{g.objs.NetgTaskFree, "task_free", true},
 		{g.objs.NetgBprmCommitted, "bprm_committed_creds", true},
@@ -128,6 +130,7 @@ const (
 	reasonCode       uint32 = 1
 	reasonEnv        uint32 = 2
 	reasonSuperseded uint32 = 3
+	reasonUnjudged   uint32 = 6
 )
 
 // reasonText renders why a whitelisted binary's process was refused.
@@ -141,6 +144,8 @@ func reasonText(r uint32) string {
 		return "ld-preload"
 	case reasonSuperseded:
 		return "superseded"
+	case reasonUnjudged:
+		return "unjudged"
 	default:
 		return fmt.Sprintf("reason-%d", r)
 	}

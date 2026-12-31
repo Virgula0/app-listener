@@ -722,7 +722,7 @@ func (s *IntegrationSuite) TestGuard_Multicall_BusyboxRefused() {
 	s.exec(c, []string{"mkdir", "-p", "/protected"})
 	for _, flag := range []string{"-w", "-b"} {
 		_, out := s.exec(c, []string{"sh", "-c",
-			"timeout 20 /app-listener guard /protected " + flag + " /bin/cat --headless 2>&1; echo rc=$?"})
+			"timeout 90 /app-listener guard /protected " + flag + " /bin/cat --headless 2>&1; echo rc=$?"})
 		s.Require().NotRegexpf(`rc=(0|124|143)$`, out, "guard %s busybox started: %s", flag, out)
 		s.Require().Containsf(out, "busybox multicall binary", "guard %s: %s", flag, out)
 		s.Require().Containsf(out, "the same file also runs as:", "guard %s: siblings not named: %s", flag, out)

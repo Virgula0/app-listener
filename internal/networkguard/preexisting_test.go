@@ -1,15 +1,14 @@
 package networkguard
 
 import (
-	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 )
 
@@ -106,38 +105,18 @@ func TestReasonText(t *testing.T) {
 	}
 }
 
-func TestParseProcs(t *testing.T) {
-	b := make([]byte, 2*procRecSize)
-	binary.LittleEndian.PutUint32(b[0:], 7)
-	binary.LittleEndian.PutUint32(b[4:], 101364)
-	binary.LittleEndian.PutUint64(b[8:], 1<<40)
-	binary.LittleEndian.PutUint32(b[16:], 1)
-	binary.LittleEndian.PutUint32(b[20:], 4200)
-	got, err := parseProcs(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []procRec{{nspid: 7, tgid: 101364, start: 1 << 40}, {nspid: 1, tgid: 4200}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-	if _, err := parseProcs(b[:20]); err == nil {
-		t.Fatal("a torn record must fail")
-	}
-}
-
 func TestJudgePasses(t *testing.T) {
-	parent := procRec{nspid: 5, tgid: 500, start: 1}
-	child := procRec{nspid: 6, tgid: 600, start: 2}  // forked before parent was marked
-	reused := procRec{nspid: 6, tgid: 600, start: 3} // the same tgid, a later process
-	passes := [][]procRec{{parent}, {parent, child}, {parent, child, reused}, {parent, child, reused}}
-	suspect := map[procRec]bool{parent: true, child: true, reused: true}
+	parent := guard.ProcRec{NSPid: 5, Tgid: 500, Start: 1}
+	child := guard.ProcRec{NSPid: 6, Tgid: 600, Start: 2}  // forked before parent was marked
+	reused := guard.ProcRec{NSPid: 6, Tgid: 600, Start: 3} // the same tgid, a later process
+	passes := [][]guard.ProcRec{{parent}, {parent, child}, {parent, child, reused}, {parent, child, reused}}
+	suspect := map[guard.ProcRec]bool{parent: true, child: true, reused: true}
 	var listed int
-	marks := map[procRec]int{}
-	err := judgePasses(func() ([]procRec, error) {
+	marks := map[guard.ProcRec]int{}
+	err := judgePasses(func() ([]guard.ProcRec, error) {
 		listed++
 		return passes[min(listed, len(passes))-1], nil
-	}, func(p procRec) (bool, error) {
+	}, func(p guard.ProcRec) (bool, error) {
 		marks[p]++
 		return suspect[p], nil
 	})
@@ -147,7 +126,7 @@ func TestJudgePasses(t *testing.T) {
 	if listed != 4 {
 		t.Errorf("passes = %d, want 4 (the last one marks nothing)", listed)
 	}
-	for _, p := range []procRec{parent, child, reused} {
+	for _, p := range []guard.ProcRec{parent, child, reused} {
 		if marks[p] != 1 {
 			t.Errorf("%+v judged %d times, want once", p, marks[p])
 		}
@@ -155,15 +134,15 @@ func TestJudgePasses(t *testing.T) {
 
 	// A process tree that keeps forking suspect children never converges: refuse to start.
 	n := uint32(0)
-	err = judgePasses(func() ([]procRec, error) {
+	err = judgePasses(func() ([]guard.ProcRec, error) {
 		n++
-		return []procRec{{nspid: n, tgid: n}}, nil
-	}, func(procRec) (bool, error) { return true, nil })
+		return []guard.ProcRec{{NSPid: n, Tgid: n}}, nil
+	}, func(guard.ProcRec) (bool, error) { return true, nil })
 	if err == nil {
 		t.Fatal("a non-converging scan must fail")
 	}
-	if !errors.Is(judgePasses(func() ([]procRec, error) { return nil, os.ErrPermission },
-		func(procRec) (bool, error) { return false, nil }), os.ErrPermission) {
+	if !errors.Is(judgePasses(func() ([]guard.ProcRec, error) { return nil, os.ErrPermission },
+		func(guard.ProcRec) (bool, error) { return false, nil }), os.ErrPermission) {
 		t.Fatal("a failed listing must fail the scan")
 	}
 }

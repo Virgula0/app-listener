@@ -149,6 +149,7 @@ func TestFromGuardEvent_GatesYieldBypassClass(t *testing.T) {
 		{"traced exec", guard.GuardEvent{Process: "TRACED_EXEC"}, rules.ClassPtrace, "ptrace"},
 		{"proc mem", guard.GuardEvent{Process: "PROC_MEM"}, rules.ClassProcessVM, "process_vm_readv"},
 		{"coredump", guard.GuardEvent{Process: "COREDUMP"}, rules.ClassCoredump, "cred_prepare"},
+		{"perf", guard.GuardEvent{Process: "PERF"}, rules.ClassPtrace, "ptrace"},
 		{"raw device", guard.GuardEvent{FsGate: guard.RawDeviceResourceLabel}, rules.ClassRawBlock, "file_open"},
 		{"btrfs ioctl", guard.GuardEvent{FsGate: guard.BtrfsIoctlResourceLabel}, rules.ClassBtrfsIoctl, "file_ioctl"},
 	}

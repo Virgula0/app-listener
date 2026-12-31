@@ -59,7 +59,9 @@ func (s *IntegrationSuite) TestDaemon_CoredumpRefusedForWhitelisted() {
 	s.Require().Containsf(s.readDaemonLog(c), "op=COREDUMP", "the refused dump must be logged as op=COREDUMP:\n%s",
 		s.readDaemonLog(c))
 
-	s.exec(c, []string{"sh", "-c", "pkill -9 -f 'app-listener daemon'; sleep 1"})
+	// [a]: or pkill kills this shell too, before the sleep. While the kernel detaches the dead daemon's
+	// unpinned hooks, a launch marked but not judged is refused.
+	s.exec(c, []string{"sh", "-c", "pkill -9 -f '[a]pp-listener daemon'; sleep 1"})
 	check("daemon SIGKILLed")
 }
 
@@ -278,5 +280,5 @@ need_encryption: true`
 	s.sigDaemon(c, "TERM")
 	s.Require().True(s.awaitDaemonDead(c, daemonShutdownTimeout), "daemon did not exit after SIGTERM")
 	s.Require().Truef(s.harnessIsEncrypted(c, root), "a graceful stop must re-lock the profile")
-	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+	s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 }

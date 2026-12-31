@@ -39,9 +39,9 @@ func (s *IntegrationSuite) startSystemdContainer() testcontainers.Container {
 	s.cacheApt(&req, "ubuntu:latest", "linux/amd64")
 	c, err := testcontainers.GenericContainer(s.ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	s.Require().NoError(err)
-	code, out := s.exec(c, []string{"sh", "-c", "export DEBIAN_FRONTEND=noninteractive; (timeout 200 apt-get update -qq && " +
-		"timeout 300 apt-get install -y -qq --no-install-recommends systemd e2fsprogs) >/tmp/apt.log 2>&1 || " +
-		"{ tail -5 /tmp/apt.log; exit 1; }; cd /usr/lib/systemd/system && " +
+	code, out := s.aptInstall(c, "/usr/lib/systemd/systemd", "systemd", "e2fsprogs")
+	s.Require().Equalf(0, code, "installing systemd: %s", out)
+	code, out = s.exec(c, []string{"sh", "-c", "cd /usr/lib/systemd/system && " +
 		"rm -f *.target.wants/* /etc/systemd/system/*.wants/* && ln -sf /dev/null /etc/systemd/system/systemd-udevd.service && " +
 		"ln -sf /dev/null /etc/systemd/system/systemd-journald-audit.socket && mkdir -p /etc/systemd/system/multi-user.target.wants"})
 	s.Require().Equalf(0, code, "installing systemd: %s", out)
@@ -112,7 +112,7 @@ ExecStart=/bin/sh -c 'echo up >> ` + netLog + `'
 WantedBy=multi-user.target
 EOF
 /usr/local/sbin/app-listener daemon-unit > /etc/systemd/system/app-listener-daemon.service
-printf '[Service]\nEnvironment=APPLISTENER_ASSUME_BPF_LSM=1\n' > /etc/systemd/system/app-listener-daemon.service.d/test.conf
+printf '[Service]\nEnvironment=APPLISTENER_ASSUME_BPF_LSM=1\nStandardError=append:/daemon.log\n' > /etc/systemd/system/app-listener-daemon.service.d/test.conf
 systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`})
 	s.Require().Equalf(0, code, "setup: %s", out)
 	s.harnessMigrate(c, nordVault)
@@ -121,7 +121,8 @@ systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`}
 
 	journal := func() string {
 		_, out := s.exec(c, []string{"sh", "-c", "journalctl -o cat --no-pager 2>&1 | grep -v 'level=debug' | tail -80; systemctl list-jobs --no-pager; " +
-			"systemctl status --no-pager -n 15 app-listener-daemon nordvpnd nordvpnd-killswitch net; cat " + nordLog})
+			"systemctl status --no-pager -n 15 app-listener-daemon nordvpnd nordvpnd-killswitch net; cat " + nordLog +
+			"; grep -v level=debug /daemon.log | tail -40"})
 		return out
 	}
 	state := func(unit, want string, timeout time.Duration) {
@@ -135,6 +136,9 @@ systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`}
 	_, ok := s.awaitOut(c, "systemctl show -p After,PartOf nordvpnd; ls /etc/systemd/system/app-listener-daemon.service.wants",
 		"\nnordvpnd.service", 30*time.Second)
 	s.Require().Truef(ok, "the daemon must order NordVPN's units after itself:\n%s", journal())
+	// The files come before systemd's reload: a stop in between doesn't take the service down.
+	_, ok = s.awaitOut(c, "systemctl show -p PartOf nordvpnd", "app-listener-daemon.service", 30*time.Second)
+	s.Require().Truef(ok, "systemd never loaded the ordering:\n%s", journal())
 	state("nordvpnd", "active", 30*time.Second)
 
 	// Stopping the daemon stops the service holding the vault open, so the lockdown ends.
@@ -182,5 +186,5 @@ systemctl enable app-listener-daemon.service nordvpnd.service net.service 2>&1`}
 	_, out = s.exec(c, []string{"systemctl", "is-active", "app-listener-daemon"})
 	s.Require().NotEqual("active", out, "the broken daemon must not run")
 	s.Require().NotContains(nord(), nordMarker, "a failed daemon must leave the vault locked")
-	s.exec(c, []string{"sh", "-c", "systemctl stop nordvpnd; umount /var/lib/nordvpn 2>/dev/null; losetup -D 2>/dev/null; true"})
+	s.exec(c, []string{"sh", "-c", "systemctl stop nordvpnd; umount /var/lib/nordvpn 2>/dev/null; " + s.loopDetach() + "; true"})
 }

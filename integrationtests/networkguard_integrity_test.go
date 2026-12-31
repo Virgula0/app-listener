@@ -25,7 +25,7 @@ const (
 func (s *IntegrationSuite) netIntegrityContainer() testcontainers.Container {
 	c := s.acquirePool("netintegrity")
 	s.exec(c, []string{"sh", "-c", "pkill -x probe ; pkill -x inject ; pkill -f '/mnt/img/[b]in' ; " +
-		"mountpoint -q /mnt/img && umount /mnt/img ; losetup -D 2>/dev/null ; " +
+		"mountpoint -q /mnt/img && umount /mnt/img ; " +
 		"rm -rf " + netIntDir + " /mnt/img /tmp/img /tmp/go /tmp/pre-*.out " + netIntEvil + " ; true"})
 	s.exec(c, []string{"sh", "-c", "mkdir -p " + netIntDir + " && chmod 755 " + netIntDir})
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/netinject"), netIntProbe, 0o755),
@@ -131,6 +131,27 @@ func (s *IntegrationSuite) TestNetworkGuard_Integrity_Ptrace() {
 	s.awaitNetGuardLine(c, 8*time.Second, "NETGUARD|TRACED_EXEC|inject|", "|true|tracer=")
 }
 
+// TestNetworkGuard_Bypass_LaunderedTracer: a tracer that runs a whitelisted program just while its tracee
+// execs another keeps that one's memory afterwards, whatever it runs itself by then.
+func (s *IntegrationSuite) TestNetworkGuard_Bypass_LaunderedTracer() {
+	c := s.netIntegrityContainer()
+	const reader, launcher = netIntDir + "/reader", netIntDir + "/launcher"
+	s.exec(c, []string{"sh", "-c", "printf TRACE-NET-5B1D > /tmp/key"})
+	for _, p := range []string{launderTool, reader, launcher} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/trace_launder"), p, 0o755))
+	}
+	_, out := s.exec(c, []string{launderTool, "launder", "/tmp/key", reader, launcher})
+	s.Require().Contains(out, "LEAKED|TRACE-NET-5B1D", "control: works with no guard")
+
+	s.startNetworkGuardStd(c, "-w", guardBinaryFlag(reader), "-w", guardBinaryFlag(launcher))
+	defer s.stopNetGuard(c)
+	_, out = s.exec(c, []string{launderTool, "launder", "/tmp/key", reader, launcher})
+	s.Require().NotContains(out, "LEAKED|", "a laundered tracer reads a whitelisted process")
+	s.Require().Contains(out, "READER_EXEC|Operation not permitted")
+	s.Require().Contains(out, "LAUNCHER_EXEC|Operation not permitted", "a whitelisted tracer took its tracee along")
+	s.awaitNetGuardLine(c, 8*time.Second, "NETGUARD|TRACED_EXEC|", "|true|tracer=")
+}
+
 // TestNetworkGuard_Integrity_PreexistingProcesses: a whitelisted process started before the guard,
 // with LD_PRELOAD, is judged from /proc at start and refused; a clean one keeps its access.
 func (s *IntegrationSuite) TestNetworkGuard_Integrity_PreexistingProcesses() {
@@ -223,15 +244,15 @@ set -e
 mkdir -p /mnt/img
 dd if=/dev/zero of=/tmp/img bs=1M count=16 status=none
 mkfs.ext4 -q -F /tmp/img
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-mount -o loop /tmp/img /mnt/img
+LOOP=` + s.loopAttach("/tmp/img") + `
+mount "$LOOP" /mnt/img
 mkdir -p /mnt/img/bin /mnt/img/drop && chmod 1777 /mnt/img/drop
 echo MOUNTED`
 	code, out := s.exec(c, []string{"sh", "-c", build})
 	if code != 0 || !strings.Contains(out, "MOUNTED") {
 		s.T().Skipf("ext4 loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", "umount /mnt/img 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "umount /mnt/img 2>/dev/null; " + s.loopDetach() + "; true"})
 
 	for _, uninstall := range []string{
 		"rm -f /mnt/img/bin/app",

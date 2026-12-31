@@ -7,14 +7,30 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
 
-// copyXattrs copies every xattr of src onto dst; ENOTSUP means nothing to copy.
-func copyXattrs(src, dst string) error {
-	names, err := listXattrNames(src)
+// xattrCalls are the *xattr(2) calls to use: those of a path's own entry, or those of what it leads to.
+type xattrCalls struct {
+	list func(path string, dest []byte) (int, error)
+	get  func(path, name string, dest []byte) (int, error)
+	set  func(path, name string, value []byte, flags int) error
+}
+
+var (
+	entryXattrs  = xattrCalls{unix.Llistxattr, unix.Lgetxattr, unix.Lsetxattr}
+	followXattrs = xattrCalls{unix.Listxattr, unix.Getxattr, unix.Setxattr}
+)
+
+// copyFileXattrs copies by descriptor: neither file's name is looked at.
+func copyFileXattrs(src, dst *os.File) error { return followXattrs.copy(procFD(src), procFD(dst)) }
+
+// copy copies every xattr of src onto dst; ENOTSUP means nothing to copy.
+func (x xattrCalls) copy(src, dst string) error {
+	names, err := x.names(src)
 	if err != nil {
 		if errors.Is(err, unix.ENOTSUP) {
 			return nil
@@ -22,31 +38,31 @@ func copyXattrs(src, dst string) error {
 		return fmt.Errorf("list xattrs of %s: %w", src, err)
 	}
 	for _, name := range names {
-		size, err := unix.Lgetxattr(src, name, nil)
+		size, err := x.get(src, name, nil)
 		if err != nil {
 			log.Warnf("reading xattr %q of %s: %v (skipped)", name, src, err)
 			continue
 		}
 		value := make([]byte, size)
-		n, err := unix.Lgetxattr(src, name, value)
+		n, err := x.get(src, name, value)
 		if err != nil {
 			log.Warnf("reading xattr %q of %s: %v (skipped)", name, src, err)
 			continue
 		}
-		if err := unix.Lsetxattr(dst, name, value[:n], 0); err != nil {
+		if err := x.set(dst, name, value[:n], 0); err != nil {
 			log.Warnf("setting xattr %q on %s: %v (skipped)", name, dst, err)
 		}
 	}
 	return nil
 }
 
-// listXattrNames returns path's xattr names, growing the buffer on ERANGE
+// names returns path's xattr names, growing the buffer on ERANGE
 // so concurrent additions cannot truncate the list.
-func listXattrNames(path string) ([]string, error) {
+func (x xattrCalls) names(path string) ([]string, error) {
 	size := 256
 	for {
 		buf := make([]byte, size)
-		n, err := unix.Llistxattr(path, buf)
+		n, err := x.list(path, buf)
 		if err == nil {
 			return splitXattrNames(buf[:n]), nil
 		}

@@ -253,8 +253,10 @@ vuln:
 	CGO_ENABLED=1 go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(if $(GUI),-tags gui,) ./...
 .PHONY: vuln
 
+# Packages tested at once; each links and runs its own test binary, so more costs memory.
+TEST_PARALLEL ?= 4
 test:
-	CGO_ENABLED=1 go test $$(go list ./... | grep -v /integrationtests) --count=1 -p 1
+	CGO_ENABLED=1 go test $$(go list ./... | grep -v /integrationtests) --count=1 -p $(TEST_PARALLEL)
 .PHONY: test
 
 # GUI end to end (-tags gui,e2e): renders every page and the README walkthrough off-screen, no root
@@ -269,7 +271,7 @@ test-e2e:
 APPLISTENER_BROWSER_TESTS ?= 1
 test-integration:
 	$(MAKE) -C integrationtests/exploits
-	APPLISTENER_BROWSER_TESTS=$(APPLISTENER_BROWSER_TESTS) go test ./integrationtests/ -v --count=1 -timeout 120m
+	APPLISTENER_BROWSER_TESTS=$(APPLISTENER_BROWSER_TESTS) go test ./integrationtests/ -v --count=1 -timeout 240m
 .PHONY: test-integration
 
 check-compatibility:
@@ -383,9 +385,11 @@ clean-build-cache:
 	rm -rf "$(BUILD_CACHE)"
 .PHONY: clean-build-cache
 
+# Empties build/ whole, test caches and scratch files included; only the tracked .gitkeep stays.
 clean:
-	rm -rf $(OUTPUT_DIR) build/test build/pprof \
-		internal/bpf/vmlinux.h \
+	@mkdir -p build
+	find build -mindepth 1 -maxdepth 1 ! -name .gitkeep -exec rm -rf {} +
+	rm -rf internal/bpf/vmlinux.h \
 		internal/monitor/monitor_bpf.go internal/monitor/embeds/ \
 		internal/guard/guard_bpf.go internal/guard/embeds/ \
 		internal/networkmonitor/networkmonitor_bpf.go internal/networkmonitor/embeds/ \

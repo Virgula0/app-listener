@@ -98,7 +98,7 @@ A binary line whitelists one program: `<binary> [EVENT[,EVENT...]]`.
 | Event | Allows |
 |---|---|
 | `OPEN` | opening a file or directory; executing a program stored in the tree |
-| `READ` | reading, listing a directory, `splice`/`sendfile`/`copy_file_range` out of a file |
+| `READ` | reading, listing a directory, watching it or a file with `inotify` or `fanotify`, `splice`/`sendfile`/`copy_file_range` out of a file |
 | `WRITE` | writing, truncating an open file, copying into a file |
 | `MMAP` | mapping a file into memory |
 | `DELETE` | removing a file or directory, including the guarded directory itself once it is empty |
@@ -107,8 +107,8 @@ A binary line whitelists one program: `<binary> [EVENT[,EVENT...]]`.
 | `HARDLINK` | creating a hard link into, inside or out of the tree |
 | `MKDIR` | creating a directory |
 | `MKNOD` | creating a file, FIFO or socket; on a port, listening on it |
-| `ATTR` | `chmod`, `chown`, timestamps, truncating by path, setting or removing extended attributes |
-| `STAT` | `stat`, `readlink`, reading or listing extended attributes |
+| `ATTR` | `chmod`, `chown`, timestamps, truncating by path, setting or removing extended attributes and ACLs, changing file flags with `file_setattr` |
+| `STAT` | `stat`, `readlink`, reading or listing extended attributes, reading ACLs, `file_getattr` |
 | `CONNECT` | connecting, sending or receiving on a unix socket bound inside the tree; on a port, connecting to it |
 
 Which events a section takes: `[watch]` all of them, `[port]` `CONNECT` and `MKNOD`, `[secret]`
@@ -461,7 +461,8 @@ lib_binary /home/alice/.local/share/Steam/ubuntu12_32/steam
 ```
 
 A whitelisted binary may only map libraries the daemon trusts, which is what defeats
-`LD_PRELOAD` and library injection. Three things are trusted without any configuration:
+`LD_PRELOAD` and library injection. That includes a library with no code of its own: loading one can
+still run a function it points at. Data files a program maps itself are not judged. Three things are trusted without any configuration:
 
 1. **Root-owned system libraries**: any `.so` owned by root, not world-writable, in a root-owned
    directory (covers `/usr/lib`, `/opt`, ... and survives package upgrades).
@@ -628,9 +629,9 @@ program **every** section whitelists.
 
 **What an inspector can see** is everything the kernel gates at `PTRACE_MODE_READ`: each
 protected process's environment variables (tokens passed via env included), open-file paths and
-memory map, the contents of its *unguarded* open files reachable through `/proc/<pid>/fd/N`
-(pipes, memfds, deleted files), and `perf_event_open` samples of its user stack. Protected files
-stay denied through `/proc/<pid>/fd`.
+memory map, and the contents of its *unguarded* open files reachable through `/proc/<pid>/fd/N`
+(pipes, memfds, deleted files). Protected files stay denied through `/proc/<pid>/fd`, and so do
+[perf events](daemon.md#perf-events), which would sample its memory.
 
 One absolute path per line, nothing after it.
 
@@ -667,7 +668,8 @@ live map: a changed value takes effect at the next restart, and the reload logs 
   the running daemon's `guard_inodes_used`.
 - When the map passes 75% the daemon logs `guard_inodes holds N of M rows`, after startup, after
   each reload and every 10 minutes. Once full, inodes it can't hold are guarded by the ancestor
-  walk alone (`degraded coverage: guard_inodes map full`): raise the value.
+  walk alone (`degraded coverage: guard_inodes map full`): raise the value. A vault with more files
+  than there are free rows is not unlocked at all.
 - It is never lowered automatically.
 
 ### `catalog_updates`

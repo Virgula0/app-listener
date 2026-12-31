@@ -132,6 +132,15 @@ func replace(mode string, pairs []string) {
 	createItem("probe replace", attrs, &sec)
 }
 
+// add stores value under the attributes pairs names.
+func add(value string, pairs []string) {
+	attrs := map[string]string{}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		attrs[pairs[i]] = pairs[i+1]
+	}
+	createItem("probe "+value, attrs, &secret{Value: []byte(value), ContentType: contentText})
+}
+
 func createItem(label string, attrs map[string]string, sec *secret) {
 	c := dial()
 	svc := c.Object(service, svcPath)
@@ -601,6 +610,7 @@ var modes = map[string]func(a []string){
 	"get":        func(a []string) { get(dial(), a[0], a[1]) },
 	"store":      func(a []string) { store(a[0], a[1], a[2]) },
 	"replace":    func(a []string) { replace(a[0], a[1:]) },
+	"add":        func(a []string) { add(a[0], a[1:]) },
 	"own":        func([]string) { own() },
 	"monitor":    func(a []string) { monitor(a[0], duration(a[1])) },
 	"connexec":   func(a []string) { connexec(a[0], a[1], a[2], a[3:]) },

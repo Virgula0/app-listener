@@ -147,6 +147,22 @@ func publishHash(key GuardInodeKey, fp ebpf.BinaryStat, hash [32]byte) {
 	sharedHashMu.Unlock()
 }
 
+// forgetHashes drops the hashes of keys, waiting for one being taken: a file somebody could write until
+// now can have changed under an old fingerprint (a store to a page mapped and already dirty moves no
+// timestamp). A persisted hash was taken with every page clean.
+func forgetHashes(keys []GuardInodeKey) {
+	for _, k := range keys {
+		sharedHashMu.Lock()
+		for wait, busy := hashing[k]; busy; wait, busy = hashing[k] {
+			sharedHashMu.Unlock()
+			<-wait
+			sharedHashMu.Lock()
+		}
+		delete(sharedHashes, k)
+		sharedHashMu.Unlock()
+	}
+}
+
 func unchangedSince(f *os.File, fp ebpf.BinaryStat) bool {
 	after, err := ebpf.StatBinaryFile(f)
 	return err == nil && after == fp

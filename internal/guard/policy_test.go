@@ -35,6 +35,7 @@ func (s *guardUnitTest) policyTools() (a, b BinaryEntry) {
 	var out [2]BinaryEntry
 	for i := range out {
 		tool := filepath.Join("/tmp", fmt.Sprintf("guard-policy-tool-%d-%d", os.Getpid(), i))
+		os.Remove(tool) // a tool of an earlier round may still be exiting: overwriting it is ETXTBSY
 		s.Require().NoError(copySelf(tool))
 		s.T().Cleanup(func() { os.Remove(tool) })
 		entry, err := ComputeBinaryEntry(tool)
@@ -146,12 +147,31 @@ func (s *guardUnitTest) newBlacklist(root string, binaries []BinaryEntry) *Guard
 	return g
 }
 
+// holdEngine keeps the shared engine loaded across a test's guards (a load is seconds of verifier
+// work). stop stops g and checks that no row of its slot is left to pass for the next guard's.
+func (s *guardUnitTest) holdEngine() (stop func(g *Guard)) {
+	holder := s.newGuardedTree(s.T().TempDir(), nil, nil)
+	s.T().Cleanup(holder.Stop)
+	return func(g *Guard) {
+		slot := g.resID
+		g.Stop()
+		var key GuardResInodeKey
+		var action uint8
+		rows := holder.objs().GuardExeActions.Iterate()
+		for rows.Next(&key, &action) {
+			s.Require().NotEqual(slot, key.ResId, "a stopped guard left a row in its slot")
+		}
+		s.Require().NoError(rows.Err())
+	}
+}
+
 // Re-adding a changed binary diffs as added + removed for one path: the remove must not delete
 // the block row the add just wrote.
 func (s *guardUnitTest) TestSetBinariesBlacklistReAddChanged() {
 	if os.Getuid() != 0 {
 		s.T().Skip("Skipping BPF test: requires root")
 	}
+	stop := s.holdEngine()
 	for _, replace := range []bool{false, true} {
 		root, seed := s.seededRoot()
 		a, _ := s.policyTools()
@@ -172,7 +192,7 @@ func (s *guardUnitTest) TestSetBinariesBlacklistReAddChanged() {
 
 		s.Require().NoError(g.SetBinaries([]BinaryEntry{changed}), "replace=%v", replace)
 		s.requireAccess(seed, map[string]bool{a.Path: false})
-		g.Stop()
+		stop(g)
 	}
 }
 
@@ -197,6 +217,7 @@ func (s *guardUnitTest) TestSetBinariesSharedInodeRemoveOne() {
 	}
 	a, _ := s.policyTools()
 	links := s.sharedInodePaths(a)
+	stop := s.holdEngine()
 	for _, mode := range []Mode{ModeBlacklist, ModeWhitelist} {
 		for kind, link := range links {
 			for _, keepLink := range []bool{false, true} {
@@ -213,7 +234,7 @@ func (s *guardUnitTest) TestSetBinariesSharedInodeRemoveOne() {
 				}
 				s.Require().NoError(g.SetBinaries([]BinaryEntry{remain}), "%s %s", modeString(mode), kind)
 				s.requireAccess(seed, map[string]bool{remain.Path: mode == ModeWhitelist})
-				g.Stop()
+				stop(g)
 			}
 		}
 	}

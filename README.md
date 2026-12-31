@@ -35,7 +35,7 @@ sudo app-listener install
 The first command checks that your system is compatible, verifies the release signature and
 installs the binary, without touching your files. **The second installs the protection daemon**: a
 wizard lists the sensitive directories found on your system, encrypts the ones you pick, writes
-their whitelists and enables a systemd service that guards them from boot. You need Linux 5.17 or
+their whitelists and enables a systemd service that guards them from boot. You need Linux 6.1 or
 newer with BPF-LSM enabled; Arch Linux and Ubuntu 24.04 are fully supported (Ubuntu needs one
 kernel boot parameter), on `x86_64` and `aarch64`. See [Compatibility](docs/compatibility.md) and
 [Installation](docs/installation.md).
@@ -63,13 +63,13 @@ and removes the service.
 
 Prefer a window to a terminal? The `app-listener-gui` build puts every interactive mode in one
 desktop app: watch folders and programs live, turn what you see into a whitelist with a click,
-edit protected files, and install or update the daemon. See [Desktop GUI](docs/gui.md).
+edit protected files, investigate what the daemon flagged, and install or update it. See [Desktop GUI](docs/gui.md).
 
 ```bash
 sudo app-listener-gui
 ```
 
-![Desktop app walkthrough: a guard on ~/.ssh, network verdicts, a live edit, the install wizard](media/gui/demo.gif)
+![Desktop app walkthrough: a guard on ~/.ssh, network verdicts, a live edit, a forensics finding, the install wizard](media/gui/demo.gif)
 
 | | |
 |---|---|
@@ -79,6 +79,8 @@ sudo app-listener-gui
 | **Network**: what each program connects to, and what the network guard denied. | **Protected**: edit the daemon's guarded files; write access lasts only for this session. |
 | ![Protected: temporary access for vim](media/gui/protected-forward.png) | ![Install wizard](media/gui/install-wizard.png) |
 | **Temporary access**: let `vim` into `~/.ssh` until you stop it, and see each of its operations. | **Install**: the same wizard as `sudo app-listener install`, step by step. |
+| ![Forensics: a finding's facts and evidence](media/gui/forensics-finding.png) | ![Forensics: the process graph of a finding](media/gui/forensics-graph.png) |
+| **Forensics**: an npm script read the SSH key, then sent data out. What happened, why it is unusual, and the evidence. | **Graph**: the same finding as a process tree, down to each file and connection. |
 
 ## Why it works
 

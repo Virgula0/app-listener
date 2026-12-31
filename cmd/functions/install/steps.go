@@ -12,6 +12,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/Virgula0/app-listener/internal/binledger"
 	"github.com/Virgula0/app-listener/internal/daemonconfig"
 	"github.com/Virgula0/app-listener/internal/fscrypt"
 	"github.com/Virgula0/app-listener/internal/guard"
@@ -484,34 +485,55 @@ func vaultScan(vault *fscrypt.Vault, live bool) inst.SectionScan {
 // confirmed locked (lockVaultFully).
 //
 // A single-file resource (userspace file vault) is transformed IN PLACE (the unlock truncates and
-// rewrites its own bytes), which the read-only self mask denies. As in the daemon
-// (vaultOpForGuard), write is granted only for the vault call via WithSelfVaultAccess, and the
-// recovery sidecar is pre-staged before the guard attaches (creating it beside a guarded file is
-// denied once live). Without both, `install catalog refresh` failed with "truncate ...:
-// operation not permitted" on file-vault sections (e.g. Steam's registry.vdf).
+// rewrites its own bytes), which the read-only self mask denies: UnlockHeld widens it for the
+// rewrite only (WithSelfVaultAccess). The recovery sidecar is pre-staged as in the daemon
+// (ensureRecoverySidecar).
 func unlockUnderGuard(vault *fscrypt.Vault, path string) (*guard.Guard, error) {
 	self, err := ebpf.ComputeBinaryEntry("/proc/self/exe")
 	if err != nil {
 		return nil, fmt.Errorf("resolving installer executable: %w", err)
 	}
-	if err := fscrypt.EnsureRecoverySidecarPlaceholder(path); err != nil {
+	if err = fscrypt.EnsureRecoverySidecarPlaceholder(path); err != nil {
 		log.Warnf("install: could not pre-create the recovery sidecar for %s (%v) — "+
 			"a lock/unlock interrupted by a crash may not be recoverable", path, err)
 	}
+	left, held, err := vaultHistory(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w (vault left locked)", err)
+	}
 	ephemeral, guardErr := guard.NewGuard(path, guard.ModeWhitelist, nil, true, 0,
-		guard.WithSelfAllowBinary(self, []ebpf.EventType{ebpf.EventOpen, ebpf.EventRead}))
+		guard.WithLeftBehind(left, false), guard.WithVaultFiles(held),
+		guard.WithSelfAllowBinary(self, []ebpf.EventType{ebpf.EventOpen, ebpf.EventRead, ebpf.EventStat}))
 	if guardErr != nil {
 		// Fail-closed: without the guard there is no unlock at all.
 		return nil, fmt.Errorf("attaching ephemeral guard for %s: %w (vault left locked)", path, guardErr)
 	}
-	if unlockErr := vaultOpUnderGuard(ephemeral, path, func() error { return vault.Unlock(path) }); unlockErr != nil {
+	unlockErr := ephemeral.ClaimLockedTree()
+	if unlockErr == nil {
+		unlockErr = vault.UnlockHeld(path, ephemeral)
+	}
+	if unlockErr != nil {
 		ephemeral.Stop()
 		return nil, fmt.Errorf("unlocking %s: %w", path, unlockErr)
 	}
 	return ephemeral, nil
 }
 
-// vaultOpUnderGuard runs a vault Unlock/Lock on path, widening g's self mask to write only for a
+// vaultHistory is what the stopped daemon saved of the vault at root: files it left behind, and what it held.
+func vaultHistory(root string) (left, held []ebpf.InodeGen, err error) {
+	l, err := binledger.Open(binledger.DefaultPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening the binary ledger: %w", err)
+	}
+	defer l.Close()
+	if left, err = l.LeftBehindAt(root, true); err != nil {
+		return nil, nil, err
+	}
+	held, _, err = l.VaultFiles(root)
+	return left, held, err
+}
+
+// vaultOpUnderGuard runs a vault Lock on path, widening g's self mask to write only for a
 // file vault (a directory's lifecycle is pure keyring work). g may be nil: op still runs so a
 // denial surfaces as an error, not a silent skip.
 func vaultOpUnderGuard(g *guard.Guard, path string, op func() error) error {

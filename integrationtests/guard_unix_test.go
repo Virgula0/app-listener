@@ -128,8 +128,7 @@ func (s *IntegrationSuite) TestDaemon_RuntimeSectionLogin() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh-agent >/dev/null 2>&1 || " +
-		"(timeout 120 apt-get update -qq && timeout 120 apt-get install -y -qq --no-install-recommends openssh-client >/dev/null)"})
+	code, out := s.aptInstall(c, "ssh-agent", "openssh-client")
 	if code != 0 {
 		s.T().Skipf("openssh-client unavailable: %s", out)
 	}
@@ -252,8 +251,7 @@ func (s *IntegrationSuite) TestDaemon_RuntimeSectionGuardedAcrossRestart() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh-agent >/dev/null 2>&1 || " +
-		"(timeout 120 apt-get update -qq && timeout 120 apt-get install -y -qq --no-install-recommends openssh-client >/dev/null)"})
+	code, out := s.aptInstall(c, "ssh-agent", "openssh-client")
 	if code != 0 {
 		s.T().Skipf("openssh-client unavailable: %s", out)
 	}
@@ -344,8 +342,7 @@ func (s *IntegrationSuite) TestDaemon_RuntimeDirFoundAtStart() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh-agent >/dev/null 2>&1 || " +
-		"(timeout 120 apt-get update -qq && timeout 120 apt-get install -y -qq --no-install-recommends openssh-client >/dev/null)"})
+	code, out := s.aptInstall(c, "ssh-agent", "openssh-client")
 	if code != 0 {
 		s.T().Skipf("openssh-client unavailable: %s", out)
 	}

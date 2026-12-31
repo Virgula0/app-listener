@@ -455,9 +455,10 @@ func putBtrfsLayout(objs *MonitorObjects) {
 func (m *Monitor) RecordExecMappings(on bool) { m.execMaps.Store(on) }
 
 // AttachRecordProbes adds the guard-chokepoint probes (monitor.bpf.c "Record probes"): file
-// creation as MKNOD, every write and truncate as WRITE, xattr reads as STAT, AF_UNIX connects as
-// CONNECT. All or
-// nothing: a recording missing one would propose a mask the guard then denies the program under.
+// creation as MKNOD, every write and truncate as WRITE, xattr, ACL and file-flag reads as STAT and
+// their changes as ATTR, inotify/fanotify watches as READ, AF_UNIX connects as CONNECT. All or
+// nothing: a recording missing one would propose a mask the guard then denies the program under. Only
+// a function this kernel lacks is left out: the guard has no hook there either.
 func (m *Monitor) AttachRecordProbes() error {
 	probes := []struct {
 		prog *cilium.Program
@@ -468,6 +469,12 @@ func (m *Monitor) AttachRecordProbes() error {
 		{m.objs.TraceSecurityFileTruncate, "security_file_truncate"},
 		{m.objs.TraceSecurityInodeGetxattr, "security_inode_getxattr"},
 		{m.objs.TraceSecurityInodeListxattr, "security_inode_listxattr"},
+		{m.objs.TraceSecurityInodeSetAcl, "security_inode_set_acl"},
+		{m.objs.TraceSecurityInodeGetAcl, "security_inode_get_acl"},
+		{m.objs.TraceSecurityInodeRemoveAcl, "security_inode_remove_acl"},
+		{m.objs.TraceSecurityInodeFileGetattr, "security_inode_file_getattr"},
+		{m.objs.TraceSecurityInodeFileSetattr, "security_inode_file_setattr"},
+		{m.objs.TraceSecurityPathNotify, "security_path_notify"},
 		{m.objs.TraceSecurityUnixStreamConnect, "security_unix_stream_connect"},
 		{m.objs.TraceSecurityUnixMaySend, "security_unix_may_send"},
 	}
@@ -478,6 +485,9 @@ func (m *Monitor) AttachRecordProbes() error {
 	}
 	attached := make([]link.Link, 0, len(probes))
 	for _, p := range probes {
+		if !guard.KernelHasFunc(p.fn) {
+			continue
+		}
 		l, err := link.Kprobe(p.fn, p.prog, nil)
 		if err != nil {
 			for _, a := range attached {
@@ -652,6 +662,8 @@ var probeNames = []string{"",
 	"security_file_truncate", "sched_process_exec", "vfs_mkdir", "vfs_rmdir", "vfs_unlink", "vfs_rename",
 	"vfs_symlink", "vfs_link", "notify_change", "vfs_setxattr", "vfs_removexattr", "vfs_mknod",
 	"vfs_readlink", "do_faccessat", "sys_enter_mmap", "vfs_rename_victim", handleOpenHook,
+	"security_inode_set_acl", "security_inode_get_acl", "security_inode_remove_acl",
+	"security_inode_file_getattr", "security_inode_file_setattr", "security_path_notify",
 }
 
 // handleOpenHook labels an open_by_handle_at's open (WithHandleOpens).

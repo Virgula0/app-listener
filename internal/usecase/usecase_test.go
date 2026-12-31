@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"errors"
+	"os"
 	"sync"
 	"testing"
 
@@ -53,16 +54,20 @@ type fakeGuardRepo struct {
 	resyncErr        error
 	startErr         error
 	populateErr      error
+	claims           int
+	claimErr         error
 	resolveErr       error
 	editGranted      bool
 	editGrantErr     error
+	holdsErr         error // HoldsRoot
 	vaultAccessCalls int
 	runtimeGrants    int
 	ownerGrants      int
 	tap              func(guard.GuardEvent)
 	tempPlan         func(bins []*guard.TempBinary, rule guard.TempRule) (guard.TemporaryGrant, error)
 	events           chan guard.GuardEvent
-	taintedPIDs      []uint32
+	taintSlot        uint32
+	adoptedTaint     []uint32
 	anchor           guard.GuardInodeKey
 	anchorAlive      bool
 	// handedOver: HandOver came before Stop.
@@ -79,6 +84,11 @@ func (f *fakeGuardRepo) PopulateInodes() error {
 	}
 	f.populated = true
 	return nil
+}
+
+func (f *fakeGuardRepo) ClaimLockedTree() error {
+	f.claims++
+	return f.claimErr
 }
 
 func (f *fakeGuardRepo) ResolvePendingBinaries() error {
@@ -144,6 +154,10 @@ func (f *fakeGuardRepo) SetEventTap(fn func(guard.GuardEvent)) {
 	f.mu.Unlock()
 }
 
+func (f *fakeGuardRepo) HoldsRoot(*os.File) error { return f.holdsErr }
+
+func (f *fakeGuardRepo) ReplaceRoot(replace func() error) error { return replace() }
+
 func (f *fakeGuardRepo) WithSelfVaultAccess(fn func() error) error {
 	f.mu.Lock()
 	f.vaultAccessCalls++
@@ -158,20 +172,16 @@ func (f *fakeGuardRepo) vaultAccessCallCount() int {
 	return f.vaultAccessCalls
 }
 
-func (f *fakeGuardRepo) SnapshotTaintedPIDs() ([]uint32, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]uint32(nil), f.taintedPIDs...), nil
-}
+func (f *fakeGuardRepo) TaintSlot() uint32 { return f.taintSlot }
 
 func (f *fakeGuardRepo) RootAnchor() (guard.GuardInodeKey, bool, error) {
 	return f.anchor, f.anchorAlive, nil
 }
 
-func (f *fakeGuardRepo) RestoreTaintedPIDs(pids []uint32) error {
+func (f *fakeGuardRepo) AdoptTaint(from uint32) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.taintedPIDs = append(f.taintedPIDs, pids...)
+	f.adoptedTaint = append(f.adoptedTaint, from)
 	return nil
 }
 

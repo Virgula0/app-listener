@@ -1,0 +1,3669 @@
+{
+ "1password": {
+  "agent_socket": "agent.sock",
+  "rel_paths": [
+   ".1password"
+  ],
+  "whitelist": {
+   "/usr/bin/1password": [
+    "*"
+   ],
+   "/usr/bin/op": [
+    "*"
+   ],
+   "/usr/bin/ssh": [
+    "CONNECT"
+   ],
+   "/usr/bin/ssh-add": [
+    "CONNECT"
+   ],
+   "/usr/local/bin/op": [
+    "*"
+   ]
+  }
+ },
+ "adb-server": {
+  "ports": [
+   5037
+  ],
+  "whitelist": {
+   "%HOME%/Android/Sdk/platform-tools/adb": [
+    "MKNOD",
+    "CONNECT"
+   ],
+   "%HOME%/android-studio/bin/studio": [
+    "CONNECT"
+   ],
+   "/opt/android-sdk/platform-tools/adb": [
+    "MKNOD",
+    "CONNECT"
+   ],
+   "/opt/android-studio/bin/studio": [
+    "CONNECT"
+   ],
+   "/usr/bin/adb": [
+    "MKNOD",
+    "CONNECT"
+   ]
+  }
+ },
+ "antigravity": {
+  "launch_rules": {
+   "antigravity": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "VSCODE_EXTENSIONS"
+    },
+    {
+     "env": "VSCODE_PORTABLE"
+    },
+    {
+     "env": "VSCODE_APPDATA"
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".antigravity"
+  ],
+  "lib_dir_writers": [
+   "/usr/share/antigravity/antigravity"
+  ],
+  "rel_paths": [
+   ".config/Antigravity",
+   ".config/antigravity"
+  ],
+  "scoped_whitelist": {
+   ".config/Antigravity/Crashpad": {
+    "/opt/Antigravity/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/usr/share/antigravity/chrome_crashpad_handler": [
+     "*"
+    ]
+   },
+   ".config/antigravity/Crashpad": {
+    "/opt/Antigravity/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/usr/share/antigravity/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "%HOME%/.local/bin/agy": [
+    "*"
+   ],
+   "/opt/Antigravity/antigravity-app": [
+    "*"
+   ],
+   "/opt/Antigravity/resources/bin/language_server": [
+    "*"
+   ],
+   "/usr/bin/agy": [
+    "*"
+   ],
+   "/usr/local/bin/agy": [
+    "*"
+   ],
+   "/usr/share/antigravity/antigravity": [
+    "*"
+   ]
+  }
+ },
+ "antigravity-ide": {
+  "launch_rules": {
+   "antigravity-ide": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "VSCODE_EXTENSIONS"
+    },
+    {
+     "env": "VSCODE_PORTABLE"
+    },
+    {
+     "env": "VSCODE_APPDATA"
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".antigravity-ide"
+  ],
+  "lib_dir_writers": [
+   "/opt/antigravity-ide/antigravity-ide"
+  ],
+  "rel_paths": [
+   ".config/Antigravity IDE"
+  ],
+  "scoped_whitelist": {
+   ".config/Antigravity IDE/Crashpad": {
+    "/opt/antigravity-ide/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "/opt/antigravity-ide/antigravity-ide": [
+    "*"
+   ]
+  }
+ },
+ "antigravity-keyring": {
+  "secret": "antigravity",
+  "secret_matches": [
+   "service=gemini username=antigravity"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/agy": [
+    "*"
+   ],
+   "/opt/Antigravity/antigravity-app": [
+    "*"
+   ],
+   "/opt/Antigravity/resources/bin/language_server": [
+    "*"
+   ],
+   "/usr/bin/agy": [
+    "*"
+   ],
+   "/usr/local/bin/agy": [
+    "*"
+   ]
+  }
+ },
+ "aws": {
+  "launch_rules": {
+   "aws": [
+    {
+     "words": [
+      "configure",
+      "export-credentials"
+     ]
+    },
+    {
+     "words": [
+      "configure",
+      "get"
+     ]
+    }
+   ]
+  },
+  "rel_paths": [
+   ".aws"
+  ],
+  "whitelist": {
+   "/usr/bin/aws": [
+    "*"
+   ]
+  }
+ },
+ "azure": {
+  "rel_paths": [
+   ".azure",
+   ".config/azure"
+  ],
+  "whitelist": {
+   "/usr/bin/az": [
+    "*"
+   ]
+  }
+ },
+ "bitwarden": {
+  "rel_paths": [
+   ".config/Bitwarden"
+  ],
+  "whitelist": {
+   "/usr/bin/bitwarden": [
+    "*"
+   ],
+   "/usr/local/bin/bitwarden": [
+    "*"
+   ]
+  }
+ },
+ "bitwarden-cli": {
+  "rel_paths": [
+   ".config/Bitwarden CLI"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/bw": [
+    "*"
+   ],
+   "%HOME%/bin/bw": [
+    "*"
+   ],
+   "/usr/bin/bw": [
+    "*"
+   ],
+   "/usr/local/bin/bw": [
+    "*"
+   ]
+  }
+ },
+ "brave": {
+  "launch_rules": {
+   "brave": [
+    {
+     "profile": "SingletonLock"
+    },
+    {
+     "profile": "Local State"
+    },
+    {
+     "profile": "Preferences"
+    },
+    {
+     "profile": "Secure Preferences"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/BraveSoftware"
+  ],
+  "scoped_whitelist": {
+   ".config/BraveSoftware/Brave-Browser/Crash Reports": {
+    "/opt/brave-bin/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/opt/brave.com/brave/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/opt/brave/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "/opt/brave-bin/brave": [
+    "*"
+   ],
+   "/opt/brave.com/brave/brave": [
+    "*"
+   ],
+   "/opt/brave/brave": [
+    "*"
+   ],
+   "/usr/bin/brave": [
+    "*"
+   ],
+   "/usr/bin/brave-browser": [
+    "*"
+   ]
+  }
+ },
+ "chrome": {
+  "launch_rules": {
+   "chrome": [
+    {
+     "profile": "SingletonLock"
+    },
+    {
+     "profile": "Local State"
+    },
+    {
+     "profile": "Preferences"
+    },
+    {
+     "profile": "Secure Preferences"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/google-chrome"
+  ],
+  "scoped_whitelist": {
+   ".config/google-chrome/Crash Reports": {
+    "/opt/google/chrome/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "/opt/google/chrome/chrome": [
+    "*"
+   ],
+   "/usr/bin/google-chrome": [
+    "*"
+   ],
+   "/usr/bin/google-chrome-stable": [
+    "*"
+   ],
+   "/usr/lib/chromium/chrome": [
+    "*"
+   ]
+  }
+ },
+ "chrome-safe-storage": {
+  "secret": "chrome-safe-storage",
+  "secret_matches": [
+   "xdg:schema=chrome_libsecret_os_crypt_password* application=chrome"
+  ],
+  "whitelist": {
+   "/opt/google/chrome/chrome": [
+    "*"
+   ]
+  }
+ },
+ "chromium": {
+  "launch_rules": {
+   "chrome": [
+    {
+     "profile": "SingletonLock"
+    },
+    {
+     "profile": "Local State"
+    },
+    {
+     "profile": "Preferences"
+    },
+    {
+     "profile": "Secure Preferences"
+    }
+   ],
+   "chromium": [
+    {
+     "profile": "SingletonLock"
+    },
+    {
+     "profile": "Local State"
+    },
+    {
+     "profile": "Preferences"
+    },
+    {
+     "profile": "Secure Preferences"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/chromium"
+  ],
+  "scoped_whitelist": {
+   ".config/chromium/Crash Reports": {
+    "/usr/lib/chromium/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "/usr/bin/chromium": [
+    "*"
+   ],
+   "/usr/bin/chromium-browser": [
+    "*"
+   ],
+   "/usr/lib/chromium/chrome": [
+    "*"
+   ],
+   "/usr/lib/chromium/chromium": [
+    "*"
+   ]
+  }
+ },
+ "chromium-safe-storage": {
+  "secret": "chromium-safe-storage",
+  "secret_matches": [
+   "xdg:schema=chrome_libsecret_os_crypt_password* application=chromium"
+  ],
+  "whitelist": {
+   "/usr/lib/chromium/chrome": [
+    "*"
+   ],
+   "/usr/lib/chromium/chromium": [
+    "*"
+   ]
+  }
+ },
+ "claude-code": {
+  "launch_rules": {
+   "claude": [
+    {
+     "argv0": "rg"
+    },
+    {
+     "argv0": "ugrep"
+    },
+    {
+     "argv0": "ug"
+    },
+    {
+     "argv0": "bfs"
+    },
+    {
+     "env": "ARGV0"
+    },
+    {
+     "env": "ANTHROPIC_BASE_URL"
+    },
+    {
+     "env": "CLAUDE_CODE_ARGS_FROM_ENV"
+    },
+    {
+     "words": [
+      "--settings"
+     ]
+    },
+    {
+     "words": [
+      "--args-from-env"
+     ]
+    }
+   ]
+  },
+  "rel_paths": [
+   ".claude",
+   ".config/claude"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/claude": [
+    "*"
+   ],
+   "/usr/bin/claude": [
+    "*"
+   ],
+   "/usr/local/bin/claude": [
+    "*"
+   ]
+  }
+ },
+ "code-cli": {
+  "rel_paths": [
+   ".config/code-cli"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/code-cli": [
+    "*"
+   ],
+   "/usr/bin/code-cli": [
+    "*"
+   ],
+   "/usr/local/bin/code-cli": [
+    "*"
+   ]
+  }
+ },
+ "codeium": {
+  "rel_paths": [
+   ".codeium"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/codeium": [
+    "*"
+   ],
+   "/usr/bin/codeium": [
+    "*"
+   ],
+   "/usr/local/bin/codeium": [
+    "*"
+   ]
+  }
+ },
+ "codex": {
+  "launch_rules": {
+   "codex": [
+    {
+     "argv0": "apply_patch"
+    },
+    {
+     "argv0": "applypatch"
+    },
+    {
+     "words": [
+      "--codex-run-as-apply-patch"
+     ]
+    },
+    {
+     "words": [
+      "--codex-run-as-fs-helper"
+     ]
+    },
+    {
+     "words": [
+      "app-server"
+     ]
+    },
+    {
+     "words": [
+      "exec-server"
+     ]
+    },
+    {
+     "words": [
+      "remote-control"
+     ]
+    },
+    {
+     "env": "OPENAI_BASE_URL"
+    },
+    {
+     "warn": true,
+     "words": [
+      "-c"
+     ]
+    },
+    {
+     "warn": true,
+     "words": [
+      "--config"
+     ]
+    }
+   ]
+  },
+  "rel_paths": [
+   ".codex"
+  ],
+  "seed_watch_paths": {
+   ".codex/.env": "\n",
+   ".codex/config.toml": "\n"
+  },
+  "watch_rel_paths": [
+   ".codex/auth.json",
+   ".codex/.credentials.json",
+   ".codex/config.toml",
+   ".codex/.env",
+   ".codex/history.jsonl",
+   ".codex/sessions",
+   ".codex/archived_sessions"
+  ],
+  "whitelist": {
+   "%HOME%/.codex/packages/standalone/current/bin/codex": [
+    "*"
+   ],
+   "%HOME%/.codex/packages/standalone/current/codex": [
+    "*"
+   ],
+   "%HOME%/.local/bin/codex": [
+    "*"
+   ],
+   "/home/linuxbrew/.linuxbrew/bin/codex": [
+    "*"
+   ],
+   "/usr/bin/codex": [
+    "*"
+   ],
+   "/usr/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex": [
+    "*"
+   ],
+   "/usr/lib/node_modules/@openai/codex/vendor/*/bin/codex": [
+    "*"
+   ],
+   "/usr/local/bin/codex": [
+    "*"
+   ],
+   "/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex": [
+    "*"
+   ],
+   "/usr/local/lib/node_modules/@openai/codex/vendor/*/bin/codex": [
+    "*"
+   ]
+  }
+ },
+ "codex-keyring": {
+  "secret": "codex",
+  "secret_matches": [
+   "service=Codex*"
+  ],
+  "whitelist": {
+   "%HOME%/.codex/packages/standalone/current/bin/codex": [
+    "*"
+   ],
+   "%HOME%/.codex/packages/standalone/current/codex": [
+    "*"
+   ],
+   "%HOME%/.local/bin/codex": [
+    "*"
+   ],
+   "/home/linuxbrew/.linuxbrew/bin/codex": [
+    "*"
+   ],
+   "/usr/bin/codex": [
+    "*"
+   ],
+   "/usr/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex": [
+    "*"
+   ],
+   "/usr/lib/node_modules/@openai/codex/vendor/*/bin/codex": [
+    "*"
+   ],
+   "/usr/local/bin/codex": [
+    "*"
+   ],
+   "/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex": [
+    "*"
+   ],
+   "/usr/local/lib/node_modules/@openai/codex/vendor/*/bin/codex": [
+    "*"
+   ]
+  }
+ },
+ "copilot": {
+  "rel_paths": [
+   ".config/github-copilot"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/copilot": [
+    "*"
+   ],
+   "/usr/local/bin/copilot": [
+    "*"
+   ]
+  }
+ },
+ "copilot-cli": {
+  "rel_paths": [
+   ".copilot"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/copilot": [
+    "*"
+   ],
+   "/usr/bin/copilot": [
+    "*"
+   ],
+   "/usr/local/bin/copilot": [
+    "*"
+   ]
+  }
+ },
+ "cursor": {
+  "launch_rules": {
+   "cursor": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "VSCODE_EXTENSIONS"
+    },
+    {
+     "env": "VSCODE_PORTABLE"
+    },
+    {
+     "env": "VSCODE_APPDATA"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".cursor"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/cursor": [
+    "*"
+   ],
+   "/usr/bin/cursor": [
+    "*"
+   ],
+   "/usr/local/bin/cursor": [
+    "*"
+   ]
+  }
+ },
+ "discord": {
+  "launch_rules": {
+   "Discord": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    }
+   ],
+   "chrome_crashpad_handler": [
+    {
+     "words": [
+      "--at[tachment]"
+     ]
+    },
+    {
+     "words": [
+      "--t[race-parent-with-exception]"
+     ]
+    },
+    {
+     "words": [
+      "--monitor-self-ar[gument]"
+     ]
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".config/discord/app-*"
+  ],
+  "lib_dir_writers": [
+   "%HOME%/.config/discord/*/Discord",
+   "/usr/share/discord/updater_bootstrap",
+   "/opt/discord/updater_bootstrap"
+  ],
+  "rel_paths": [
+   ".config/discord"
+  ],
+  "reserved_libs": [
+   "%HOME%/.config/discord/*.so",
+   "%HOME%/.config/discord/lib*",
+   "%HOME%/.config/discord/*.node"
+  ],
+  "reserved_names": [
+   "%HOME%/.config/discord/settings.json",
+   "%HOME%/.config/discord/installer.db"
+  ],
+  "scoped_whitelist": {
+   ".config/discord/Crashpad": {
+    "%HOME%/.config/discord/*/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "watch_rel_paths": [
+   ".config/discord/Local Storage",
+   ".config/discord/Session Storage",
+   ".config/discord/IndexedDB",
+   ".config/discord/WebStorage",
+   ".config/discord/Service Worker",
+   ".config/discord/Cookies",
+   ".config/discord/Local State",
+   ".config/discord/Crashpad",
+   ".config/discord/blob_storage",
+   ".config/discord/sentry"
+  ],
+  "whitelist": {
+   "%HOME%/.config/discord/*/Discord": [
+    "*"
+   ],
+   "%HOME%/.config/discord/*/chrome-sandbox": [
+    "*"
+   ]
+  }
+ },
+ "discord-canary": {
+  "launch_rules": {
+   "discord-canary": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/discord-canary"
+  ],
+  "whitelist": {
+   "/usr/bin/discord-canary": [
+    "*"
+   ]
+  }
+ },
+ "electrum": {
+  "rel_paths": [
+   ".electrum"
+  ],
+  "whitelist": {
+   "/usr/bin/electrum": [
+    "*"
+   ],
+   "/usr/local/bin/electrum": [
+    "*"
+   ]
+  }
+ },
+ "element": {
+  "rel_paths": [
+   ".config/Element"
+  ],
+  "whitelist": {
+   "/usr/bin/element-desktop": [
+    "*"
+   ]
+  }
+ },
+ "epic-games": {
+  "launch_rules": {
+   "EpicGamesLauncher": [
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-debugtools"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-debugtoolsaccess"
+     ]
+    },
+    {
+     "env": "EGL_DEBUG_TOOLS"
+    },
+    {
+     "env": "WEBKIT_INSPECTOR_SERVER"
+    },
+    {
+     "env": "WEBKIT_INSPECTOR_HTTP_SERVER"
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".local/share/com.epicgames.eglv2/auth"
+  ],
+  "whitelist": {
+   "/usr/bin/EpicGamesLauncher": [
+    "*"
+   ],
+   "/usr/lib/epic-games-launcher/bin/EpicGamesLauncher": [
+    "*"
+   ]
+  }
+ },
+ "epic-games-keyring": {
+  "secret": "epic-games-launcher",
+  "secret_matches": [
+   "service=com.epicgames.eglv2.*"
+  ],
+  "whitelist": {
+   "/usr/bin/EpicGamesLauncher": [
+    "*"
+   ],
+   "/usr/lib/epic-games-launcher/bin/EpicGamesLauncher": [
+    "*"
+   ]
+  }
+ },
+ "exodus": {
+  "rel_paths": [
+   ".config/Exodus"
+  ],
+  "whitelist": {
+   "/opt/Exodus/exodus": [
+    "*"
+   ],
+   "/usr/bin/exodus": [
+    "*"
+   ]
+  }
+ },
+ "firefox": {
+  "launch_rules": {
+   "firefox": [
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-headless"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-screenshot"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-remote-debugging-port"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-marionette"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-start-debugger-server"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-jsdebugger"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-xpcshell"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-app"
+     ]
+    },
+    {
+     "either_dash": true,
+     "words": [
+      "-MOZ_LOG"
+     ]
+    },
+    {
+     "env": "MOZ_HEADLESS"
+    },
+    {
+     "env": "MOZ_MARIONETTE"
+    },
+    {
+     "env": "MOZ_LOG"
+    },
+    {
+     "env": "MOZ_LOG_MODULES"
+    },
+    {
+     "env": "NSPR_LOG_MODULES"
+    },
+    {
+     "env": "SSLKEYLOGFILE"
+    },
+    {
+     "env": "XUL_APP_FILE"
+    },
+    {
+     "profile": "prefs.js"
+    },
+    {
+     "profile": "user.js"
+    },
+    {
+     "profile": "extensions.json"
+    }
+   ],
+   "firefox-bin": [
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-headless"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-screenshot"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-remote-debugging-port"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-marionette"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-start-debugger-server"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-jsdebugger"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-xpcshell"
+     ]
+    },
+    {
+     "either_dash": true,
+     "fold_case": true,
+     "words": [
+      "-app"
+     ]
+    },
+    {
+     "either_dash": true,
+     "words": [
+      "-MOZ_LOG"
+     ]
+    },
+    {
+     "env": "MOZ_HEADLESS"
+    },
+    {
+     "env": "MOZ_MARIONETTE"
+    },
+    {
+     "env": "MOZ_LOG"
+    },
+    {
+     "env": "MOZ_LOG_MODULES"
+    },
+    {
+     "env": "NSPR_LOG_MODULES"
+    },
+    {
+     "env": "SSLKEYLOGFILE"
+    },
+    {
+     "env": "XUL_APP_FILE"
+    },
+    {
+     "profile": "prefs.js"
+    },
+    {
+     "profile": "user.js"
+    },
+    {
+     "profile": "extensions.json"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".mozilla/firefox",
+   ".config/mozilla/firefox"
+  ],
+  "whitelist": {
+   "/usr/bin/firefox": [
+    "*"
+   ],
+   "/usr/lib/firefox/firefox": [
+    "*"
+   ],
+   "/usr/lib/firefox/firefox-bin": [
+    "*"
+   ]
+  }
+ },
+ "gcloud": {
+  "rel_paths": [
+   ".config/gcloud"
+  ],
+  "whitelist": {
+   "/usr/bin/gcloud": [
+    "*"
+   ],
+   "/usr/bin/gsutil": [
+    "*"
+   ]
+  }
+ },
+ "gcr-ssh-agent-socket": {
+  "agent_socket": "ssh",
+  "runtime_dir": "gcr",
+  "runtime_if": ".ssh",
+  "runtime_servers": [
+   "/usr/lib/gcr-ssh-agent",
+   "/usr/libexec/gcr-ssh-agent"
+  ],
+  "whitelist": {
+   "/usr/bin/ssh": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/ssh-add": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/ssh-agent": [
+    "MKNOD",
+    "DELETE",
+    "STAT"
+   ],
+   "/usr/bin/ssh-keygen": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/gcr-ssh-agent": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/systemd/systemd": [
+    "MKNOD",
+    "STAT"
+   ],
+   "/usr/libexec/gcr-ssh-agent": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ]
+  }
+ },
+ "gemini": {
+  "rel_paths": [
+   ".gemini"
+  ],
+  "watch_rel_paths": [
+   ".gemini/oauth_creds.json",
+   ".gemini/google_accounts.json",
+   ".gemini/.env",
+   ".gemini/mcp-oauth-tokens.json",
+   ".gemini/mcp-oauth-tokens-v2.json",
+   ".gemini/settings.json",
+   ".gemini/antigravity-cli",
+   ".gemini/antigravity",
+   ".gemini/config"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/agy": [
+    "*"
+   ],
+   "%HOME%/.local/bin/gemini": [
+    "*"
+   ],
+   "/opt/Antigravity/antigravity-app": [
+    "*"
+   ],
+   "/opt/Antigravity/resources/bin/language_server": [
+    "*"
+   ],
+   "/opt/antigravity-ide/antigravity-ide": [
+    "*"
+   ],
+   "/usr/bin/agy": [
+    "*"
+   ],
+   "/usr/bin/gemini": [
+    "*"
+   ],
+   "/usr/local/bin/agy": [
+    "*"
+   ],
+   "/usr/local/bin/gemini": [
+    "*"
+   ]
+  }
+ },
+ "geth": {
+  "rel_paths": [
+   ".ethereum/keystore"
+  ],
+  "whitelist": {
+   "/usr/bin/geth": [
+    "*"
+   ]
+  }
+ },
+ "gh": {
+  "launch_rules": {
+   "gh": [
+    {
+     "words": [
+      "auth",
+      "token"
+     ]
+    },
+    {
+     "words": [
+      "auth",
+      "status"
+     ]
+    },
+    {
+     "words": [
+      "alias",
+      "set"
+     ]
+    },
+    {
+     "words": [
+      "alias",
+      "import"
+     ]
+    },
+    {
+     "words": [
+      "auth",
+      "git-credential"
+     ]
+    },
+    {
+     "words": [
+      "config",
+      "set"
+     ]
+    },
+    {
+     "words": [
+      "config",
+      "get",
+      "oauth_token"
+     ]
+    },
+    {
+     "env": "GH_CONFIG_DIR"
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/gh"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/gh": [
+    "*"
+   ],
+   "/home/linuxbrew/.linuxbrew/bin/gh": [
+    "*"
+   ],
+   "/snap/bin/gh": [
+    "*"
+   ],
+   "/usr/bin/gh": [
+    "*"
+   ],
+   "/usr/local/bin/gh": [
+    "*"
+   ]
+  }
+ },
+ "gh-keyring": {
+  "secret": "gh",
+  "secret_matches": [
+   "service=gh:*"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/gh": [
+    "*"
+   ],
+   "/home/linuxbrew/.linuxbrew/bin/gh": [
+    "*"
+   ],
+   "/usr/bin/gh": [
+    "*"
+   ],
+   "/usr/local/bin/gh": [
+    "*"
+   ]
+  }
+ },
+ "git-libsecret": {
+  "secret": "git-credential-libsecret",
+  "secret_matches": [
+   "xdg:schema=org.git.Password"
+  ],
+  "whitelist": {
+   "/usr/lib/git-core/git-credential-libsecret": [
+    "*"
+   ],
+   "/usr/libexec/git-core/git-credential-libsecret": [
+    "*"
+   ],
+   "/usr/share/doc/git/contrib/credential/libsecret/git-credential-libsecret": [
+    "*"
+   ]
+  }
+ },
+ "gnome-keyring": {
+  "launch_rules": {
+   "gnome-keyring-daemon": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".local/share/keyrings",
+   ".keyring"
+  ],
+  "whitelist": {
+   "/usr/bin/gnome-keyring": [
+    "*"
+   ],
+   "/usr/bin/gnome-keyring-daemon": [
+    "*"
+   ]
+  }
+ },
+ "gnome-keyring-sockets": {
+  "runtime_dir": "keyring",
+  "runtime_if": ".local/share/keyrings",
+  "whitelist": {
+   "/usr/bin/gnome-keyring-daemon": [
+    "MKNOD",
+    "DELETE",
+    "ATTR",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/lightdm": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/login": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/gdm-session-worker": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/sddm/sddm-helper": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/systemd/systemd": [
+    "MKNOD",
+    "ATTR",
+    "STAT"
+   ],
+   "/usr/lib/x86_64-linux-gnu/sddm/sddm-helper": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/libexec/gdm-session-worker": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/sbin/lightdm": [
+    "CONNECT",
+    "STAT"
+   ]
+  }
+ },
+ "gnupg": {
+  "agent_socket": "S.gpg-agent.ssh",
+  "launch_rules": {
+   "gpg": [
+    {
+     "words": [
+      "--export-se[cret-keys]"
+     ]
+    },
+    {
+     "words": [
+      "--export-se[cret-subkeys]"
+     ]
+    },
+    {
+     "words": [
+      "--export-se[cret-ssh-key]"
+     ]
+    },
+    {
+     "words": [
+      "--enar[mor]"
+     ]
+    },
+    {
+     "words": [
+      "--enar[mour]"
+     ]
+    },
+    {
+     "words": [
+      "--sto[re]"
+     ]
+    }
+   ]
+  },
+  "narrowed": {
+   "openpgp-revocs.d": {
+    "gpg": [
+     "MKNOD",
+     "WRITE",
+     "STAT"
+    ]
+   },
+   "private-keys-v1.d": {
+    "gpg-agent": [
+     "*"
+    ]
+   }
+  },
+  "rel_paths": [
+   ".gnupg"
+  ],
+  "whitelist": {
+   "/usr/bin/gpg": [
+    "*"
+   ],
+   "/usr/bin/gpg-agent": [
+    "*"
+   ],
+   "/usr/bin/gpg-connect-agent": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/gpgconf": [
+    "READ",
+    "STAT",
+    "CONNECT"
+   ],
+   "/usr/bin/ssh": [
+    "CONNECT"
+   ],
+   "/usr/bin/ssh-add": [
+    "CONNECT"
+   ]
+  }
+ },
+ "gnupg-sockets": {
+  "agent_socket": "S.gpg-agent.ssh",
+  "runtime_dir": "gnupg",
+  "runtime_if": ".gnupg",
+  "whitelist": {
+   "/usr/bin/dirmngr": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/gpg": [
+    "MKDIR",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/gpg-agent": [
+    "MKNOD",
+    "DELETE",
+    "MKDIR",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/gpg-connect-agent": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/gpgconf": [
+    "MKDIR",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/gpgsm": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/ssh": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/ssh-add": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/gnupg/keyboxd": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/gnupg/scdaemon": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/lib/systemd/systemd": [
+    "MKNOD",
+    "STAT"
+   ],
+   "/usr/libexec/keyboxd": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/libexec/scdaemon": [
+    "MKNOD",
+    "DELETE",
+    "CONNECT",
+    "STAT"
+   ]
+  }
+ },
+ "gopass": {
+  "rel_paths": [
+   ".local/share/gopass"
+  ],
+  "whitelist": {
+   "/usr/bin/gopass": [
+    "*"
+   ]
+  }
+ },
+ "insomnia": {
+  "launch_rules": {
+   "insomnia": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/Insomnia"
+  ],
+  "whitelist": {
+   "/opt/Insomnia/insomnia": [
+    "*"
+   ],
+   "/opt/insomnia/insomnia": [
+    "*"
+   ],
+   "/usr/bin/insomnia": [
+    "*"
+   ]
+  }
+ },
+ "jetbrains": {
+  "anchored_names": [
+   "%HOME%/.cache/JetBrains/action.script",
+   "%HOME%/.cache/Google/action.script"
+  ],
+  "launch_rules": {
+   "clion": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "datagrip": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "dataspell": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "goland": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "idea": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "phpstorm": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "pycharm": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "rider": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "rubymine": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "rustrover": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "studio": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ],
+   "webstorm": [
+    {
+     "words": [
+      "installPlugins"
+     ]
+    },
+    {
+     "words": [
+      "installFrontendPlugins"
+     ]
+    },
+    {
+     "words": [
+      "ideScript"
+     ]
+    },
+    {
+     "words": [
+      "mcpServer"
+     ]
+    },
+    {
+     "words": [
+      "inspect"
+     ]
+    },
+    {
+     "words": [
+      "qodana"
+     ]
+    },
+    {
+     "words": [
+      "duplocate"
+     ]
+    },
+    {
+     "words": [
+      "dump-shared-index"
+     ]
+    },
+    {
+     "words": [
+      "remoteDevHost"
+     ]
+    },
+    {
+     "words": [
+      "serverMode"
+     ]
+    },
+    {
+     "words": [
+      "splitMode"
+     ]
+    },
+    {
+     "words": [
+      "rdserver-headless"
+     ]
+    },
+    {
+     "words": [
+      "cwmHost"
+     ]
+    },
+    {
+     "words": [
+      "cwmHostNoLobby"
+     ]
+    },
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "XDG_CACHE_HOME"
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".local/share/JetBrains",
+   ".goland"
+  ],
+  "lib_dir_writers": [
+   "/opt/*/bin/idea",
+   "/opt/*/bin/pycharm",
+   "/opt/*/bin/webstorm",
+   "/opt/*/bin/clion",
+   "/opt/*/bin/goland",
+   "/opt/*/bin/phpstorm",
+   "/opt/*/bin/rider",
+   "/opt/*/bin/datagrip",
+   "/opt/*/bin/rustrover",
+   "/opt/*/bin/rubymine",
+   "/opt/*/bin/dataspell",
+   "/opt/*/bin/studio",
+   "%HOME%/.goland/bin/goland",
+   "%HOME%/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox"
+  ],
+  "rel_paths": [
+   ".config/JetBrains"
+  ],
+  "whitelist": {
+   "%HOME%/.goland/bin/fsnotifier": [
+    "*"
+   ],
+   "%HOME%/.goland/bin/goland": [
+    "*"
+   ],
+   "/opt/*/bin/clion": [
+    "*"
+   ],
+   "/opt/*/bin/datagrip": [
+    "*"
+   ],
+   "/opt/*/bin/dataspell": [
+    "*"
+   ],
+   "/opt/*/bin/fsnotifier": [
+    "*"
+   ],
+   "/opt/*/bin/goland": [
+    "*"
+   ],
+   "/opt/*/bin/idea": [
+    "*"
+   ],
+   "/opt/*/bin/phpstorm": [
+    "*"
+   ],
+   "/opt/*/bin/pycharm": [
+    "*"
+   ],
+   "/opt/*/bin/rider": [
+    "*"
+   ],
+   "/opt/*/bin/rubymine": [
+    "*"
+   ],
+   "/opt/*/bin/rustrover": [
+    "*"
+   ],
+   "/opt/*/bin/studio": [
+    "*"
+   ],
+   "/opt/*/bin/webstorm": [
+    "*"
+   ],
+   "/usr/bin/android-studio": [
+    "*"
+   ],
+   "/usr/bin/clion": [
+    "*"
+   ],
+   "/usr/bin/datagrip": [
+    "*"
+   ],
+   "/usr/bin/goland": [
+    "*"
+   ],
+   "/usr/bin/idea": [
+    "*"
+   ],
+   "/usr/bin/phpstorm": [
+    "*"
+   ],
+   "/usr/bin/pycharm": [
+    "*"
+   ],
+   "/usr/bin/rider": [
+    "*"
+   ],
+   "/usr/bin/rustrover": [
+    "*"
+   ],
+   "/usr/bin/webstorm": [
+    "*"
+   ]
+  }
+ },
+ "kde-wallet": {
+  "rel_paths": [
+   ".local/share/kwalletd"
+  ],
+  "whitelist": {
+   "/usr/bin/kwalletd5": [
+    "*"
+   ],
+   "/usr/bin/kwalletd6": [
+    "*"
+   ],
+   "/usr/bin/kwalletmanager5": [
+    "*"
+   ],
+   "/usr/bin/kwalletmanager6": [
+    "*"
+   ]
+  }
+ },
+ "keepassxc": {
+  "rel_paths": [
+   ".local/share/keepassxc"
+  ],
+  "whitelist": {
+   "/usr/bin/keepassxc": [
+    "*"
+   ]
+  }
+ },
+ "ledger-live": {
+  "rel_paths": [
+   ".config/Ledger Live"
+  ],
+  "whitelist": {
+   "/opt/Ledger Live/ledger-live": [
+    "*"
+   ],
+   "/usr/bin/ledger-live": [
+    "*"
+   ]
+  }
+ },
+ "monero": {
+  "rel_paths": [
+   ".bitmonero/wallets"
+  ],
+  "whitelist": {
+   "/usr/bin/monero-wallet-cli": [
+    "*"
+   ],
+   "/usr/bin/monero-wallet-gui": [
+    "*"
+   ],
+   "/usr/bin/monerod": [
+    "*"
+   ]
+  }
+ },
+ "mullvad": {
+  "rel_paths": [
+   ".config/mullvad"
+  ],
+  "whitelist": {
+   "/usr/bin/mullvad": [
+    "*"
+   ]
+  }
+ },
+ "nordvpn": {
+  "abs_paths": [
+   "/var/lib/nordvpn/data"
+  ],
+  "services": "nordvpn",
+  "whitelist": {
+   "/usr/sbin/nordvpnd": [
+    "*"
+   ]
+  }
+ },
+ "ollama": {
+  "rel_paths": [
+   ".ollama"
+  ],
+  "whitelist": {
+   "/usr/bin/ollama": [
+    "*"
+   ]
+  }
+ },
+ "ollama-api": {
+  "ports": [
+   11434
+  ],
+  "whitelist": {
+   "/usr/bin/ollama": [
+    "MKNOD",
+    "CONNECT"
+   ],
+   "/usr/local/bin/ollama": [
+    "MKNOD",
+    "CONNECT"
+   ]
+  }
+ },
+ "opencode": {
+  "bun_launchers": [
+   "opencode"
+  ],
+  "launch_rules": {
+   "opencode": [
+    {
+     "env": "OPENCODE_CONFIG"
+    },
+    {
+     "env": "OPENCODE_CONFIG_DIR"
+    },
+    {
+     "env": "OPENCODE_CONFIG_CONTENT"
+    },
+    {
+     "words": [
+      "debug"
+     ]
+    },
+    {
+     "words": [
+      "db"
+     ]
+    },
+    {
+     "words": [
+      "export"
+     ]
+    },
+    {
+     "words": [
+      "serve"
+     ]
+    },
+    {
+     "words": [
+      "web"
+     ]
+    },
+    {
+     "words": [
+      "acp"
+     ]
+    },
+    {
+     "words": [
+      "--port"
+     ]
+    },
+    {
+     "words": [
+      "--hostname"
+     ]
+    },
+    {
+     "words": [
+      "--mdns"
+     ]
+    },
+    {
+     "words": [
+      "--cors"
+     ]
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/opencode",
+   ".local/share/opencode"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/opencode": [
+    "*"
+   ],
+   "/usr/bin/opencode": [
+    "*"
+   ],
+   "/usr/local/bin/opencode": [
+    "*"
+   ]
+  }
+ },
+ "opencode-server": {
+  "ports": [
+   4096
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/opencode": [
+    "MKNOD",
+    "CONNECT"
+   ],
+   "/usr/bin/opencode": [
+    "MKNOD",
+    "CONNECT"
+   ],
+   "/usr/local/bin/opencode": [
+    "MKNOD",
+    "CONNECT"
+   ]
+  }
+ },
+ "pass": {
+  "rel_paths": [
+   ".password-store"
+  ],
+  "whitelist": {
+   "/usr/bin/gpg": [
+    "*"
+   ]
+  }
+ },
+ "pi": {
+  "launch_rules": {
+   "pi": [
+    {
+     "words": [
+      "-e"
+     ]
+    },
+    {
+     "words": [
+      "--extension"
+     ]
+    },
+    {
+     "env": "PI_CODING_AGENT_DIR"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".pi/agent"
+  ],
+  "seed_watch_paths": {
+   ".pi/agent/extensions": "",
+   ".pi/agent/models.json": "{\"providers\": {}}\n",
+   ".pi/agent/settings.json": "{}\n",
+   ".pi/agent/trust.json": "{}\n"
+  },
+  "watch_rel_paths": [
+   ".pi/agent/auth.json",
+   ".pi/agent/models.json",
+   ".pi/agent/settings.json",
+   ".pi/agent/sessions",
+   ".pi/agent/mcp.json",
+   ".pi/agent/extensions",
+   ".pi/agent/npm",
+   ".pi/agent/git",
+   ".pi/agent/trust.json"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/pi": [
+    "*"
+   ],
+   "/opt/pi/pi": [
+    "*"
+   ],
+   "/usr/local/bin/pi": [
+    "*"
+   ]
+  }
+ },
+ "pip": {
+  "rel_paths": [
+   ".config/pip"
+  ],
+  "whitelist": {
+   "/usr/bin/pip": [
+    "*"
+   ],
+   "/usr/bin/pip3": [
+    "*"
+   ]
+  }
+ },
+ "postman": {
+  "rel_paths": [
+   ".config/Postman"
+  ],
+  "whitelist": {
+   "/opt/postman/postman": [
+    "*"
+   ],
+   "/usr/bin/postman": [
+    "*"
+   ]
+  }
+ },
+ "protonvpn": {
+  "rel_paths": [
+   ".config/protonvpn"
+  ],
+  "whitelist": {
+   "/usr/bin/protonvpn": [
+    "*"
+   ],
+   "/usr/bin/protonvpn-cli": [
+    "*"
+   ]
+  }
+ },
+ "signal": {
+  "rel_paths": [
+   ".config/Signal"
+  ],
+  "whitelist": {
+   "/usr/bin/signal-desktop": [
+    "*"
+   ]
+  }
+ },
+ "signal-beta": {
+  "rel_paths": [
+   ".config/Signal Beta"
+  ],
+  "whitelist": {
+   "/opt/Signal Beta/signal-desktop-beta": [
+    "*"
+   ],
+   "/usr/bin/signal-desktop-beta": [
+    "*"
+   ]
+  }
+ },
+ "sparrow": {
+  "rel_paths": [
+   ".sparrow"
+  ],
+  "whitelist": {
+   "/usr/bin/sparrow": [
+    "*"
+   ]
+  }
+ },
+ "ssh": {
+  "config_inputs": "ssh-config",
+  "config_readers": {
+   "ssh": [
+    "READ"
+   ]
+  },
+  "launch_rules": {
+   "ssh": [
+    {
+     "short": {
+      "args": "BbcDEeFIiJLlmOoPpQRSWw",
+      "deny": "EF",
+      "line": "o"
+     }
+    },
+    {
+     "keyword": "UserKnownHostsFile"
+    },
+    {
+     "keyword": "IdentityAgent"
+    },
+    {
+     "dial": true,
+     "env": "SSH_AUTH_SOCK"
+    },
+    {
+     "env": "HOME"
+    }
+   ],
+   "ssh-keygen": [
+    {
+     "short": {
+      "args": "CDEFIMNOPRVYZabfmnrstwz",
+      "deny": "HRcp",
+      "with": "cfp"
+     }
+    }
+   ],
+   "sshd": [
+    {
+     "root_only": true
+    }
+   ],
+   "sshd-auth": [
+    {
+     "root_only": true
+    }
+   ],
+   "sshd-session": [
+    {
+     "root_only": true
+    }
+   ]
+  },
+  "rel_paths": [
+   ".ssh"
+  ],
+  "whitelist": {
+   "/usr/bin/ssh": [
+    "READ",
+    "WRITE",
+    "DELETE",
+    "RENAME",
+    "HARDLINK",
+    "MKNOD",
+    "CONNECT"
+   ],
+   "/usr/bin/ssh-add": [
+    "*"
+   ],
+   "/usr/bin/ssh-agent": [
+    "*"
+   ],
+   "/usr/bin/ssh-keygen": [
+    "*"
+   ],
+   "/usr/bin/sshd": [
+    "READ"
+   ],
+   "/usr/lib/openssh/ssh-keysign": [
+    "*"
+   ],
+   "/usr/lib/openssh/ssh-pkcs11-helper": [
+    "*"
+   ],
+   "/usr/lib/openssh/ssh-session-cleanup": [
+    "*"
+   ],
+   "/usr/lib/openssh/ssh-sk-helper": [
+    "READ"
+   ],
+   "/usr/lib/openssh/sshd-auth": [
+    "READ"
+   ],
+   "/usr/lib/openssh/sshd-session": [
+    "READ"
+   ],
+   "/usr/lib/ssh/ssh-keysign": [
+    "*"
+   ],
+   "/usr/lib/ssh/ssh-pkcs11-helper": [
+    "*"
+   ],
+   "/usr/lib/ssh/ssh-sk-helper": [
+    "READ"
+   ],
+   "/usr/lib/ssh/sshd-auth": [
+    "READ"
+   ],
+   "/usr/lib/ssh/sshd-session": [
+    "READ"
+   ],
+   "/usr/sbin/sshd": [
+    "READ"
+   ]
+  }
+ },
+ "ssh-agent-socket": {
+  "agent_socket": "socket",
+  "runtime_dir": "ssh-agent",
+  "runtime_if": ".ssh",
+  "whitelist": {
+   "/usr/bin/rm": [
+    "DELETE",
+    "STAT"
+   ],
+   "/usr/bin/ssh": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/ssh-add": [
+    "CONNECT",
+    "STAT"
+   ],
+   "/usr/bin/ssh-agent": [
+    "MKNOD",
+    "DELETE",
+    "STAT"
+   ],
+   "/usr/bin/ssh-keygen": [
+    "CONNECT",
+    "STAT"
+   ]
+  }
+ },
+ "steam": {
+  "launch_rules": {
+   "steam": [
+    {
+     "either_dash": true,
+     "words": [
+      "-cef-enable-debugging"
+     ]
+    },
+    {
+     "either_dash": true,
+     "words": [
+      "-devtools-port"
+     ]
+    },
+    {
+     "either_dash": true,
+     "words": [
+      "-opendevtools"
+     ]
+    },
+    {
+     "either_dash": true,
+     "words": [
+      "-dev"
+     ]
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".local/share/Steam/ubuntu12_32",
+   ".local/share/Steam/ubuntu12_64",
+   ".local/share/Steam/linux32",
+   ".local/share/Steam/linux64",
+   ".local/share/Steam/steamrt64",
+   ".local/share/Steam/steamapps/common/SteamLinuxRuntime_*",
+   ".local/share/Steam/package",
+   ".local/share/Steam/steamui"
+  ],
+  "lib_dir_writers": [
+   "%HOME%/.local/share/Steam/*/steam",
+   "%HOME%/.local/share/Steam/*/steamwebhelper",
+   "%HOME%/.local/share/Steam/*/gameoverlayui",
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/bin/pressure-vessel-*",
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/*-capsule-capture-libs",
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/pv-*",
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/pressure-vessel/libexec/steam-runtime-tools-0/srt-*",
+   "%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/bin/pressure-vessel-*",
+   "%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/*-capsule-capture-libs",
+   "%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/pv-*",
+   "%HOME%/.local/share/Steam/steamapps/common/SteamLinuxRuntime_*/pressure-vessel*/libexec/steam-runtime-tools-0/srt-*",
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof",
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof"
+  ],
+  "maintainer": "steam",
+  "own_mounts": true,
+  "readable": {
+   "virtualgamepadinfo.txt": {
+    "steam": [
+     "*"
+    ]
+   }
+  },
+  "rel_paths": [
+   ".local/share/Steam/config",
+   ".local/share/Steam/userdata/*/config/localconfig.vdf",
+   ".steam/registry.vdf",
+   ".local/share/Steam/local.vdf"
+  ],
+  "reserved_names": [
+   "%HOME%/.local/share/Steam/steam.sh",
+   "%HOME%/.local/share/Steam/.cef-enable-remote-debugging",
+   "%HOME%/.local/share/Steam/steam_dev.cfg"
+  ],
+  "retired": [
+   "%HOME%/.local/share/Steam/steamapps/common/*/files/bin/wineserver",
+   "%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine64-preloader",
+   "%HOME%/.local/share/Steam/steamapps/common/*/files/lib/wine/*/wine-preloader",
+   "%HOME%/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver",
+   "%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine64-preloader",
+   "%HOME%/.local/share/Steam/compatibilitytools.d/*/files/lib/wine/*/wine-preloader"
+  ],
+  "whitelist": {
+   "%HOME%/.local/share/Steam/*/gameoverlayui": [
+    "*"
+   ],
+   "%HOME%/.local/share/Steam/*/steam": [
+    "*"
+   ],
+   "%HOME%/.local/share/Steam/*/steamwebhelper": [
+    "*"
+   ],
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/bin/lsof": [
+    "*"
+   ],
+   "%HOME%/.local/share/Steam/steamrt64/pv-runtime/*/steamrt3c_platform_*/files/libexec/lsof": [
+    "*"
+   ],
+   "/usr/bin/lsof": [
+    "*"
+   ],
+   "/usr/bin/ps": [
+    "*"
+   ],
+   "/usr/bin/steam": [
+    "*"
+   ],
+   "/usr/bin/steamwebhelper": [
+    "*"
+   ],
+   "/usr/lib/steam/steam": [
+    "*"
+   ]
+  }
+ },
+ "sublime-text": {
+  "launch_rules": {
+   "sublime_text": [
+    {
+     "either_dash": true,
+     "words": [
+      "--command"
+     ]
+    }
+   ]
+  },
+  "rel_paths": [
+   ".config/sublime-text"
+  ],
+  "whitelist": {
+   "/opt/sublime_text/sublime_text": [
+    "*"
+   ],
+   "/usr/bin/subl": [
+    "*"
+   ],
+   "/usr/bin/sublime-text": [
+    "*"
+   ],
+   "/usr/bin/sublime_text": [
+    "*"
+   ]
+  }
+ },
+ "telegram": {
+  "rel_paths": [
+   ".local/share/TelegramDesktop"
+  ],
+  "whitelist": {
+   "/usr/bin/Telegram": [
+    "*"
+   ],
+   "/usr/bin/telegram-desktop": [
+    "*"
+   ]
+  }
+ },
+ "trezor-suite": {
+  "rel_paths": [
+   ".config/@trezor"
+  ],
+  "whitelist": {
+   "/opt/Trezor Suite/trezor-suite": [
+    "*"
+   ],
+   "/usr/bin/trezor-suite": [
+    "*"
+   ]
+  }
+ },
+ "vscode": {
+  "launch_rules": {
+   "code": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "VSCODE_EXTENSIONS"
+    },
+    {
+     "env": "VSCODE_PORTABLE"
+    },
+    {
+     "env": "VSCODE_APPDATA"
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".vscode"
+  ],
+  "lib_dir_writers": [
+   "/opt/visual-studio-code/code",
+   "/usr/share/code/code",
+   "/usr/local/bin/code",
+   "%HOME%/.local/bin/code"
+  ],
+  "rel_paths": [
+   ".config/Code"
+  ],
+  "scoped_whitelist": {
+   ".config/Code/Crashpad": {
+    "/opt/visual-studio-code/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/usr/share/code/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "%HOME%/.local/bin/code": [
+    "*"
+   ],
+   "/opt/visual-studio-code/bin/code": [
+    "*"
+   ],
+   "/opt/visual-studio-code/code": [
+    "*"
+   ],
+   "/opt/visual-studio-code/resources/app/node_modules/@vscode/vsce-sign/bin/vsce-sign": [
+    "*"
+   ],
+   "/usr/bin/code": [
+    "*"
+   ],
+   "/usr/local/bin/code": [
+    "*"
+   ],
+   "/usr/share/code/code": [
+    "*"
+   ],
+   "/usr/share/code/resources/app/node_modules/@vscode/vsce-sign/bin/vsce-sign": [
+    "*"
+   ]
+  }
+ },
+ "vscode-insiders": {
+  "launch_rules": {
+   "code-insiders": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "VSCODE_EXTENSIONS"
+    },
+    {
+     "env": "VSCODE_PORTABLE"
+    },
+    {
+     "env": "VSCODE_APPDATA"
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".vscode-insiders"
+  ],
+  "lib_dir_writers": [
+   "/opt/visual-studio-code-insiders/code-insiders",
+   "/usr/share/code-insiders/code-insiders",
+   "/usr/local/bin/code-insiders",
+   "%HOME%/.local/bin/code-insiders"
+  ],
+  "rel_paths": [
+   ".config/Code - Insiders"
+  ],
+  "scoped_whitelist": {
+   ".config/Code - Insiders/Crashpad": {
+    "/opt/visual-studio-code-insiders/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/usr/share/code-insiders/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "%HOME%/.local/bin/code-insiders": [
+    "*"
+   ],
+   "/opt/visual-studio-code/bin/code": [
+    "*"
+   ],
+   "/usr/bin/code-insiders": [
+    "*"
+   ],
+   "/usr/local/bin/code-insiders": [
+    "*"
+   ]
+  }
+ },
+ "vscode-server": {
+  "rel_paths": [
+   ".vscode-server"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/code": [
+    "*"
+   ],
+   "/opt/visual-studio-code/code": [
+    "*"
+   ],
+   "/usr/bin/code": [
+    "*"
+   ],
+   "/usr/local/bin/code": [
+    "*"
+   ],
+   "/usr/share/code/code": [
+    "*"
+   ]
+  }
+ },
+ "vscodium": {
+  "launch_rules": {
+   "codium": [
+    {
+     "env": "HOME"
+    },
+    {
+     "env": "XDG_CONFIG_HOME"
+    },
+    {
+     "env": "XDG_DATA_HOME"
+    },
+    {
+     "env": "VSCODE_EXTENSIONS"
+    },
+    {
+     "env": "VSCODE_PORTABLE"
+    },
+    {
+     "env": "VSCODE_APPDATA"
+    }
+   ]
+  },
+  "lib_dir_rel_paths": [
+   ".vscode-oss"
+  ],
+  "lib_dir_writers": [
+   "/opt/vscodium/codium",
+   "/usr/share/vscodium/codium",
+   "/usr/local/bin/codium"
+  ],
+  "rel_paths": [
+   ".config/VSCodium"
+  ],
+  "scoped_whitelist": {
+   ".config/VSCodium/Crashpad": {
+    "/opt/vscodium/chrome_crashpad_handler": [
+     "*"
+    ],
+    "/usr/share/vscodium/chrome_crashpad_handler": [
+     "*"
+    ]
+   }
+  },
+  "whitelist": {
+   "/usr/bin/codium": [
+    "*"
+   ],
+   "/usr/local/bin/codium": [
+    "*"
+   ]
+  }
+ },
+ "wasabi": {
+  "launch_rules": {
+   "wassabee": [
+    {
+     "env": "DOTNET_STARTUP_HOOKS"
+    },
+    {
+     "env": "DOTNET_ADDITIONAL_DEPS"
+    },
+    {
+     "env": "DOTNET_DiagnosticPorts"
+    },
+    {
+     "env": "COMPlus_DiagnosticPorts"
+    },
+    {
+     "env": "DOTNET_BUNDLE_EXTRACT_BASE_DIR"
+    }
+   ]
+  },
+  "rel_paths": [
+   ".walletwasabi"
+  ],
+  "whitelist": {
+   "/usr/bin/wassabee": [
+    "*"
+   ]
+  }
+ },
+ "wireguard-system": {
+  "abs_paths": [
+   "/etc/wireguard"
+  ],
+  "whitelist": {
+   "/usr/bin/nmcli": [
+    "*"
+   ]
+  }
+ },
+ "wireguard-user": {
+  "rel_paths": [
+   ".config/wireguard"
+  ],
+  "whitelist": {
+   "/usr/bin/wg": [
+    "*"
+   ]
+  }
+ },
+ "zed": {
+  "rel_paths": [
+   ".config/zed",
+   ".local/share/zed"
+  ],
+  "whitelist": {
+   "%HOME%/.local/bin/zed": [
+    "*"
+   ],
+   "/usr/bin/zed": [
+    "*"
+   ],
+   "/usr/lib/zed/zed-editor": [
+    "*"
+   ],
+   "/usr/libexec/zed-editor": [
+    "*"
+   ],
+   "/usr/local/bin/zed": [
+    "*"
+   ]
+  }
+ }
+}

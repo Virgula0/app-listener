@@ -21,7 +21,7 @@ Contributor-oriented notes (architecture, the BPF verifier budget, test conventi
 | `make catalog-verify` | Check that the embedded catalog is a signed release (CI and every release build run it) |
 | `make vuln` | govulncheck over the module (`GUI=1` scans the GUI build; run `make generate` first) |
 | `make pprof` | Save CPU, heap, allocation and goroutine profiles of a daemon started with `--pprof` |
-| `make clean` | Remove build artifacts |
+| `make clean` | Empty `build/` (binaries, test caches and anything else you left there) and remove the generated eBPF files |
 
 The eBPF is compiled against the build host's BTF, so builds are native only: build arm64 on an
 arm64 host.
@@ -85,7 +85,8 @@ with RAM.
 
 ## Tests
 
-- `make test` runs the unit tests. They never need root.
+- `make test` runs the unit tests, four packages at a time (`TEST_PARALLEL=<n>` changes that). They never
+  need root.
 - The forensics worker's jail is C (`internal/forensics/sandbox/jail.c`): a constructor that runs
   before the Go runtime, only when `argv[0]` starts with `app-listener-worker:`. Its tests need root
   and run in a container through `TestScorer_RunsUnprivileged`. A Go or glibc upgrade can need a new
@@ -95,14 +96,40 @@ with RAM.
   io_uring, `open_by_handle_at`, `copy_file_range`, `process_vm_readv`, raw block device, mount,
   `SCM_RIGHTS` fd passing, ...), then runs the suite in privileged containers. It needs rootful
   Docker and skips when `docker` is not on `PATH`.
-  It also runs `TestDaemon_RealBrowserProfiles`, which downloads Firefox and Google Chrome (about
-  300 MB) and runs them under Xvfb; `make test-integration APPLISTENER_BROWSER_TESTS=` skips it.
+  It also runs the tests of `integrationtests/daemon_browser_test.go`, which download Firefox and Google
+  Chrome (about 300 MB) and run them under Xvfb, from one image built for the run and removed after it;
+  `make test-integration APPLISTENER_BROWSER_TESTS=` skips them.
   The tests that replay an attack or train a model are skipped while this host's own daemon collects
   a [forensics](forensics.md) dataset (read from its journal, so run them as a user who may read it):
   each daemon would record the other's processes. Stop the dataset to run them.
+  **Run it on kernel 7.2.10 or later (7.3 included): an older one can panic.** The suite attaches and
+  detaches guards all the time, and on 7.0.11 it crashed the kernel with `Oops: int3` under
+  `bpf_trampoline_*`: a process called an LSM program the kernel had already freed. The trace matches
+  [CVE-2026-98799](https://cveawg.mitre.org/api/cve/CVE-2026-98799), which lists kernels from 5.12 as
+  affected and 7.2.10 and 7.3 as fixed. In a VM, 7.0.11 panicked within 6 minutes in both runs at 8
+  tests in parallel; 7.3.9 did not in two runs of 55 minutes. On an older kernel, run single tests, or
+  the suite in a VM.
   Most containers run no systemd: `integrationtests/fake_systemd` answers on its private socket.
   `TestDaemon_VaultServiceFollowsTheDaemon` boots a real one, with only the units it names.
-  Runs keep what they download under `build/test`: apt's lists and packages per image
+  Tests run in parallel, up to six at a time or half the CPUs: `APPLISTENER_TEST_PARALLEL=<n>` (or
+  `-parallel`) changes it, and `1` runs one at a time. What acts on or measures the whole host (network
+  guard, monitors, forensics) runs alone first: `exclusiveTests` in `integrationtests/runner_test.go`
+  lists it. A new test that does the same must be added there. In a test, install packages with
+  `s.aptInstall` (the apt cache is shared) and attach loop devices with `s.loopAttach` (they belong to
+  the host). Starting a guard or a daemon costs about 8 seconds of verifier work: give cases that can
+  share one the same guard and make them subtests. `DOCKER REFUSED` in the log is Docker itself being
+  refused a file, which the harness retries.
+- `integrationtests/testdata/catalog_expected.json` records what each catalog entry must protect.
+  `TestCatalog_EntriesAsRecorded` fails when a recorded entry changes, and
+  `TestCatalog_EveryResourceProtected` and `TestCatalog_EverySecretScopeProtected` check in a container
+  that every recorded resource opens to its recorded programs and to nothing else. An entry with no
+  record only logs `NOT TESTED`, so record each new one. After an intended change, or for a new entry,
+  run this and review the file's diff:
+
+  ```bash
+  APPLISTENER_CATALOG_ACCEPT=<id>,<id> go test ./integrationtests/ -run TestCatalog_EntriesAsRecorded -v -count=1
+  ```
+- Integration runs keep what they download under `build/test`: apt's lists and packages per image
   (`_apt-cache/`) and the browsers (`cache/`, fetched again after 7 days). Delete them to start fresh.
 
 ## systemd

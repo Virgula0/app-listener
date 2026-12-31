@@ -1,7 +1,6 @@
 package integrationtests
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -33,6 +32,7 @@ var (
 	fakeSystemdAmd64Bin  string
 	monitorTestAmd64Bin  string
 	sandboxTestAmd64Bin  string
+	installTestAmd64Bin  string
 )
 
 // hostInfraBindPaths are host binaries the LSM network guard blocks in whitelist mode because its
@@ -84,156 +84,74 @@ func TestMain(m *testing.M) {
 	fakeSystemdAmd64Bin = absPath("../build/test/fake_systemd-amd64")
 	monitorTestAmd64Bin = absPath("../build/test/monitor-amd64")
 	sandboxTestAmd64Bin = absPath("../build/test/sandbox-amd64")
+	installTestAmd64Bin = absPath("../build/test/install-amd64")
 
-	// Daemon mode links fscrypt, which needs cgo (mlock): CGO_ENABLED=0 no longer compiles. The
-	// binary must still be static: it runs in ubuntu:latest containers whose glibc (2.39) is older
-	// than the host's. osusergo+netgo avoid glibc NSS; output is buffered so benign static-link
-	// warnings show only on failure.
-	cmd := exec.Command("go", "build", "-tags", "ci,osusergo,netgo",
-		"-ldflags", "-linkmode external -extldflags -static",
-		"-o", amd64Bin, "..")
-	var buildErr bytes.Buffer
-	cmd.Stderr = &buildErr
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=1")
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build amd64 binary: %v\n%s\n", err, buildErr.String())
+	if err := buildBinaries(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Fprintln(os.Stderr, "built amd64 binary")
-
-	cmdNet := exec.Command("go", "build", "-tags", "ci", "-o", netTesterAmd64Bin, "./net_tester")
-	cmdNet.Stderr = os.Stderr
-	cmdNet.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdNet.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build net_tester amd64 binary: %v\n", err)
+	if err := setParallel(); err != nil {
+		fmt.Fprintf(os.Stderr, "APPLISTENER_TEST_PARALLEL: %v\n", err)
 		os.Exit(1)
 	}
-
-	cmdSecret := exec.Command("go", "build", "-o", secretProbeAmd64Bin, "./secret_probe")
-	cmdSecret.Stderr = os.Stderr
-	cmdSecret.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdSecret.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build secret_probe amd64 binary: %v\n", err)
-		os.Exit(1)
-	}
-
-	cmdSystemd := exec.Command("go", "build", "-o", fakeSystemdAmd64Bin, "./fake_systemd")
-	cmdSystemd.Stderr = os.Stderr
-	cmdSystemd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdSystemd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build fake_systemd amd64 binary: %v\n", err)
-		os.Exit(1)
-	}
-
-	// The guard BPF-gated tests (pending-binaries resolution, inode map
-	// population) need root + a live BPF LSM, which only the privileged
-	// test containers can provide. Compile the guard test binary as a
-	// static executable (the guard package needs no cgo) and run it inside
-	// one of those containers.
-	cmdGuardTest := exec.Command("go", "test", "-tags", "ci", "-c",
-		"-o", guardTestAmd64Bin, "../internal/guard/")
-	cmdGuardTest.Stderr = os.Stderr
-	cmdGuardTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdGuardTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build guard test binary: %v\n", err)
-		os.Exit(1)
-	}
-
-	// The edit-protected editor's root-only checks (internal/tui/harness_test.go): the forensics view
-	// links sqlite (cgo), so static like the main binary.
-	cmdTuiTest := exec.Command("go", "test", "-tags", "ci,osusergo,netgo", "-c",
-		"-ldflags", "-linkmode external -extldflags -static",
-		"-o", tuiTestAmd64Bin, "../internal/tui/")
-	var tuiBuildErr bytes.Buffer
-	cmdTuiTest.Stderr = &tuiBuildErr
-	cmdTuiTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdTuiTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build tui test binary: %v\n%s\n", err, tuiBuildErr.String())
-		os.Exit(1)
-	}
-
-	// The network guard's root-only checks (internal/networkguard/harness_test.go): no cgo either.
-	cmdNetguardTest := exec.Command("go", "test", "-tags", "ci", "-c", "-o", netguardTestAmd64Bin,
-		"../internal/networkguard/")
-	cmdNetguardTest.Stderr = os.Stderr
-	cmdNetguardTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdNetguardTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build network guard test binary: %v\n", err)
-		os.Exit(1)
-	}
-
-	// The monitor's BPF checks (internal/monitor/harness_test.go): no cgo.
-	cmdMonitorTest := exec.Command("go", "test", "-tags", "ci", "-c", "-o", monitorTestAmd64Bin,
-		"../internal/monitor/")
-	cmdMonitorTest.Stderr = os.Stderr
-	cmdMonitorTest.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdMonitorTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build monitor test binary: %v\n", err)
-		os.Exit(1)
-	}
-
-	// The fscrypt TOCTOU tests need root plus real kernel fscrypt (directory) or the file-vault
-	// AEAD (regular file): the production code, exercised directly like guardTestAmd64Bin. It links
-	// google/fscrypt (cgo, mlock; see CLAUDE.md Build), so it's built like the main amd64 binary:
-	// CGO_ENABLED=1, static for the container's older glibc.
-	cmdFscryptTest := exec.Command("go", "test", "-tags", "ci", "-c",
-		"-ldflags", "-linkmode external -extldflags -static",
-		"-o", fscryptTestAmd64Bin, "../internal/fscrypt/")
-	var fscryptBuildErr bytes.Buffer
-	cmdFscryptTest.Stderr = &fscryptBuildErr
-	cmdFscryptTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdFscryptTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build fscrypt test binary: %v\n%s\n", err, fscryptBuildErr.String())
-		os.Exit(1)
-	}
-
-	// The record-parity harness (internal/recorder/harness_test.go): the recorder links fscrypt
-	// (apply.go), so cgo + static like the fscrypt harness.
-	cmdRecorderTest := exec.Command("go", "test", "-tags", "ci", "-c",
-		"-ldflags", "-linkmode external -extldflags -static",
-		"-o", recorderTestAmd64Bin, "../internal/recorder/")
-	var recorderBuildErr bytes.Buffer
-	cmdRecorderTest.Stderr = &recorderBuildErr
-	cmdRecorderTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdRecorderTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build recorder test binary: %v\n%s\n", err, recorderBuildErr.String())
-		os.Exit(1)
-	}
-
-	// The forensics worker's jail (internal/forensics/sandbox/harness_test.go): cgo (jail.c) + static.
-	cmdSandboxTest := exec.Command("go", "test", "-tags", "ci,osusergo,netgo", "-c",
-		"-ldflags", "-linkmode external -extldflags -static",
-		"-o", sandboxTestAmd64Bin, "../internal/forensics/sandbox/")
-	var sandboxBuildErr bytes.Buffer
-	cmdSandboxTest.Stderr = &sandboxBuildErr
-	cmdSandboxTest.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=linux", "GOARCH=amd64")
-	if err := cmdSandboxTest.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build sandbox test binary: %v\n%s\n", err, sandboxBuildErr.String())
-		os.Exit(1)
-	}
-
 	os.Exit(m.Run())
 }
 
+// buildBinaries builds the binary under test, its helpers and the root-only harnesses of other packages
+// (tests that need root and a live BPF LSM, or real kernel fscrypt: only the privileged containers have
+// them). Everything is static: the containers' glibc is older than the host's. What links google/fscrypt,
+// sqlite or jail.c needs cgo; osusergo+netgo avoid glibc NSS.
+func buildBinaries() error {
+	const tags, static = "ci,osusergo,netgo", "-linkmode external -extldflags -static"
+	builds := []struct {
+		cgo  bool
+		args []string
+	}{
+		{true, []string{"build", "-tags", tags, "-ldflags", static, "-o", amd64Bin, ".."}},
+		{false, []string{"build", "-tags", "ci", "-o", netTesterAmd64Bin, "./net_tester"}},
+		{false, []string{"build", "-o", secretProbeAmd64Bin, "./secret_probe"}},
+		{false, []string{"build", "-o", fakeSystemdAmd64Bin, "./fake_systemd"}},
+		{false, []string{"test", "-tags", "ci", "-c", "-o", guardTestAmd64Bin, "../internal/guard/"}},
+		{true, []string{"test", "-tags", tags, "-c", "-ldflags", static, "-o", tuiTestAmd64Bin, "../internal/tui/"}},
+		{false, []string{"test", "-tags", "ci", "-c", "-o", netguardTestAmd64Bin, "../internal/networkguard/"}},
+		{false, []string{"test", "-tags", "ci", "-c", "-o", monitorTestAmd64Bin, "../internal/monitor/"}},
+		{true, []string{"test", "-tags", "ci", "-c", "-ldflags", static, "-o", fscryptTestAmd64Bin, "../internal/fscrypt/"}},
+		{true, []string{"test", "-tags", "ci", "-c", "-ldflags", static, "-o", recorderTestAmd64Bin, "../internal/recorder/"}},
+		{true, []string{"test", "-tags", tags, "-c", "-ldflags", static, "-o", sandboxTestAmd64Bin, "../internal/forensics/sandbox/"}},
+		{true, []string{"test", "-tags", tags, "-c", "-ldflags", static, "-o", installTestAmd64Bin, "../cmd/functions/install/"}},
+	}
+	for _, b := range builds {
+		cmd := exec.Command("go", b.args...)
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+		if b.cgo {
+			cmd.Env = append(cmd.Env, "CGO_ENABLED=1")
+		}
+		// Static linking warns even when it works: shown only on failure.
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("go %s: %w\n%s", strings.Join(b.args, " "), err, out)
+		}
+	}
+	return nil
+}
+
+// IntegrationSuite is one test's: runSuite makes one per test.
 type IntegrationSuite struct {
 	suite.Suite
-	ctx context.Context
+	ctx  context.Context
+	held map[string]*pooledContainer // the pooled containers this test uses, by domain
+	loop int                         // its loop device's minor (loopAttach)
+
+	// The one process of each engine this test runs in a pooled container, and its log: a file per
+	// start, so a delta never holds a previous test's events.
+	guardPID, monitorPID, netGuardPID, netMonPID                 int
+	guardLogPath, monitorLogPath, netGuardLogPath, netMonLogPath string
 }
 
 func TestIntegrationSuite(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("Docker not available, skipping integration tests")
 	}
-	suite.Run(t, new(IntegrationSuite))
-}
-
-func (s *IntegrationSuite) SetupSuite() {
-	s.ctx = context.Background()
-}
-
-// TearDownSuite terminates the per-file pooled containers (see pool_test.go).
-func (s *IntegrationSuite) TearDownSuite() {
-	s.teardownPools()
+	runSuite(t)
 }
 
 func (s *IntegrationSuite) startContainer(
@@ -299,17 +217,25 @@ func (s *IntegrationSuite) startContainer(
 	}
 	s.cacheApt(&req, image, platform)
 
-	c, err := testcontainers.GenericContainer(s.ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
-	})
+	var c testcontainers.Container
+	var err error
+	for range setupTries {
+		c, err = testcontainers.GenericContainer(s.ctx, testcontainers.GenericContainerRequest{
+			ContainerRequest: req,
+			Started:          true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "operation not permitted") {
+			break
+		}
+		s.hostRefused(err.Error())
+	}
 	s.Require().NoError(err, "start container %s/%s", image, platform)
 	return c
 }
 
 // cacheApt keeps apt's package lists and downloaded .debs across containers and runs, per apt image and
 // platform, under build/test/_apt-cache: the image's docker-clean would delete the .debs after every
-// install. Tests run one at a time, so the directories are never shared by two apt runs. The leading
+// install. Two apt runs can't share them: install with aptInstall. The leading
 // "_" keeps `./...` (go list, golangci-lint) out of apt's root-only partial/ dirs.
 func (s *IntegrationSuite) cacheApt(req *testcontainers.ContainerRequest, image, platform string) {
 	if !strings.HasPrefix(image, "ubuntu:") && !strings.HasPrefix(image, "debian:") {
@@ -331,7 +257,29 @@ func (s *IntegrationSuite) cacheApt(req *testcontainers.ContainerRequest, image,
 	})
 }
 
+// setupTries bounds the retries of what Docker itself was refused: nothing of the test ran yet.
+const setupTries = 4
+
+// hostRefused logs that Docker was refused a file of its own (the guards under test judge the whole
+// host's accesses, dockerd's and runc's too) and waits that out.
+func (s *IntegrationSuite) hostRefused(what string) {
+	s.T().Logf("DOCKER REFUSED: %s", what)
+	time.Sleep(2 * time.Second)
+}
+
 func (s *IntegrationSuite) exec(c testcontainers.Container, cmd []string) (int, string) {
+	for range setupTries - 1 {
+		code, out := s.execOnce(c, cmd)
+		// runc failed before it ran cmd. Not every "exec failed": a refused cmd is one too.
+		if code == 0 || !strings.Contains(out, "OCI runtime exec failed") || !strings.Contains(out, "error starting setns process") {
+			return code, out
+		}
+		s.hostRefused(out)
+	}
+	return s.execOnce(c, cmd)
+}
+
+func (s *IntegrationSuite) execOnce(c testcontainers.Container, cmd []string) (int, string) {
 	// Multiplexed() demuxes docker's raw stdcopy stream into a memory
 	// buffer before Exec returns: without it the reader is the raw
 	// hijacked stream, whose frame headers leak into the captured text and
@@ -374,7 +322,7 @@ func absPath(p string) string {
 
 // readMonitorLog returns the raw content of the monitor log file.
 func (s *IntegrationSuite) readMonitorLog(c testcontainers.Container) string {
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", monitorLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.monitorLogPath)})
 	return out
 }
 

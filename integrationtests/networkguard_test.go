@@ -8,18 +8,11 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-// Network-guard state for the pooled container (see the guard helpers for
-// the PID-scoped lifecycle rationale).
-var (
-	netGuardPID     int
-	netGuardLogPath string
-)
-
 func (s *IntegrationSuite) startNetworkGuardStd(c testcontainers.Container, extraFlags ...string) {
 	flags := strings.Join(extraFlags, " ")
-	netGuardLogPath = fmt.Sprintf("/tmp/netguard-%d.log", time.Now().UnixNano())
-	cmd := fmt.Sprintf("nohup /app-listener network guard %s --headless > %s 2>&1 &", flags, netGuardLogPath)
-	netGuardPID = s.capturePID(c, cmd)
+	s.netGuardLogPath = fmt.Sprintf("/tmp/netguard-%d.log", time.Now().UnixNano())
+	cmd := fmt.Sprintf("nohup /app-listener network guard %s --headless > %s 2>&1 &", flags, s.netGuardLogPath)
+	s.netGuardPID = s.capturePID(c, cmd)
 
 	// Wait until the guard finished attaching its LSM hooks (not just a fixed
 	// sleep: under host load attach can take a few seconds, and tests that
@@ -38,7 +31,7 @@ func (s *IntegrationSuite) startNetworkGuardStd(c testcontainers.Container, extr
 	}
 
 	codeCheck, outCheck := s.exec(c, []string{"sh", "-c",
-		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", netGuardPID)})
+		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", s.netGuardPID)})
 	s.Require().Equalf(0, codeCheck, "network-guard process not running after start: %s", outCheck)
 }
 
@@ -47,7 +40,7 @@ func (s *IntegrationSuite) readNetGuardLog(c testcontainers.Container) string {
 	// the guard log very large, and streaming the whole file through a docker
 	// exec deadlocks the exec (docker's relay buffers while the exec command
 	// is still running).
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("tail -c 262144 %s", netGuardLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("tail -c 262144 %s", s.netGuardLogPath)})
 	return out
 }
 
@@ -56,18 +49,18 @@ func (s *IntegrationSuite) readNetGuardLog(c testcontainers.Container) string {
 // (it retries in a loop) can outgrow readNetGuardLog's tail window before the test's events land.
 func (s *IntegrationSuite) readNetGuardEventsOf(c testcontainers.Container, typ, comm string) string {
 	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("grep -aF %s %s | tail -c 262144",
-		shQuote("NETGUARD|"+typ+"|"+comm+"|"), netGuardLogPath)})
+		shQuote("NETGUARD|"+typ+"|"+comm+"|"), s.netGuardLogPath)})
 	return out
 }
 
 func (s *IntegrationSuite) stopNetGuard(c testcontainers.Container) {
-	if netGuardPID != 0 {
-		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", netGuardPID)})
-		if !s.awaitGone(c, netGuardPID, 3*time.Second) {
+	if s.netGuardPID != 0 {
+		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", s.netGuardPID)})
+		if !s.awaitGone(c, s.netGuardPID, 3*time.Second) {
 			s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener network guard' || true"})
-			s.awaitGone(c, netGuardPID, 3*time.Second)
+			s.awaitGone(c, s.netGuardPID, 3*time.Second)
 		}
-		netGuardPID = 0
+		s.netGuardPID = 0
 	} else {
 		s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener' || true"})
 	}
@@ -248,6 +241,34 @@ func (s *IntegrationSuite) TestNetworkGuard_Blacklist_BlockedConnect() {
 	s.waitForNetGuardBlockedEvent(c, "net_tester", "CONNECT", 8*time.Second)
 
 	s.stopNetGuard(c)
+}
+
+// Families that carry IP traffic over a socket of the kernel's own, which no hook sees. -b: the host keeps its network.
+func (s *IntegrationSuite) TestNetworkGuard_Bypass_OtherInetFamilies() {
+	c := s.newNetGuardContainer(nil)
+	const probe = "/net_families"
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/net_families"), probe, 0o755))
+	s.exec(c, []string{"sh", "-c", "/net_tester tcp-server 8099 > /tmp/server.log 2>&1 &"})
+	s.awaitNetTesterServer(c, 8099, "tcp")
+	run := func(family string) string {
+		_, out := s.exec(c, []string{probe, family, "8099"})
+		return out
+	}
+	ops := map[string]string{"smc": "CONNECT", "rxrpc": "SEND"}
+	for family := range ops {
+		if out := run(family); strings.Contains(out, "SKIP|") {
+			s.T().Logf("%s: this kernel lacks it: %s", family, out)
+			delete(ops, family)
+		} else {
+			s.Require().NotContainsf(out, "Operation not permitted", "control, no guard: %s", family)
+		}
+	}
+	s.startNetworkGuardStd(c, "-b", probe)
+	defer s.stopNetGuard(c)
+	for family, op := range ops {
+		s.Require().Contains(run(family), family+"|"+op+"|Operation not permitted")
+		s.waitForNetGuardBlockedEvent(c, "net_families", op, 8*time.Second)
+	}
 }
 
 func (s *IntegrationSuite) TestNetworkGuard_Whitelist_Allowed() {

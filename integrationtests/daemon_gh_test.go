@@ -13,8 +13,7 @@ func (s *IntegrationSuite) TestDaemon_GhTokenDisclosure() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v gh >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends gh >/dev/null)"})
+	code, out := s.aptInstall(c, "gh", "gh")
 	if code != 0 {
 		s.T().Skipf("gh unavailable: %s", out)
 	}

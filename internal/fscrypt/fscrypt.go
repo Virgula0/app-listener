@@ -24,6 +24,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 
+	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/repository"
 )
 
@@ -45,6 +46,9 @@ type Vault struct {
 	// readable until the key is removed and aren't daemon resources, so nobody else locks them
 	// back. LockCollateral drains it on force flushes.
 	collateral map[string]*actions.Policy
+	// unlocked is what Unlock unlocked for each path (unlocked.go); record: RecordUnlocks.
+	unlocked map[string]*unlockedVault
+	record   func(path string, ref ebpf.DirRef) error
 }
 
 // New returns a Vault rooted at the default master key file.
@@ -524,10 +528,17 @@ func newBoundedKeyFn(masterKey []byte) actions.KeyFunc {
 
 // Unlock provisions path's policy key so contents become readable (directories), or decrypts the
 // file-vault ciphertext in place (regular files; filevault.go). No-op if already
-// unlocked/plaintext.
-func (v *Vault) Unlock(path string) error {
+// unlocked/plaintext. For a vault no guard is on; else UnlockHeld.
+func (v *Vault) Unlock(path string) error { return v.unlock(path, nil) }
+
+// UnlockHeld is Unlock for a guarded vault: what path names now stays locked unless g holds it. The guard is on an
+// inode, and until the unlock its owner may put another there: a copy of a file vault would be unsealed with no
+// guard on it.
+func (v *Vault) UnlockHeld(path string, g repository.VaultGuard) error { return v.unlock(path, g) }
+
+func (v *Vault) unlock(path string, g repository.VaultGuard) error {
 	if isRegularFileTarget(path) {
-		return v.unlockFileInPlace(path)
+		return v.unlockFile(path, g)
 	}
 	fsctx, err := actions.NewContextFromPath(path, nil)
 	if err != nil {
@@ -538,6 +549,9 @@ func (v *Vault) Unlock(path string) error {
 		if !isLockedRegularFileErr(err) {
 			return fmt.Errorf("get policy for %s: %w", path, err)
 		}
+		if g != nil {
+			return fmt.Errorf("unlock %s: a locked file was put there", path) // it can't be opened to judge it
+		}
 		// Locked file: unopenable, so fall back to provisionLockedFile.
 		if linkErr := refuseOutsideHardlinks(path); linkErr != nil {
 			return fmt.Errorf("unlock %s: %w", path, linkErr)
@@ -546,6 +560,9 @@ func (v *Vault) Unlock(path string) error {
 			return fmt.Errorf("unlock %s: %w", path, provErr)
 		}
 		return nil
+	}
+	if err = v.rememberDir(path, policy, g); err != nil {
+		return fmt.Errorf("unlock %s: %w", path, err)
 	}
 	if policy.IsProvisionedByTargetUser() {
 		return nil
@@ -571,29 +588,30 @@ func (v *Vault) Unlock(path string) error {
 	return nil
 }
 
-// Lock deprovisions path's policy key; skipped when not provisioned by the target user and
-// forceFlush is false (already locked). Errors map to repository.ErrKeyBusy (retry), ErrKeyMissing
-// (fully locked) or ErrNotEncrypted (no policy: permanent, never retryable). A regular file is
-// re-encrypted in place instead (filevault.go); forceFlush is ignored there (no keyring; the
-// operation is idempotent on its own).
+// Lock locks the vault Unlock(path) unlocked, whatever path names by now (unlocked.go), else it deprovisions the one
+// path has; skipped there when not provisioned by the target user and forceFlush is false (already locked). Errors
+// map to repository.ErrKeyBusy (retry), ErrKeyMissing (fully locked) or ErrNotEncrypted (path has no policy:
+// permanent, never retryable, and no key of ours is left). A regular file is re-encrypted in place instead
+// (filevault.go); forceFlush is ignored there (no keyring; the operation is idempotent on its own).
 func (v *Vault) Lock(path string, forceFlush bool) error {
+	if u := v.unlockedAt(path); u != nil {
+		if done, err := v.lockUnlocked(path, u); done || err != nil {
+			if forceFlush {
+				v.LockCollateral()
+			}
+			return err
+		}
+	}
 	if isRegularFileTarget(path) {
-		return v.lockFileInPlace(path)
+		return lockFile(path)
 	}
-	fsctx, err := actions.NewContextFromPath(path, nil)
-	if err != nil {
-		return fmt.Errorf("fscrypt context for %s: %w", path, err)
-	}
-	policy, err := actions.GetPolicyFromPath(fsctx, path)
+	policy, err := policyAt(path)
 	if err != nil {
 		if isLockedRegularFileErr(err) {
 			// The file cannot even be opened: its key is already gone.
 			return fmt.Errorf("%w: %s is a locked encrypted regular file", repository.ErrKeyMissing, path)
 		}
-		if isNotEncryptedErr(err) {
-			return fmt.Errorf("%w: %s: %v", repository.ErrNotEncrypted, path, err)
-		}
-		return fmt.Errorf("get policy for %s: %w", path, err)
+		return err
 	}
 
 	if !forceFlush && !policy.IsProvisionedByTargetUser() {

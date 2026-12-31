@@ -119,6 +119,8 @@ type daemonUseCase struct {
 	lockdown LockdownReporter
 	// releaseHolds: WithVaultHoldRelease.
 	releaseHolds func(root string)
+	// beforeDetach: WithBeforeDetach.
+	beforeDetach func(roots []string) error
 	// taps multiplexes the guards' event-tap slots (WithEventTaps).
 	taps *EventTaps
 }
@@ -154,6 +156,12 @@ const configTapOwner = "config"
 // daemon itself holds there would keep the key busy and the lockdown waiting on itself.
 func WithVaultHoldRelease(release func(root string)) DaemonOption {
 	return func(d *daemonUseCase) { d.releaseHolds = release }
+}
+
+// WithBeforeDetach has Stop call save with the encryption roots once every vault is locked, while the
+// guards still enforce: what the kernel knows goes with them.
+func WithBeforeDetach(save func(roots []string) error) DaemonOption {
+	return func(d *daemonUseCase) { d.beforeDetach = save }
 }
 
 func NewDaemonUseCase(resources []daemonconfig.Resource, vault repository.Vault, guards []repository.GuardRepository,
@@ -330,7 +338,7 @@ func partitionEncryptionRoots(roots []string) (dirs, files []string) {
 	return dirs, files
 }
 
-// vaultOpForGuard runs a Vault.Unlock/Lock on root, widening g's self-access
+// vaultOpForGuard runs a Vault.Lock on root, widening g's self-access
 // (guard.WithSelfVaultAccess) only when root is a file-vault (directory roots touch only the
 // keyring, so run unwidened). g may be nil (no guard for root): op still runs so the real (denied)
 // error surfaces instead of a silent skip.
@@ -373,6 +381,49 @@ func (d *daemonUseCase) verifyEncryptionStates() error {
 	return nil
 }
 
+// unlockDir unlocks the vault at root once its guard knows every file in it. A section inside a vault was
+// resolved after unlockPendingGroupRoots did the same.
+func (d *daemonUseCase) unlockDir(root string) error {
+	var g repository.VaultGuard = onlyDir{}
+	for i := range d.resources {
+		if d.resources[i].Path != root {
+			continue
+		}
+		if err := d.guards[i].ClaimLockedTree(); err != nil {
+			return err
+		}
+		g = d.guards[i]
+	}
+	return d.vault.UnlockHeld(root, g)
+}
+
+// onlyDir stands in for the guard on the root of sections inside a vault: none guards the root itself, and it is no
+// file vault, whose content would be unsealed with no guard on it.
+type onlyDir struct{}
+
+var errNoFileGuard = errors.New("no guard is on the file")
+
+func (onlyDir) WithSelfVaultAccess(func() error) error { return errNoFileGuard }
+
+func (onlyDir) ReplaceRoot(func() error) error { return errNoFileGuard }
+
+func (onlyDir) HoldsRoot(f *os.File) error {
+	if info, err := f.Stat(); err != nil || !info.IsDir() {
+		return errors.Join(fmt.Errorf("%s is no longer a directory", f.Name()), err)
+	}
+	return nil
+}
+
+// unlockFile unlocks the file vault at root, once its guard says that it is on what root names.
+func (d *daemonUseCase) unlockFile(root string) error {
+	for i := range d.resources {
+		if encryptionRootOf(&d.resources[i]) == root {
+			return d.vault.UnlockHeld(root, d.guards[i])
+		}
+	}
+	return fmt.Errorf("no guard holds %s", root)
+}
+
 func (d *daemonUseCase) startGuards() error {
 	if err := d.verifyEncryptionStates(); err != nil {
 		return err
@@ -382,19 +433,17 @@ func (d *daemonUseCase) startGuards() error {
 	// Directories and file-vault files unlock in two passes (partitionEncryptionRoots); guards for
 	// BOTH kinds are already attached, so there is no unlocked-and-unprotected window. Within a
 	// pass, unlocks are independent and concurrent (unlockRoots). A file root's self access is
-	// widened only for the call itself (vaultOpOnRoot -> guard.WithSelfVaultAccess), since the
-	// in-place unlock rewrites the file's bytes, beyond the baseline open/read/stat mask.
+	// widened only for the rewrite itself (UnlockHeld -> guard.WithSelfVaultAccess), which is
+	// beyond the baseline open/read/stat mask.
 	//
 	// An Unlock failure means the key/policy pairing is wrong (missing key, wrong key, unsupported
 	// fs) and fails identically on every restart: the same "administrator action required" class as
 	// verifyEncryptionStates, not transient.
 	dirRoots, fileRoots := partitionEncryptionRoots(uniqueEncryptionRoots(d.resources))
-	if err := unlockRoots(dirRoots, d.vault.Unlock); err != nil {
+	if err := unlockRoots(dirRoots, d.unlockDir); err != nil {
 		return err
 	}
-	if err := unlockRoots(fileRoots, func(root string) error {
-		return vaultOpOnRoot(d.resources, d.guards, root, func() error { return d.vault.Unlock(root) })
-	}); err != nil {
+	if err := unlockRoots(fileRoots, d.unlockFile); err != nil {
 		return err
 	}
 
@@ -736,7 +785,14 @@ func (d *daemonUseCase) prepareAddedResource(r *daemonconfig.Resource, g reposit
 	if provisioned {
 		return nil
 	}
-	if err := vaultOpForGuard(g, root, func() error { return d.vault.Unlock(root) }); err != nil {
+	if err := g.ClaimLockedTree(); err != nil {
+		return fmt.Errorf("reload: unlocking %s: %w", root, err)
+	}
+	var on repository.VaultGuard = g
+	if root != r.Path {
+		on = onlyDir{}
+	}
+	if err := d.vault.UnlockHeld(root, on); err != nil {
 		return fmt.Errorf("reload: unlocking %s: %w", root, err)
 	}
 	*unlocked = append(*unlocked, root)
@@ -835,7 +891,7 @@ func (d *daemonUseCase) commitReload(resources []daemonconfig.Resource, guards [
 	d.stops = newStops
 }
 
-// carryTaintAcrossReload copies each old guard's tainted-pid set into the new guard for the same
+// carryTaintAcrossReload moves each old guard's tainted processes to the new guard for the same
 // resource path. Best-effort: a failure only weakens memory-read protection for already-tainted
 // processes until they next touch the tree, never direct-access enforcement.
 func (d *daemonUseCase) carryTaintAcrossReload(resources []daemonconfig.Resource, guards []repository.GuardRepository) {
@@ -849,15 +905,7 @@ func (d *daemonUseCase) carryTaintAcrossReload(resources []daemonconfig.Resource
 		if !ok {
 			continue // resource new to this config: nothing to carry
 		}
-		pids, err := old.SnapshotTaintedPIDs()
-		if err != nil {
-			log.Warnf("daemon: reading tainted pids for %s during reload: %v", r.Path, err)
-			continue
-		}
-		if len(pids) == 0 {
-			continue
-		}
-		if err := guards[i].RestoreTaintedPIDs(pids); err != nil {
+		if err := guards[i].AdoptTaint(old.TaintSlot()); err != nil {
 			log.Warnf("daemon: carrying taint across reload for %s: %v", r.Path, err)
 		}
 	}
@@ -904,23 +952,34 @@ func (d *daemonUseCase) Stop() {
 		// the tree unlocked and unguarded, so shutdown never gives up.
 		d.lockUntilAllKeyless(resources, guards, roots)
 
-		d.taps.SetGuards(configTapOwner, nil)
-		for _, g := range guards {
-			if d.handOver.Load() {
-				g.HandOver()
+		if d.beforeDetach != nil {
+			if err := d.beforeDetach(roots); err != nil {
+				// As after a SIGKILL: the pinned links outlive the process.
+				log.Errorf("daemon: CRITICAL: all vaults are locked, but the guards stay in force without the daemon until "+
+					"it is started again: %v", err)
+				return
 			}
-			g.Stop()
 		}
-		// Guards orphaned by an aborted reload (their resource could not
-		// be locked back in time) kept denying access throughout this
-		// lockdown; retire them last, after every configured vault is
-		// keyless.
-		for _, g := range d.orphans {
-			g.Stop()
-		}
-		d.orphans = nil
+		d.detachAll(guards)
 		log.Info("daemon: shutdown complete, all vaults locked")
 	})
+}
+
+// detachAll retires every guard, once every vault is keyless.
+func (d *daemonUseCase) detachAll(guards []repository.GuardRepository) {
+	d.taps.SetGuards(configTapOwner, nil)
+	for _, g := range guards {
+		if d.handOver.Load() {
+			g.HandOver()
+		}
+		g.Stop()
+	}
+	// Orphaned by an aborted reload (their resource could not be locked back in time), these kept
+	// denying access throughout the lockdown.
+	for _, g := range d.orphans {
+		g.Stop()
+	}
+	d.orphans = nil
 }
 
 // lockUntilAllKeyless retries the force-flush lock until every resource is keyless or

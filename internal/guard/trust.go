@@ -52,6 +52,7 @@ const (
 	trustProfile     uint32 = 9
 	trustProfileMark uint32 = 10
 	trustAnchored    uint32 = 11
+	trustUnjudged    uint32 = 12
 )
 
 // TrustGuard owns guard_trusted_files and the daemon-wide trusted-binary/library protections
@@ -89,6 +90,9 @@ type TrustGuard struct {
 	argvByName func(string) []daemonconfig.LaunchRule
 	allowEnv   []string
 	argvSets   map[string]uint64
+	// judgedMu guards judged: the binaries whose every running process was judged or accepted (MayAdmit).
+	judgedMu sync.Mutex
+	judged   map[GuardInodeKey]bool
 }
 
 // trustRows is one key's rows across guard_trusted_files and the bit maps (trustBitMaps order).
@@ -132,7 +136,12 @@ func NewTrustGuard() (*TrustGuard, error) {
 		return nil, err
 	}
 	t.memfd = memfd
-	if err := spec.LoadAndAssign(&t.objs, &cilium.CollectionOptions{MapReplacements: shared}); err != nil {
+	coll, err := loadCollection(spec, shared)
+	if err != nil {
+		return nil, fmt.Errorf("loading trust BPF objects: %w", err)
+	}
+	defer coll.Close() // what Assign leaves: everything when it fails
+	if err := coll.Assign(&t.objs); err != nil {
 		return nil, fmt.Errorf("loading trust BPF objects: %w", err)
 	}
 	if err := t.recordHostRoot(); err != nil {
@@ -163,6 +172,17 @@ func (t *TrustGuard) recordHostRoot() error {
 // where no binary is trusted — during that window the library allowlist and binary write-protection
 // would enforce nothing (SIGHUP is the normal way the whitelist changes; see trustManager.reload).
 func (t *TrustGuard) SetTrusted(binaries, libs []string) error {
+	return t.setTrusted(binaries, libs, false)
+}
+
+// SetTrustedBinaries is SetTrusted for the binaries only: the trusted libraries stay the inodes they are.
+// For a config that may yet be refused: looked up again, a library's path can name a file the user swapped in.
+func (t *TrustGuard) SetTrustedBinaries(binaries []string) error {
+	return t.setTrusted(binaries, nil, true)
+}
+
+func (t *TrustGuard) setTrusted(binaries, libs []string, keepLibs bool) error {
+	t.forgetUntrusted()
 	flags := make(map[GuardInodeKey]uint8)
 	add := func(path string, flag uint8) {
 		dev, ino, err := ebpf.StatConfined(path)
@@ -170,7 +190,9 @@ func (t *TrustGuard) SetTrusted(binaries, libs []string) error {
 			log.Warnf("trust guard: skipping unresolvable %s: %v", path, err)
 			return
 		}
-		flags[GuardInodeKey{Dev: dev, Ino: ino}] |= flag
+		k := GuardInodeKey{Dev: dev, Ino: ino}
+		noteSubvolumeOf(path, k)
+		flags[k] |= flag
 	}
 	rules, err := t.trustBinaries(binaries, flags)
 	if err != nil {
@@ -189,18 +211,36 @@ func (t *TrustGuard) SetTrusted(binaries, libs []string) error {
 	for k := range flags {
 		configured[k] = true
 	}
+	if keepLibs {
+		if err := t.keepLibraries(flags); err != nil {
+			return fmt.Errorf("keeping trusted libraries: %w", err)
+		}
+	}
 	if err := t.keepLive(flags); err != nil {
 		return fmt.Errorf("keeping live trusted files: %w", err)
 	}
 	if err := t.syncLaunchRows(rules, flags, configured); err != nil {
 		return err
 	}
+	gained := t.withoutRow(flags)
 	if err := syncMap(t.objs.GuardTrustedFiles, flags); err != nil {
 		return fmt.Errorf("syncing trusted files: %w", err)
 	}
+	t.blockUntrusted()
+	forgetHashes(gained)
+	blockHeldOpen(binaries)
 	log.Infof("trust guard: %d trusted inode(s) loaded (%d binaries, %d libraries requested)",
 		len(flags), len(binaries), len(libs))
 	return nil
+}
+
+func (t *TrustGuard) withoutRow(flags map[GuardInodeKey]uint8) (out []GuardInodeKey) {
+	for k := range flags {
+		if !t.trusts(k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // trustBinaries adds each binary's flags and returns its launch rule rows. One open per binary: the
@@ -261,6 +301,18 @@ func (t *TrustGuard) keepLive(flags map[GuardInodeKey]uint8) error {
 		}
 		if mark, ok := supersededMark(k); (ok && mark.Freed == 0) || (!ok && sharedEngine.admitsExe(k)) {
 			flags[k] = f
+		}
+	}
+	return it.Err()
+}
+
+func (t *TrustGuard) keepLibraries(flags map[GuardInodeKey]uint8) error {
+	var k GuardInodeKey
+	var f uint8
+	it := t.objs.GuardTrustedFiles.Iterate()
+	for it.Next(&k, &f) {
+		if f&trustedLib != 0 {
+			flags[k] |= trustedLib
 		}
 	}
 	return it.Err()
@@ -368,7 +420,8 @@ func planTrustedDirs(dirs []TrustedDir) (roots, loaders map[string]uint64, refus
 }
 
 // SetGuardedDirs records every guarded resource root and who may load libraries from below it
-// (under_guarded_tree in guard_trust.bpf.c). Unresolvable paths are skipped with a warning.
+// (under_guarded_tree in guard_trust.bpf.c), each by the inode its live guard protects (guardedRootKey).
+// Unresolvable paths are skipped with a warning.
 // Idempotent: synced to exactly the new set via syncMap (put-then-delete-stale), never cleared
 // first, so a reload never opens a window where the library allowlist trusts no one.
 func (t *TrustGuard) SetGuardedDirs(dirs []TrustedDir) error {
@@ -389,20 +442,42 @@ func (t *TrustGuard) SetGuardedDirs(dirs []TrustedDir) error {
 	if err := syncMap(t.objs.GuardLibdirUsers, userBits); err != nil {
 		return fmt.Errorf("syncing lib_dir loaders: %w", err)
 	}
-	rootKeys := make(map[GuardInodeKey]uint64, len(roots))
+	rootKeys, planned := make(map[GuardInodeKey]uint64, len(roots)), make(map[string]GuardInodeKey, len(roots))
 	for r, mask := range roots {
-		dev, ino, err := ebpf.StatInode(r)
+		key, err := t.guardedRootKey(r)
 		if err != nil {
-			log.Warnf("trust guard: skipping unresolvable guarded root %s: %v", r, err)
+			log.Warnf("trust guard: no library below guarded root %s is trusted: %v", r, err)
 			continue
 		}
-		rootKeys[GuardInodeKey{Dev: dev, Ino: ino}] = mask
+		rootKeys[key], planned[r] = mask, key
 	}
 	if err := syncMap(t.objs.GuardTrustedDirs, rootKeys); err != nil {
 		return fmt.Errorf("syncing guarded dirs: %w", err)
 	}
+	// A guard that left its root since its key was read may have untrusted it before the row was put back.
+	for r, key := range planned {
+		if now, err := t.guardedRootKey(r); err == nil && now == key {
+			continue
+		}
+		log.Warnf("trust guard: the guarded root %s changed: no library below the old one is trusted", r)
+		delete(rootKeys, key)
+		if err := t.objs.GuardTrustedDirs.Delete(key); err != nil && !errors.Is(err, cilium.ErrKeyNotExist) {
+			return fmt.Errorf("untrusting the old root of %s: %w", r, err)
+		}
+	}
 	log.Infof("trust guard: %d guarded resource root(s) recorded (libraries inside them are trusted)", len(rootKeys))
 	return nil
+}
+
+// guardedRootKey is the inode guarded at path: looked up by path again, it could be a tree the user
+// swapped in since the guard anchored its own, full of libraries nobody protected. Before Start no
+// guard runs yet: what a process loads then, it could have loaded before the daemon ran.
+func (t *TrustGuard) guardedRootKey(path string) (GuardInodeKey, error) {
+	if guardedRoots.Load() == t {
+		return liveRootAt(path)
+	}
+	dev, ino, err := ebpf.StatInode(path)
+	return GuardInodeKey{Dev: dev, Ino: ino}, err
 }
 
 // guardedRoots is the started trust guard whose guard_trusted_dirs releaseRootTrust edits. Atomic
@@ -450,11 +525,20 @@ func (t *TrustGuard) hooks() []trustHook {
 		{t.objs.TrustPathRmdir, "path_rmdir", false},
 		{t.objs.TrustPathSymlink, "path_symlink", false},
 		{t.objs.TrustPathLink, "path_link", false},
+		{t.objs.TrustInodeCreate, "inode_create", false},
+		{t.objs.TrustInodeMknod, "inode_mknod", false},
+		{t.objs.TrustInodeMkdir, "inode_mkdir", false},
+		{t.objs.TrustInodeSymlink, "inode_symlink", false},
+		{t.objs.TrustInodeRmdir, "inode_rmdir", false},
+		{t.objs.TrustInodeLink, "inode_link", false},
 		// The code-suspect lifecycle (trust_code_suspect). bprm_committed_creds and task_free clear
 		// marks; without them marks go stale. Required together with the fork tracepoint
 		// (attachSuspectFork), or a suspect process's children would escape the mark.
 		{t.objs.TrustBprmCommitted, hookBprmCommitted, true},
-		{t.objs.TrustTaskFree, "task_free", true},
+		{t.objs.TrustTaskAlloc, hookTaskAlloc, true}, // before the tracepoint: see proc_state.h
+		{t.objs.TrustTaskFree, hookTaskFree, true},
+		// Without it a program could be taken over between its launch and its admission.
+		{t.objs.TrustPtraceAccess, hookPtraceAccess, true},
 		// Superseded keys for trusted libraries (exe_supersede.h): without them a freed library's
 		// number, reused by any file, would stay TRUSTED_LIB.
 		{t.objs.TrustInodeUnlink, hookInodeUnlink, true},
@@ -625,6 +709,8 @@ var trustDenials = map[uint32][2]string{
 	trustProfile: {"PROFILE", "this browser runs on a profile outside its guarded tree (--profile, " +
 		"--user-data-dir, HOME), whose settings or extensions are its caller's; it and what it starts never " +
 		"read a secret"},
+	trustUnjudged: {"UNJUDGED", "the kernel skipped the check of this launch's arguments and env (many programs " +
+		"started at once); start it again"},
 	trustAnchored: {"ANCHORED", "the app reads this file only below its own directory: a symlink or mount on " +
 		"the way leads to another file"},
 	trustLibload: {"LIBLOAD", "a whitelisted binary tried to exec-map an untrusted file " +

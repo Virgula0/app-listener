@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
+	"github.com/Virgula0/app-listener/internal/logging"
 )
 
 // UpdaterPlan scopes protection #1 (guard_bin_owner/guard_bin_updaters in guard_trust.bpf.c): a
@@ -94,13 +95,59 @@ func (t *TrustGuard) CreatedByUpdater(f *os.File, nk GuardInodeKey, res string, 
 // admitted in place of old: created by one of its updaters (updaterCreated) or a system file at a
 // name only root could have placed (systemFile). On approval it inherits old's trust rows, so it keeps its
 // write-protection, library allowlist and writer bits until the next reload; a row that can't be
-// copied refuses it.
+// copied refuses it. Before the first admission of newKey the processes that run it already are judged
+// (refuseEarlier): the file was there to start before the daemon saw it.
 func (t *TrustGuard) AllowReplacement(path string, f *os.File, old, newKey GuardInodeKey) bool {
+	_, replaced := supersededMark(newKey) // else a reused number passes for the binary judged before
+	settled := !replaced && t.MayAdmit(newKey)
+	if !t.allowReplacement(path, f, old, newKey) {
+		return false
+	}
+	if !settled {
+		if err := t.refuseEarlier(path, f, newKey); err != nil {
+			log.Warnf("trust guard: replacement of %s not admitted yet: %v", logging.SanitizeText(path), err)
+			return false
+		}
+	}
+	t.noteJudged(newKey)
+	return true
+}
+
+// refuseEarlier refuses every protected file to the processes that run k, the inode f holds, since before its rows
+// were written. The kernel judged those of an updater-made file at exec, by its creator's launch rules: with the
+// same rules now, none is left. Any other file was no whitelisted program's to it. Root's own processes of a file
+// only root places pass (a service its package restarts), but for a set-id file, which any user starts.
+func (t *TrustGuard) refuseEarlier(path string, f *os.File, k GuardInodeKey) error {
+	nk := GuardTrustInodeKey{Dev: k.Dev, Ino: k.Ino}
+	var rules uint64
+	if err := t.objs.GuardBinRules.Lookup(nk, &rules); err != nil {
+		return fmt.Errorf("reading its launch rules: %w", err)
+	}
+	var o GuardTrustBinOrigin
+	made := t.objs.GuardBinOrigin.Lookup(nk, &o) == nil && o.Tainted == 0
+	if made && o.Rules == rules+1 {
+		return nil
+	}
+	var pass func(pid uint32) bool
+	var st unix.Stat_t
+	if !made && unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&(unix.S_ISUID|unix.S_ISGID) == 0 {
+		pass = rootProcess
+	}
+	return t.refuseUnjudged(map[GuardInodeKey]string{k: path}, pass)
+}
+
+func (t *TrustGuard) allowReplacement(path string, f *os.File, old, newKey GuardInodeKey) bool {
 	nk := GuardTrustInodeKey{Dev: newKey.Dev, Ino: newKey.Ino}
 	if t.updaterCreated(path, old, nk) {
 		liftSuperseded(newKey)
 		if err := t.adoptRows(GuardTrustInodeKey{Dev: old.Dev, Ino: old.Ino}, nk, runtimeClass(f, path)); err != nil {
 			log.Warnf("trust guard: replacement of %s not re-admitted: %v", path, err)
+			return false
+		}
+		// Again, now that the rows refuse a foreign write-open: one since the check above holds its fd.
+		if !t.updaterCreated(path, old, nk) {
+			t.dropRows(nk)
+			log.Warnf("trust guard: replacement of %s not re-admitted: written by another program meanwhile", path)
 			return false
 		}
 		return true
@@ -199,12 +246,7 @@ func (t *TrustGuard) adoptRows(old, newKey GuardTrustInodeKey, runtime uint8) er
 		return errors.New("old inode is not a trusted binary")
 	}
 	bitMaps := t.trustBitMaps()
-	rollback := func() {
-		_ = t.objs.GuardTrustedFiles.Delete(newKey)
-		for _, m := range bitMaps {
-			_ = m.Delete(newKey)
-		}
-	}
+	rollback := func() { t.dropRows(newKey) }
 	// Bit rows before the TRUSTED flag: a flagged inode with no owner row is already fail-closed.
 	for i, m := range bitMaps {
 		if !r.has[i] {
@@ -220,6 +262,13 @@ func (t *TrustGuard) adoptRows(old, newKey GuardTrustInodeKey, runtime uint8) er
 		return fmt.Errorf("trusting the new inode: %w", err)
 	}
 	return nil
+}
+
+func (t *TrustGuard) dropRows(k GuardTrustInodeKey) {
+	_ = t.objs.GuardTrustedFiles.Delete(k)
+	for _, m := range t.trustBitMaps() {
+		_ = m.Delete(k)
+	}
 }
 
 // ReplacementCheck approves admitting newKey, the inode f holds, at a whitelisted path whose

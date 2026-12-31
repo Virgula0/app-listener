@@ -38,7 +38,7 @@ func (s *IntegrationSuite) TestDaemon_CatalogDeleteAfterCrash() {
 	s.copyFscryptHarness(c)
 	const mnt, marker = "/mnt/fscrypt-crash", "CRASH-DELETE-SECRET-7B1C"
 	s.setupFscryptDirFilesystem(c, mnt) // skips the test if unsupported here
-	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "umount " + mnt + " 2>/dev/null; " + s.loopDetach() + "; true"})
 	const vault, secret, conf = mnt + "/vault", mnt + "/vault/secret", "/etc/app-listener/daemon.conf"
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p " + vault + " /other /etc/app-listener && printf '" + marker + "' > " + secret +
 		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key"})

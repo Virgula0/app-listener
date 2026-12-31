@@ -3,19 +3,17 @@ package networkguard
 import (
 	"bufio"
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/cilium/ebpf/link"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 
+	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/logging"
 )
@@ -89,43 +87,8 @@ func (g *NetGuard) protectedFiles() (map[GuardNetInodeKey]bool, error) {
 	return out, nil
 }
 
-// procRec is one netg_procs record: a thread group by its pid in this namespace and the kernel's tgid.
-type procRec struct {
-	nspid, tgid uint32
-	start       uint64
-}
-
-const procRecSize = 16
-
-func parseProcs(b []byte) ([]procRec, error) {
-	if len(b)%procRecSize != 0 {
-		return nil, fmt.Errorf("task iterator returned %d bytes, not whole %d-byte records", len(b), procRecSize)
-	}
-	out := make([]procRec, 0, len(b)/procRecSize)
-	for ; len(b) > 0; b = b[procRecSize:] {
-		out = append(out, procRec{nspid: binary.LittleEndian.Uint32(b), tgid: binary.LittleEndian.Uint32(b[4:]),
-			start: binary.LittleEndian.Uint64(b[8:])})
-	}
-	return out, nil
-}
-
-// visibleProcs runs netg_procs once.
-func (g *NetGuard) visibleProcs() ([]procRec, error) {
-	it, err := link.AttachIter(link.IterOptions{Program: g.objs.NetgProcs})
-	if err != nil {
-		return nil, fmt.Errorf("attaching the task iterator: %w", err)
-	}
-	defer it.Close()
-	rd, err := it.Open()
-	if err != nil {
-		return nil, fmt.Errorf("opening the task iterator: %w", err)
-	}
-	defer rd.Close()
-	b, err := io.ReadAll(rd)
-	if err != nil {
-		return nil, fmt.Errorf("reading the task iterator: %w", err)
-	}
-	return parseProcs(b)
+func (g *NetGuard) visibleProcs() ([]guard.ProcRec, error) {
+	return guard.VisibleProcs(g.objs.NetgProcs)
 }
 
 // resolveOwnPID sets ownPID to this process's tgid, which events carry, from its namespace pid.
@@ -135,8 +98,8 @@ func (g *NetGuard) resolveOwnPID() error {
 		return err
 	}
 	for _, p := range procs {
-		if int(p.nspid) == os.Getpid() {
-			g.ownPID = int(p.tgid)
+		if int(p.NSPid) == os.Getpid() {
+			g.ownPID = int(p.Tgid)
 			return nil
 		}
 	}
@@ -149,7 +112,7 @@ const maxJudgePasses = 16
 // judgePasses calls mark once per process (tgid, start) of each pass of list, until a pass marks
 // nothing new: a process forked after a pass listed its parent but before the parent was marked
 // inherited no mark, and only the next pass sees it.
-func judgePasses(list func() ([]procRec, error), mark func(procRec) (bool, error)) error {
+func judgePasses(list func() ([]guard.ProcRec, error), mark func(guard.ProcRec) (bool, error)) error {
 	type id struct {
 		tgid  uint32
 		start uint64
@@ -162,10 +125,10 @@ func judgePasses(list func() ([]procRec, error), mark func(procRec) (bool, error
 		}
 		marked := false
 		for _, p := range procs {
-			if judged[id{p.tgid, p.start}] {
+			if judged[id{p.Tgid, p.Start}] {
 				continue
 			}
-			judged[id{p.tgid, p.start}] = true
+			judged[id{p.Tgid, p.Start}] = true
 			m, err := mark(p)
 			if err != nil {
 				return err
@@ -184,13 +147,13 @@ func (g *NetGuard) markPreexisting() error {
 	if err != nil || len(protected) == 0 {
 		return err
 	}
-	return judgePasses(g.visibleProcs, func(p procRec) (bool, error) { return g.markProcess(p, protected) })
+	return judgePasses(g.visibleProcs, func(p guard.ProcRec) (bool, error) { return g.markProcess(p, protected) })
 }
 
 // markProcess judges p by its /proc pid and marks its tgid. A pid reused meanwhile marks a dead
 // tgid; the new process is in the next pass.
-func (g *NetGuard) markProcess(p procRec, protected map[GuardNetInodeKey]bool) (bool, error) {
-	pid := int(p.nspid)
+func (g *NetGuard) markProcess(p guard.ProcRec, protected map[GuardNetInodeKey]bool) (bool, error) {
+	pid := int(p.NSPid)
 	if pid <= 0 || pid == os.Getpid() {
 		return false, nil
 	}
@@ -201,8 +164,8 @@ func (g *NetGuard) markProcess(p procRec, protected map[GuardNetInodeKey]bool) (
 	if why == 0 {
 		return false, nil
 	}
-	if err := g.objs.TrustCodeSuspect.Put(p.tgid, uint8(why)); err != nil {
-		return false, fmt.Errorf("marking pid %d (tgid %d) code-suspect: %w", pid, p.tgid, err)
+	if err := guard.MarkSuspect(g.objs.NetgMark, p, why); err != nil {
+		return false, fmt.Errorf("marking pid %d (tgid %d) code-suspect: %w", pid, p.Tgid, err)
 	}
 	comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
 	log.Warnf("network guard: %s (pid %d) started before the guard and is %s (%v): refused the "+

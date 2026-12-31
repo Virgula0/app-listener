@@ -46,8 +46,15 @@ every change to enforcement paths as security-sensitive:
   `/sys/fs/bpf` link pinning, `internal/protected` daemon-alive gates, the trust guard
   attaching before any unlock with the daemon refusing to start — exit 78 — if it can't).
 - **No TOCTOU windows.** The daemon's invariant is that a resource is never readable
-  without a live guard attached. Keep the `attach → unlock → populate → resolve →
-  re-sync` order; never move an unlock earlier or a detach earlier.
+  without a live guard attached. Keep the `attach → claim → unlock → populate → resolve →
+  re-sync` order (claim: `ClaimLockedTree`, every locked file's row and a mark on
+  each file missing since the stop, `vaultfiles.go`, else no unlock); never move an unlock earlier
+  or a detach earlier. A guard is on an inode, a vault is named by a path: unlock through `UnlockHeld` +
+  `Guard.HoldsRoot`, never unseal onto an inode someone may have mapped before the guard (a page fault runs no hook:
+  `fscrypt/vaultcopy.go`), and never write a file vault's plaintext in a lock (`daemon lockdown` has no guard on).
+- **A new daemon binary under a killed one's pins** (`admitUnderLeftGuards`, `guard.LeftGuards`) is admitted only
+  once `guard_owner`, which the kernel empties when the owner is gone, or an openable ledger proves that no daemon
+  runs; never on a pid file.
 - **Identity stays inode-based.** Any new policy check must key on `dev:ino` of the
   executable, never on path, name, comm, argv, or a caller-supplied string — those are
   all attacker-controlled.
@@ -190,6 +197,10 @@ shrinking the ancestor-walk bound from 16 to 4 changed `path_link` by ~1% and no
 else at all. **Look at inlined helper expansions before touching traversal bounds** —
 bounds cost real coverage and, here, bought nothing.
 
+**A tracked scalar that differs per path is the other big one.** `fill_path`'s write offset, kept in a
+local, forked every step of its walk; kept in its scratch map (the verifier forgets a map value) it took
+`path_rename` from 590k to 100k and made 6.1 load.
+
 **Measure, never guess.** Neither object size nor intuition predicts verifier cost (a
 22%-smaller object still blew the budget). `tools/bpfstats` loads each program
 separately, prints the real `processed N insns`, diffs two objects per program, and
@@ -240,6 +251,10 @@ lookups never match, stored values are random. Both happened here and both passe
 value type fails at the first row. After changing a layout, `grep -n '(&<map>,'` every
 site and check each argument's declared type.
 
+**`path_rename` is at the stack limit, not the insn one.** Its chain (hook frame, `check_and_emit_args`, that
+body's deepest callee) is 496 of 512 bytes, and compilers differ by 8-16 bytes per frame: anything it needs
+after the decision goes in `rename_allowed`, and nothing below `check_and_emit_args` may grow a buffer.
+
 **Other levers**
 - Don't carry extra live state through a bounded walk; decide it once after the loop.
 - Shrinking a map's value type helps: it is copied at every walk step.
@@ -247,17 +262,23 @@ site and check each argument's declared type.
   it does **not** verify that body once: since kernel 6.7 the verifier re-simulates the
   callback until its state converges. Precisely tracked stack scalars in the callback's
   context may never converge; keep carried state in a per-CPU map and re-look it up inside
-  the callback (see `symlink_scan_step`). It sets the guard's kernel floor at **5.17**.
+  the callback (see `symlink_scan_step`).
   A `bpf_loop` that won't verify is usually *not* why a program is over budget — measure
   before assuming it is, which here was wrong twice.
+- **The kernel floor is 6.1** (5.17 and 5.19 reject `inode_rename`), and CI's oldest runner is 6.17: older
+  verifiers know less, so load a BPF change on a 6.1, 6.8 and 6.12 kernel too (a VM: `bpfstats` as root).
+  Return a verdict through `deny_if` (`verdict.h`): clang folds `x ? -EPERM : 0` to `-(x)`, unbounded
+  before 6.17. They also round each stack frame up to 32 bytes, and miss a mask clang dropped as redundant.
 - `daemon check` is the gate: it loads every guard program into this kernel's verifier.
   Rootless Docker **cannot** load BPF at all (capabilities do not cross the user
   namespace), so verifier work needs host root or rootful Docker.
 
 ## Test
 
-- `make test` → `CGO_ENABLED=1 go test $(go list ./... | grep -v /integrationtests) --count=1 -p 1`.
-  Package-parallelism is forced to `-p 1` (BPF/global state); keep new tests serial-safe.
+- `make test` → `CGO_ENABLED=1 go test $(go list ./... | grep -v /integrationtests) --count=1 -p 4`
+  (`TEST_PARALLEL`). Packages run side by side, in CI too: a test uses no fixed port or path, no other
+  host-wide state, and no deadline a busy runner could miss. Timer waits go in `testing/synctest` (fake
+  time) where they can. After changing a test with goroutines, run its package with `-race`.
 - Single unit test: `CGO_ENABLED=1 go test ./internal/guard/ -run TestName -count=1`.
 - **Unit tests must not need root.** A test that needs root (BPF, fscrypt, chown to another uid) is
   an integration test, never a unit test that skips unless run with `sudo go test`. When it must
@@ -266,7 +287,9 @@ site and check each argument's declared type.
   `TestGuardUnitTest` is the older uid-gated form), compile it in `integrationtests/main_test.go`
   (`go test -tags ci -c`, static), and add an `IntegrationSuite` wrapper that runs one subtest.
 - `make test-integration` → builds the C exploit corpus (`make -C integrationtests/exploits`),
-  then `go test ./integrationtests/ -v --count=1 -timeout 60m`. Needs **rootful Docker**;
+  then `go test ./integrationtests/ -v --count=1 -timeout 240m`. Below kernel 7.2.10 the
+  suite can panic the host (CVE-2026-98799, `docs/development.md#tests`): check `uname -r`, and run only
+  single tests there. Needs **rootful Docker**;
   spins privileged testcontainers (`CAP_BPF`, `SYS_ADMIN`, host `/sys/kernel/btf` bind-mounted,
   `APPLISTENER_ASSUME_BPF_LSM=1` set inside because containers have no securityfs). Auto-skips
   when `docker` is not on PATH. It sets `APPLISTENER_BROWSER_TESTS=1` (`TestDaemon_RealBrowserProfiles`
@@ -275,8 +298,13 @@ site and check each argument's declared type.
 - Single integration test: `go test ./integrationtests/ -v -run 'TestIntegrationSuite/TestGuardWhitelist' -count=1`.
 - The integration suite compiles the binary under test statically with `-tags ci,osusergo,netgo`
   (`main_test.go`), and runs it against `ubuntu:latest` containers whose glibc is older than a
-  typical host. Containers are pooled per test file (`pool_test.go`); add heavy new tests to an
-  existing file's pool rather than starting fresh containers.
+  typical host. `runner_test.go` runs the tests in parallel, each on its own `IntegrationSuite`: keep a
+  test's state there, never in a package variable. One that acts on or measures the whole host goes in
+  `exclusiveTests`; use `s.aptInstall` and `s.loopAttach`, never `losetup -f`/`-D`. Containers are
+  pooled (`pool_test.go`): tests sharing a fixture are subtests of one, not a container each.
+- A changed or new catalog entry needs its record in `integrationtests/testdata/catalog_expected.json`
+  (`APPLISTENER_CATALOG_ACCEPT=<id>`, `docs/development.md#tests`): the `TestCatalog_*` tests fail on a
+  change and only log an entry without one.
 
 ## Lint
 
@@ -290,7 +318,8 @@ A deliberate hit goes in `tools/codecheck/allow.txt` with its reason; a stale en
 module including the fyne GUI, so CI installs `libgl1-mesa-dev xorg-dev libwayland-dev
 libxkbcommon-dev` — a bare box will report GUI typecheck failures that aren't your change.
 
-CI (`.github/workflows/ci.yml`) runs `make lint` and `make test` on non-draft PRs only;
+CI (`.github/workflows/ci.yml`) runs `make lint` and `make test` on non-draft PRs only, on the eBPF
+bindings its `bindings` job builds once (keep their `!cancelled()`: a skipped required check passes);
 `vuln.yml` runs `make vuln` (default + GUI build) on non-draft PRs and weekly on main.
 `verifier.yml` loads the PR's and the base's guard objects into the verifier of three runners
 (`ubuntu-24.04`: 6.17, `ubuntu-26.04`: 7.0, `ubuntu-26.04-arm`: arm64) with `bpfstats` and
@@ -329,14 +358,29 @@ nothing, so the process refuses to start instead.
 - **LSM hooks** (`guard`, `network guard`, `daemon`) — the only kernel mechanism that can
   **deny**. ~30 hooks; `file_open` + `file_permission`, the superseded-key set
   (`inode_unlink`, `inode_rename`, `bprm_committed_creds`, the `sched_process_fork`
-  tracepoint), the `sched_process_exec` tracepoint (`guard_exec_applet`: multicall applet
+  tracepoint), `task_alloc` + `task_free` (what a fork inherits), `sb_delete` (an unmounted filesystem's
+  keys), the `sched_process_exec` tracepoint (`guard_exec_applet`: multicall applet
   identity), and `file_ioctl` + `file_ioctl_compat` (the btrfs copy-ioctl gate; without
   them a snapshot copies a guarded tree unguarded) are mandatory, the rest are best-effort
-  (a missing hook logs a warning, enforcement continues). `file_ioctl_compat` (6.8+) is
-  swapped for an inert program on kernels whose BTF lacks `bpf_lsm_file_ioctl_compat`
-  (`guard_spec.go`, resolved by BTF not version — a backport counts). A replaced binary's
+  (a missing hook logs a warning, enforcement continues). A stacked filesystem (overlayfs) reaches only the `inode_*`
+  hooks, so every name change is judged by one `judge_*` body from its `path_*` hook and again from its `inode_*` one;
+  an exchange runs `inode_rename` twice, in both directions, with no flag. A hook newer than the
+  floor (`file_ioctl_compat`, the ACL and file-flag ones) goes in `newerHooks` (`guard_spec.go`): swapped for an
+  inert program where the kernel's BTF lacks it (not by version — a backport counts). A replaced binary's
   old `dev:ino` key admits only processes exec'd before the replacement and never a reused
   inode number (`exe_supersede.h`, shared by the guard and trust objects).
+- **The guard and trust programs are verified in parallel** (`loadCollection`): every map is created first and each program
+  gets that one set; it returns with all programs or none and attaches nothing, and the serial load decides any failure. Keep
+  it a drop-in for the serial call: no attach, unlock or row write may move into it, and no map there may name a program.
+- **A tracing program (tp_btf, fexit, kprobe) can be skipped**: the kernel drops a run while the same program is
+  active on that CPU, and since 7.0 tracepoints are preemptible, so overlapping execs do it (`recursion_misses`).
+  An LSM program never is. A decision made in one needs an LSM hook to set the refusing state first
+  (`SUSPECT_UNJUDGED`: `trust_bprm_committed` sets it, `trust_exec_launch` clears it; a fork's inheritance is
+  `lsm/task_alloc`'s, `proc_state.h`).
+- **Per-process state is keyed by `proc_key` (start time + tgid)**, never by pid alone, and changed only in the
+  kernel by 64-bit compare-and-swap (32-bit is rejected at `-mcpu=v1`): userspace marks through a syscall program
+  (`guard.MarkSuspect`), since its read-then-write would lose a mark set in between. An LSM program can be
+  preempted by another on the same CPU: a decision never rests on shared per-CPU scratch (`symlink_scans`).
 - **tracepoints / kretprobes, and fexit (else kprobe) on `inet[6]_sendmsg`** (`network monitor`) — TCP/UDP/DNS.
 
 **Identity is the executable's inode, never its name or comm** — renaming or comm-spoofing
@@ -357,11 +401,12 @@ Stamps are per process: a multicall process exec'd before a guard (re)started ke
 Config-driven (`/etc/app-listener/daemon.conf`, parsed by `internal/daemonconfig`), it
 runs the guard whitelist engine over many directories plus an fscrypt lifecycle. The
 invariant everywhere: **resources are never readable without a live guard attached**.
-Ordering is `attach → unlock → populate inodes → resolve deferred binaries → re-sync`;
+Ordering is `attach → claim → unlock → populate inodes → resolve deferred binaries → re-sync`;
 shutdown deprovisions fscrypt keys in passes *while guards still deny*. LSM links are
 pinned under `/sys/fs/bpf` so a `SIGKILL` leaves trees enforced until `ExecStopPost`
 re-locks the vaults. `systemctl reload` (SIGHUP) recomputes every binary's inode identity
-atomically — new guards attach before old ones detach; a broken config keeps the running
+atomically — the new config's trust rules load before its guards admit anything (`reloader.reload`: a launch is
+judged only at exec, and a hash means nothing until writers are refused), new guards attach before old ones detach; a broken config keeps the running
 one. The daemon keeps the catalog current itself (`catalogrefresh.go`/`catalogwatch.go`):
 inotify hints schedule the guards' re-sync (system binaries, admitted live by
 `AllowReplacement`'s system-file rule — only at names root placed, `ebpf.OpenSystemPlaced`:

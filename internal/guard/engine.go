@@ -38,8 +38,10 @@ const resGlobal uint32 = 0
 // the last one stops. A reload that replaces every Guard therefore never drops enforcement, which
 // is what the attach-before-detach ordering guaranteed before.
 type engine struct {
-	mu   sync.Mutex
-	objs GuardObjects
+	mu sync.Mutex
+	// tracedMu, taken before mu: noteAllowUntraced.
+	tracedMu sync.Mutex
+	objs     GuardObjects
 	// links and linkNames run in step: an optional hook that fails to attach is skipped, so the
 	// pin basename cannot be recovered from the link's index alone.
 	links     []link.Link
@@ -59,8 +61,8 @@ type engine struct {
 	rd         *ringbuf.Reader
 	done       chan struct{}
 	started    bool
-	// ioctlCompat: this kernel has file_ioctl_compat (6.8+), so guard_file_ioctl_compat attaches.
-	ioctlCompat bool
+	// missingHooks: the newerHooks this kernel lacks.
+	missingHooks map[string]bool
 	// busPidNS: guard_bus_pidns holds the daemon's pid namespace, so bus rows are keyed by the
 	// pids its pidfds report (setBusPidNSLocked). False refuses every bus client.
 	busPidNS bool
@@ -144,7 +146,11 @@ func (e *engine) repinLocked(prefix string) {
 		}{
 			{ExeActionsPinName, e.objs.GuardExeActions},
 			{ExeEventsPinName, e.objs.GuardExeEvents},
+			{ownerPinName, e.objs.GuardOwner},
 		} {
+			if spec.name == ownerPinName && !e.objs.GuardOwner.IsPinned() {
+				continue // without its row it would tell of a dead owner (pinSharedMaps)
+			}
 			if err := spec.m.Pin(prefix + spec.name); err != nil {
 				log.Errorf("guard: moving pinned %s to %s failed (%v) — 'daemon lockdown' loses "+
 					"self-access widening for this generation", spec.name, prefix, err)
@@ -173,6 +179,13 @@ func SharedPinDegraded() bool {
 	sharedEngine.mu.Lock()
 	defer sharedEngine.mu.Unlock()
 	return sharedEngine.pinDegraded
+}
+
+// OutlivesProcess reports whether the guards stay in force if this process exits without stopping them.
+func OutlivesProcess() bool {
+	sharedEngine.mu.Lock()
+	defer sharedEngine.mu.Unlock()
+	return sharedEngine.started && sharedEngine.pinPrefix != "" && !sharedEngine.pinDegraded
 }
 
 // acquire loads and attaches the shared programs on first use and registers g in a resource slot.
@@ -255,7 +268,7 @@ func (e *engine) loadLocked() error {
 	if err != nil {
 		return err
 	}
-	spec, ioctlCompat, err := guardSpec()
+	spec, missing, err := guardSpec()
 	if err != nil {
 		return err
 	}
@@ -263,12 +276,17 @@ func (e *engine) loadLocked() error {
 	if err != nil {
 		return err
 	}
+	coll, err := loadCollection(spec, shared)
+	if err != nil {
+		return fmt.Errorf("loading guard BPF objects: %w", err)
+	}
+	defer coll.Close() // what Assign leaves: everything when it fails
 	var objs GuardObjects
-	if err := spec.LoadAndAssign(&objs, &cilium.CollectionOptions{MapReplacements: shared}); err != nil {
+	if err := coll.Assign(&objs); err != nil {
 		return fmt.Errorf("loading guard BPF objects: %w", err)
 	}
 	e.objs = objs
-	e.ioctlCompat = ioctlCompat
+	e.missingHooks = missing
 	e.inodeCapDefault = inodeCapDefault
 	return nil
 }
@@ -347,7 +365,7 @@ func (e *engine) startLocked() error {
 // attachLocked attaches every LSM program, pinning each at pinPrefix+<hook> when enabled. A pin
 // failure degrades (pinDegraded, CRITICAL log) and drops the pins rather than aborting.
 func (e *engine) attachLocked() (failedRequired []string, total int) {
-	attachments := guardLSMHooks(&e.objs, e.ioctlCompat)
+	attachments := guardLSMHooks(&e.objs, e.missingHooks)
 	for _, a := range attachments {
 		l, attachErr := link.AttachLSM(link.LSMOptions{Program: a.prog})
 		if attachErr != nil {
@@ -631,6 +649,11 @@ func (e *engine) releaseInodes(resID uint32) error {
 		return nil // engine already torn down
 	}
 
+	// First: listed without its marks, the path's saved ones would be overwritten by none.
+	if resID < GuardMaxRes && e.slots[resID] != nil {
+		e.slots[resID].leftTracked.Store(false)
+	}
+
 	owned, err := inodeRowsOf(e.objs.GuardInodes, resID)
 	if err != nil {
 		return err
@@ -654,7 +677,8 @@ func (e *engine) releaseInodes(resID uint32) error {
 			delete(e.prevOwner, k)
 		}
 	}
-	return nil
+	// Last: until the rows went, a delete was still recorded for resID.
+	return e.releaseLeftBehindLocked(resID)
 }
 
 // inodeBatchRows is guard_inodes rows per BPF_MAP_LOOKUP_BATCH call.
@@ -765,6 +789,9 @@ func (e *engine) release(id uint32) {
 			if err := e.objs.GuardResConfig.Put(id, GuardResConfig{}); err != nil {
 				log.Warnf("guard: clearing resource slot %d: %v", id, err)
 			}
+			if err := e.objs.GuardRootNext.Put(id, GuardInodeKey{}); err != nil {
+				log.Warnf("guard: clearing the root successor of slot %d: %v", id, err)
+			}
 			// A later resource reusing the id must start with its allowed events reported.
 			if err := e.objs.GuardQuietAllow.Put(id, uint8(0)); err != nil {
 				log.Warnf("guard: clearing quiet-allow flag of slot %d: %v", id, err)
@@ -808,6 +835,11 @@ func (e *engine) stopLocked() {
 	}
 	e.mapsPinned = false
 	e.retained = false
+	if !handOver && e.objs.GuardExeUnion != nil { // shared, so it outlives the engine (supersedeMaps)
+		if err := syncU32Map(e.objs.GuardExeUnion, e.unionRows, nil); err != nil {
+			log.Warnf("guard: dropping the admitted binaries: %v", err)
+		}
+	}
 	e.links = nil
 	e.linkNames = nil
 	_ = e.objs.Close()
@@ -1112,6 +1144,15 @@ func (e *engine) pinSharedMaps() {
 		}
 	}
 	e.mapsPinned = true
+	// Only with this process's row in it: an empty one says that the owner is gone.
+	err := runSyscall(e.objs.GuardOwn, nil)
+	if err == nil {
+		err = e.objs.GuardOwner.Pin(e.pinPrefix + ownerPinName)
+	}
+	if err != nil {
+		log.Errorf("guard: recording the owner of the pinned guards failed (%v) — if the daemon is killed and then updated, "+
+			"it can't start before a reboot", err)
+	}
 }
 
 // unpinSharedMaps drops the shared map pins on clean shutdown.
@@ -1119,7 +1160,7 @@ func (e *engine) unpinSharedMaps() {
 	if !e.mapsPinned {
 		return
 	}
-	for _, name := range []string{ExeActionsPinName, ExeEventsPinName} {
+	for _, name := range []string{ExeActionsPinName, ExeEventsPinName, ownerPinName} {
 		if err := os.Remove(e.pinPrefix + name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Errorf("guard: removing pinned %s failed (%v) — remove it manually under %s*",
 				name, err, e.pinPrefix)

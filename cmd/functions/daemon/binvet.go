@@ -37,6 +37,8 @@ type binaryVetter struct {
 	out    io.Writer
 	// cache persists content hashes across runs (guard.SetHashStore); nil in tests.
 	cache *hashCache
+	// left: the marks saved for the next run.
+	left *leftStore
 
 	mu        sync.Mutex
 	bootstrap bool
@@ -364,6 +366,7 @@ func openBinaryVetter(cfg *daemonconfig.Config) (*binaryVetter, error) {
 	v.begin(cfg)
 	v.cache = newHashCache(l)
 	guard.SetHashStore(v.cache)
+	v.left = newLeftStore(l)
 	return v, nil
 }
 
@@ -371,6 +374,9 @@ func (v *binaryVetter) close() {
 	if v.cache != nil {
 		guard.SetHashStore(nil)
 		v.cache.flush(false)
+	}
+	if v.left != nil {
+		v.left.close()
 	}
 	if err := v.ledger.Close(); err != nil {
 		log.Warnf("daemon: closing the binary ledger: %v", err)

@@ -59,13 +59,15 @@ attaches at the level that fits its job:
 | Level | Modes | What it gives |
 |---|---|---|
 | **kprobes / fexit** | `monitor` | Observes all I/O regardless of the syscall path (io_uring, splice, sendfile, mmap) plus metadata ops (chmod, truncate, stat, access, readlink, mknod). Read and write calls attach at function exit where the kernel allows it, so the event carries the byte count; otherwise a kprobe reports them without one. |
-| **LSM hooks** | `guard`, `network guard`, `daemon` | The only kernel mechanism that can **deny**. About 30 hooks cover open, read/write, mmap, unlink/rename/symlink/link/mkdir/rmdir/mknod, attributes, stat/access/readlink, mount, btrfs copy ioctls, ptrace, core dumps and exec. |
+| **LSM hooks** | `guard`, `network guard`, `daemon` | The only kernel mechanism that can **deny**. About 30 hooks cover open, read/write, mmap, unlink/rename/symlink/link/mkdir/rmdir/mknod, attributes, stat/access/readlink, mounts over a guarded path (`mount` and `move_mount`), btrfs copy ioctls, ptrace, perf events, core dumps and exec. Name changes are judged by path and again by inode, so an overlay stacked above a guarded tree changes nothing. |
 | **tracepoints / kretprobes / fexit** | `network monitor` | TCP, UDP and DNS operations. |
 
 Because enforcement happens in the kernel, it applies to every way of reaching a file: a plain
 `open`, io_uring, `open_by_handle_at`, `copy_file_range`, raw block devices, hard links, renames
-and so on. A hard link made while no guard runs is caught before the vault unlocks (see
-[daemon](daemon.md#startup-order)). The repository ships a corpus of bypass attempts
+and so on. A file that got a second name outside the tree before it was guarded (a hard link made while
+no guard ran, or before an app moved the file in) is judged under that name too, also once the file
+inside is deleted or replaced, or through a descriptor kept open after the outside name is removed. A
+vault holding a file with an outside name is not unlocked (see [daemon](daemon.md#startup-order)). The repository ships a corpus of bypass attempts
 ([`integrationtests/exploits`](../integrationtests/exploits/README.md)) that the integration tests
 run against every enforcing mode.
 

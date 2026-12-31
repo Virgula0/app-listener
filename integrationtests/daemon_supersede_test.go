@@ -117,8 +117,8 @@ set -e
 mkdir -p /protected /etc/app-listener /mnt/img && printf '` + marker + `' > /protected/secret
 dd if=/dev/zero of=/tmp/img bs=1M count=16 status=none
 mkfs.ext4 -q -F /tmp/img
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-mount -o loop /tmp/img /mnt/img
+LOOP=` + s.loopAttach("/tmp/img") + `
+mount "$LOOP" /mnt/img
 mkdir -p /mnt/img/bin /mnt/img/drop && chmod 1777 /mnt/img/drop
 cp ` + swapReaderPath + ` /mnt/img/bin/app
 echo MOUNTED`
@@ -126,7 +126,7 @@ echo MOUNTED`
 	if code != 0 || !strings.Contains(out, "MOUNTED") {
 		s.T().Skipf("ext4 loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", "umount /mnt/img 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "umount /mnt/img 2>/dev/null; " + s.loopDetach() + "; true"})
 
 	s.startDaemon(c, `[watch /protected]
 need_encryption: false

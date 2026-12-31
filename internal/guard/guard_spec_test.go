@@ -6,18 +6,23 @@ import (
 	"testing"
 )
 
-func TestGuardLSMHooksIoctlCompatOnlyWhenPresent(t *testing.T) {
+func TestGuardLSMHooksLeavesOutOnlyMissing(t *testing.T) {
 	var o GuardObjects
-	for _, compat := range []bool{false, true} {
+	attached := func(missing map[string]bool) map[string]bool {
 		got := map[string]bool{}
-		for _, h := range guardLSMHooks(&o, compat) {
+		for _, h := range guardLSMHooks(&o, missing) {
 			got[h.hook] = true
 		}
-		if !got["file_ioctl"] {
-			t.Fatalf("compat=%v: file_ioctl not attached", compat)
+		return got
+	}
+	all := attached(nil)
+	for hook := range newerHooks {
+		if !all[hook] {
+			t.Errorf("%s is never attached", hook)
 		}
-		if got["file_ioctl_compat"] != compat {
-			t.Fatalf("compat=%v: file_ioctl_compat attached=%v", compat, got["file_ioctl_compat"])
+		got := attached(map[string]bool{hook: true})
+		if got[hook] || len(got) != len(all)-1 {
+			t.Errorf("without %s: attached=%v, %d of %d hooks", hook, got[hook], len(got), len(all))
 		}
 	}
 }
@@ -33,7 +38,7 @@ func TestIoctlHooksAreRequired(t *testing.T) {
 func TestSocketHooksAreRequired(t *testing.T) {
 	var o GuardObjects
 	got := map[string]bool{}
-	for _, h := range guardLSMHooks(&o, false) {
+	for _, h := range guardLSMHooks(&o, nil) {
 		got[h.hook] = true
 	}
 	for _, h := range []string{"unix_stream_connect", "unix_may_send", "socket_sendmsg", "socket_recvmsg",
@@ -45,20 +50,23 @@ func TestSocketHooksAreRequired(t *testing.T) {
 	}
 }
 
-func TestGuardSpecKeepsIoctlCompatOnlyWhereKernelHasIt(t *testing.T) {
-	spec, compat, err := guardSpec()
+func TestGuardSpecKeepsNewerHooksOnlyWhereKernelHasThem(t *testing.T) {
+	spec, missing, err := guardSpec()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if compat != KernelHasFunc(ioctlCompatTarget) {
-		t.Fatalf("compat=%v disagrees with the kernel's BTF", compat)
-	}
-	p := spec.Programs[GuardProgGuardFileIoctlCompat]
-	if p == nil {
-		t.Fatal("guard_file_ioctl_compat missing from the spec")
-	}
-	if inert := p.AttachTo == ""; inert == compat {
-		t.Fatalf("compat=%v but program attach target %q", compat, p.AttachTo)
+	for hook, prog := range newerHooks {
+		if missing[hook] == KernelHasFunc("bpf_lsm_"+hook) {
+			t.Errorf("%s: missing=%v disagrees with the kernel's BTF", hook, missing[hook])
+		}
+		p := spec.Programs[prog]
+		if p == nil {
+			t.Errorf("%s missing from the spec", prog)
+			continue
+		}
+		if inert := p.AttachTo == ""; inert != missing[hook] {
+			t.Errorf("%s: missing=%v but program attach target %q", hook, missing[hook], p.AttachTo)
+		}
 	}
 }
 
@@ -72,6 +80,7 @@ func TestParseGuardEventSuspectLabels(t *testing.T) {
 		{suspectPreload << guardReasonSuspectShift, "PRELOADED", ""},
 		{suspectLaunch << guardReasonSuspectShift, "LAUNCH", ""},
 		{suspectProfile << guardReasonSuspectShift, "PROFILE", ""},
+		{suspectUnjudged << guardReasonSuspectShift, "UNJUDGED", ""},
 		{suspectPreload<<guardReasonSuspectShift | guardReasonRawDevice, "PRELOADED", RawDeviceResourceLabel},
 	} {
 		var buf bytes.Buffer
@@ -86,6 +95,21 @@ func TestParseGuardEventSuspectLabels(t *testing.T) {
 			t.Fatalf("reason %#x: Op=%q FsGate=%q Process=%q, want %q %q \"\"", tc.reason, ev.Op(), ev.FsGate,
 				ev.Process, tc.op, tc.fsGate)
 		}
+	}
+}
+
+// A process gate keeps its own label; the mark that made it refuse a whitelisted caller goes in the path.
+func TestParseGuardEventSuspectProcessGate(t *testing.T) {
+	be := bpfGuardEvent{Reason: suspectLaunch<<guardReasonSuspectShift | guardReasonPtrace, Blocked: 1, FD: 7}
+	copy(be.Path[:], "app")
+	copy(be.Dest[:], "ATTACH")
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.LittleEndian, be); err != nil {
+		t.Fatal(err)
+	}
+	ev, _, ok := parseGuardEvent(buf.Bytes())
+	if want := "pid=7 comm=app mode=ATTACH caller=LAUNCH"; !ok || ev.Op() != "PTRACE" || ev.Path != want {
+		t.Fatalf("Op=%q Path=%q, want PTRACE %q", ev.Op(), ev.Path, want)
 	}
 }
 
@@ -158,7 +182,7 @@ func TestParseGuardEventKTime(t *testing.T) {
 func TestCoredumpGateRequired(t *testing.T) {
 	var o GuardObjects
 	attached := false
-	for _, h := range guardLSMHooks(&o, false) {
+	for _, h := range guardLSMHooks(&o, nil) {
 		attached = attached || h.hook == "cred_prepare"
 	}
 	if !attached || !requiredHooks["cred_prepare"] {

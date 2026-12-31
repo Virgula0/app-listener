@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,8 +25,8 @@ type BusClient struct {
 	UID     uint32
 	Comm    string // display only
 	key     GuardInodeKey
-	refused bool  // exe_refused: a superseded image exec'd after the supersede
-	suspect uint8 // trust_code_suspect mark, 0 = none
+	refused bool   // exe_refused: a superseded image exec'd after the supersede
+	suspect uint64 // trust_code_suspect mark, 0 = none
 }
 
 // ErrUnattested refuses a bus client whose connection can't be tied to its current image.
@@ -181,14 +182,14 @@ func AttestBusClient(pidfd int) (*BusClient, error) {
 	if objs.GuardBusConns.Lookup(pid, &bus) != nil {
 		return nil, fmt.Errorf("%w: pid %d has no recorded bus connect", ErrUnattested, pid)
 	}
-	// The host tgid keys the other maps. A stale row (its process gone, the key reused) fails the
-	// stamp match: a live htgid whose start equals the row's is the connecting process, still pid.
-	host := bus.Htgid
+	// The host tgid and start time key the other maps: a stale row's process (gone, its pid reused) has
+	// no stamp. The connect settled what it inherited (note_bus_connect), so its rows are complete.
+	host := GuardProcKey{Start: bus.Start, Tgid: bus.Htgid}
 	stamp, err := execStamp(&objs, host)
 	if err != nil {
 		return nil, err
 	}
-	if host == 0 || stamp.Start != bus.Start || stamp.Seq != bus.Seq || bus.Seq == 0 {
+	if host.Tgid == 0 || stamp.Seq != bus.Seq || bus.Seq == 0 {
 		return nil, fmt.Errorf("%w: pid %d exec'd after connecting to the bus", ErrUnattested, pid)
 	}
 	if bus.Foreign != 0 {
@@ -233,7 +234,7 @@ func busClientKey(objs *GuardObjects, pid uint32, stamp GuardExecStamp) (GuardIn
 
 // imageOf is pid's image as check_and_emit_args judges it: its key, whether it is a superseded key
 // exec'd after the supersede (exe_refused), its code-suspect mark.
-func imageOf(objs *GuardObjects, pid, host uint32, stamp GuardExecStamp) (*BusClient, error) {
+func imageOf(objs *GuardObjects, pid uint32, host GuardProcKey, stamp GuardExecStamp) (*BusClient, error) {
 	key, err := busClientKey(objs, pid, stamp)
 	if err != nil {
 		return nil, err
@@ -251,10 +252,10 @@ func imageOf(objs *GuardObjects, pid, host uint32, stamp GuardExecStamp) (*BusCl
 	return c, nil
 }
 
-func execStamp(objs *GuardObjects, pid uint32) (GuardExecStamp, error) {
+func execStamp(objs *GuardObjects, host GuardProcKey) (GuardExecStamp, error) {
 	var stamp GuardExecStamp
-	if err := objs.ExeStamps.Lookup(pid, &stamp); err != nil {
-		return stamp, fmt.Errorf("%w: pid %d has no exec stamp", ErrUnattested, pid)
+	if err := objs.ExeStamps.Lookup(host, &stamp); err != nil {
+		return stamp, fmt.Errorf("%w: tgid %d has no exec stamp", ErrUnattested, host.Tgid)
 	}
 	return stamp, nil
 }
@@ -267,7 +268,7 @@ func (g *Guard) AdmitsBusClient(c *BusClient, op ebpf.EventType, what string) bo
 	ev := &GuardEvent{PID: c.PID, UID: c.UID, Type: op, Comm: c.Comm, Path: what,
 		ExeDev: c.key.Dev, ExeIno: c.key.Ino, Blocked: !ok, Exe: c.key}
 	if suspect {
-		ev.Suspect = suspectLabel(uint32(c.suspect) << guardReasonSuspectShift)
+		ev.Suspect = suspectLabel(uint32(c.suspect&0xff) << guardReasonSuspectShift)
 	}
 	if !ok || !g.quietAllow() {
 		g.dispatch(ev)
@@ -350,6 +351,13 @@ func (c *BusClient) RunsExe(file GuardInodeKey) bool {
 // LiveGuardAt is a running guard rooted at path (a reload briefly runs two; either holds a whitelist
 // of a config that passed), nil if none.
 func LiveGuardAt(path string) *Guard {
+	if gs := liveGuardsAt(path); len(gs) > 0 {
+		return gs[0]
+	}
+	return nil
+}
+
+func liveGuardsAt(path string) []*Guard {
 	sharedEngine.mu.Lock()
 	var cands []*Guard
 	for _, g := range &sharedEngine.slots {
@@ -359,13 +367,31 @@ func LiveGuardAt(path string) *Guard {
 	}
 	sharedEngine.mu.Unlock()
 	// g.mu outside e.mu: publishPort takes them in the other order.
-	for _, g := range cands {
+	return slices.DeleteFunc(cands, func(g *Guard) bool {
 		g.mu.Lock()
-		stopped := g.stopped
-		g.mu.Unlock()
-		if !stopped {
-			return g
+		defer g.mu.Unlock()
+		return g.stopped
+	})
+}
+
+// liveRootAt is the root inode the running guards at path are anchored to. Several that disagree (a
+// refused reload's, kept because its vault would not lock) give an error.
+func liveRootAt(path string) (GuardInodeKey, error) {
+	var root GuardInodeKey
+	for _, g := range liveGuardsAt(path) {
+		key, alive, err := g.RootAnchor()
+		switch {
+		case err != nil:
+			return GuardInodeKey{}, err
+		case !alive:
+			return GuardInodeKey{}, errors.New("its root is gone")
+		case root != (GuardInodeKey{}) && key != root:
+			return GuardInodeKey{}, errors.New("its guards hold different roots")
 		}
+		root = key
 	}
-	return nil
+	if root == (GuardInodeKey{}) {
+		return root, errors.New("no guard is running there")
+	}
+	return root, nil
 }

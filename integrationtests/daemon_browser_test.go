@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,10 +45,36 @@ user_pref("browser.aboutwelcome.enabled", false);
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
 `
 
-// installBrowsers puts Google Chrome (its .deb) and Mozilla's Firefox build in the container, root
-// placed, with Xvfb on :99, the sink on 127.0.0.1:48751 and the page; the browsers run as tester.
-func (s *IntegrationSuite) installBrowsers(c testcontainers.Container) {
+// browserImage is ubuntu:latest with the browsers installed: made by the first test that needs it, removed
+// at suite end.
+const browserImage = "app-listener-test-browsers:latest"
+
+var browserImageBuilt bool // under aptMu
+
+// browserContainer has Google Chrome (its .deb) and Mozilla's Firefox build, root placed, with Xvfb on
+// :99, the sink on 127.0.0.1:48751 and the page; the browsers run as tester.
+func (s *IntegrationSuite) browserContainer() testcontainers.Container {
+	s.buildBrowserImage()
+	c := s.startContainer(browserImage, "linux/amd64", true, amd64Bin)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, netTesterAmd64Bin, "/opt/rt/net_tester", 0o755))
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/page /protected /etc/app-listener && " +
+		"printf '" + browserMarker + "' > " + browserSecret + " && chmod 755 /protected && chmod 644 " + browserSecret +
+		" && (setsid nohup Xvfb :99 -screen 0 1280x1024x24 >/tmp/xvfb.log 2>&1 &) && " +
+		"(setsid nohup /opt/rt/net_tester http-sink 127.0.0.1:48751 " + browserSink + " >/tmp/sinkd.log 2>&1 &) && " +
+		"sleep 2 && " + browserFirefox + " --version && " + browserChrome + " --version 2>&1"})
+	s.Require().Equalf(0, code, "starting the display and the sink: %s", out)
+	s.Require().NoError(c.CopyToContainer(s.ctx, []byte(browserEvilPage), browserPage, 0o644))
+	return c
+}
+
+func (s *IntegrationSuite) buildBrowserImage() {
+	aptMu.Lock() // the browser cache too
+	defer aptMu.Unlock()
+	if browserImageBuilt {
+		return
+	}
+	c := s.startContainer("ubuntu:latest", "linux/amd64", false, "")
+	defer c.Terminate(s.ctx)
 	code, out := s.exec(c, []string{"sh", "-c", "export DEBIAN_FRONTEND=noninteractive && " +
 		"timeout 300 apt-get update -qq && timeout 600 apt-get install -y -qq --no-install-recommends " +
 		"ca-certificates curl xz-utils bzip2 xvfb libx11-xcb1 >/dev/null 2>&1"})
@@ -57,14 +84,19 @@ func (s *IntegrationSuite) installBrowsers(c testcontainers.Container) {
 	code, out = s.exec(c, []string{"sh", "-c", "export DEBIAN_FRONTEND=noninteractive && " +
 		"timeout 600 apt-get install -y -qq /tmp/chrome.deb >/dev/null && " +
 		"(apt-get install -y -qq libdbus-glib-1-2 >/dev/null 2>&1 || true) && " +
-		"tar --no-same-owner -xf /tmp/firefox.tar -C /opt && " +
-		"useradd -m -u " + browserUID + " " + browserUser + " && mkdir -p /tmp/page /protected /etc/app-listener && " +
-		"printf '" + browserMarker + "' > " + browserSecret + " && chmod 755 /protected && chmod 644 " + browserSecret +
-		" && (setsid nohup Xvfb :99 -screen 0 1280x1024x24 >/tmp/xvfb.log 2>&1 &) && " +
-		"(setsid nohup /opt/rt/net_tester http-sink 127.0.0.1:48751 " + browserSink + " >/tmp/sinkd.log 2>&1 &) && " +
-		"sleep 2 && " + browserFirefox + " --version && " + browserChrome + " --version 2>&1"})
+		"tar --no-same-owner -xf /tmp/firefox.tar -C /opt && rm /tmp/chrome.deb /tmp/firefox.tar && " +
+		"useradd -m -u " + browserUID + " " + browserUser + " 2>&1"})
 	s.Require().Equalf(0, code, "installing the browsers: %s", out)
-	s.Require().NoError(c.CopyToContainer(s.ctx, []byte(browserEvilPage), browserPage, 0o644))
+	msg, err := exec.CommandContext(s.ctx, "docker", "commit", c.GetContainerID(), browserImage).CombinedOutput()
+	s.Require().NoErrorf(err, "keeping the installed browsers: %s", msg)
+	browserImageBuilt = true
+}
+
+// removeBrowserImage leaves nothing of a run behind: the next one may want newer browsers.
+func removeBrowserImage() {
+	if browserImageBuilt {
+		_ = exec.Command("docker", "rmi", browserImage).Run()
+	}
 }
 
 // browserCacheAge: how long a downloaded browser is reused before the latest one is fetched again.
@@ -156,9 +188,8 @@ func (s *IntegrationSuite) TestDaemon_RealBrowserProfiles() {
 	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
 		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
 	}
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	c := s.browserContainer()
 	defer c.Terminate(s.ctx)
-	s.installBrowsers(c)
 
 	const firefox = browserFirefox + " --new-instance --no-remote --profile "
 	const chrome = browserChrome + " --no-first-run --no-default-browser-check --no-sandbox --user-data-dir="
@@ -200,10 +231,9 @@ func (s *IntegrationSuite) TestDaemon_RealBrowserProfiles() {
 	s.Require().NotContainsf(log, "PROFILE comm=", "a profile inside the tree marked a browser:\n%s", s.browserDaemonLog(c))
 	// Only a whitelisted binary may look inside /protected: that the browsers used their profiles
 	// there unhindered shows as no denial of theirs so far.
-	for line := range strings.SplitSeq(log, "\n") {
-		s.Require().Falsef(strings.Contains(line, "DENIED") && strings.Contains(line, "comm=chrome") ||
-			strings.Contains(line, "DENIED") && strings.Contains(line, "comm=firefox"),
-			"a browser was refused its own profile: %s", line)
+	for _, ev := range parseDaemonEvents(log) {
+		s.Require().Falsef(ev.Denied && (strings.HasPrefix(ev.Comm, "chrome") || strings.HasPrefix(ev.Comm, "firefox")),
+			"a browser was refused its own profile: %+v", ev)
 	}
 
 	s.requireBrowserDenied(c, "ff-out", s.browse(c, "ff-out", noSandbox, firefox+"/tmp/ff-out"), "PROFILE")
@@ -254,9 +284,8 @@ func (s *IntegrationSuite) TestDaemon_FirefoxRunsNoCallerChromeCode() {
 	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
 		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
 	}
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	c := s.browserContainer()
 	defer c.Terminate(s.ctx)
-	s.installBrowsers(c)
 
 	got := s.asTester(c, browserFirefox+" -xpcshell -e '"+xpcshellRead+"'")
 	s.Require().Containsf(got, "GOT:"+browserMarker, "xpcshell must read the file without the daemon")
@@ -283,9 +312,8 @@ func (s *IntegrationSuite) TestDaemon_CrashpadHandlerCopiesNoProfileFile() {
 	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
 		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
 	}
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	c := s.browserContainer()
 	defer c.Terminate(s.ctx)
-	s.installBrowsers(c)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/crashpad_attach"), "/opt/rt/crashpad_attach", 0o755),
 		"copy crashpad_attach (run make -C integrationtests/exploits)")
 	const handler = "/opt/google/chrome/chrome_crashpad_handler"
@@ -374,9 +402,8 @@ func (s *IntegrationSuite) TestDaemon_ChromeStartsWithScopedCrashHandler() {
 	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
 		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
 	}
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	c := s.browserContainer()
 	defer c.Terminate(s.ctx)
-	s.installBrowsers(c)
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/crashpad_attach"), "/opt/rt/crashpad_attach", 0o755),
 		"copy crashpad_attach (run make -C integrationtests/exploits)")
 	s.checkCrashHandlerScope(c, "Google Chrome profile", browserChrome, ".config/google-chrome", "Crash Reports")
@@ -407,7 +434,8 @@ func (s *IntegrationSuite) fileURLCopy(c testcontainers.Container, label, launch
 			"sleep 0.5; done; sleep 3; ls -la /tmp /tmp/com.google.Chrome.* >>/tmp/b-" + label + ".log 2>&1; " +
 			tester + then + " >/tmp/b-" + label + ".send 2>&1; cat /tmp/b-" + label + ".send >>/tmp/b-" + label + ".log; "
 	}
-	script += "for i in $(seq 80); do " + find + " >/dev/null && break; sleep 0.5; done; sleep 1; " +
+	// Not grep's status: it is an error while ~/Downloads is missing, copy found or not.
+	script += "for i in $(seq 80); do [ -n \"$(" + find + ")\" ] && break; sleep 0.5; done; sleep 1; " +
 		"pkill -u " + browserUser + " -f /opt/ 2>/dev/null; sleep 2; pkill -9 -u " + browserUser +
 		" -f /opt/ 2>/dev/null; sleep 1; " + find + " || true"
 	_, out := s.exec(c, []string{"sh", "-c", script})
@@ -422,9 +450,8 @@ func (s *IntegrationSuite) TestDaemon_BrowserFileURLPolicy() {
 	if os.Getenv("APPLISTENER_BROWSER_TESTS") == "" {
 		s.T().Skip("set APPLISTENER_BROWSER_TESTS=1 to download and run Firefox and Chrome")
 	}
-	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	c := s.browserContainer()
 	defer c.Terminate(s.ctx)
-	s.installBrowsers(c)
 
 	dlPrefs := `user_pref("browser.download.dir", "` + browserDL + `");
 user_pref("browser.download.folderList", 2);

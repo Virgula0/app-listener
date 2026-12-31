@@ -60,10 +60,32 @@ Attach the guards, then unlock the vaults, then populate the protected inodes, t
 binaries that didn't exist yet, then re-sync. Nothing is ever unlocked before its guard is
 attached.
 
-A vault holding a file with a hard link outside it is never unlocked: the guard covers only names
-inside the tree, and a link can be made while the daemon is stopped (fscrypt allows linking a
-locked file into an unencrypted directory). The start (or reload) fails and names the files; remove
-their outside names (`find / -xdev -samefile <file>`) and start again.
+A vault holding a file with a hard link outside it is never unlocked: a link can be made while the
+daemon is stopped (fscrypt allows linking a locked file into an unencrypted directory). The start (or
+the reload that unlocks it) fails and names the files; remove their outside names
+(`find / -xdev -samefile <file>`) and start again.
+
+A program can also keep such a link open and remove it, which leaves nothing to find. So the guard
+records every file of a locked vault before it unlocks it, and denies those files whatever name or open
+descriptor is used. If it can't record them all, the vault stays locked and the start or reload fails,
+for example when the vaults hold more files than [`max_inodes`](config-reference.md#max_inodes): raise it.
+
+The file's name inside the locked vault can be removed too, so that nothing in the vault tells of it. When the
+daemon stops, it therefore saves in `binaries.db` which files each vault holds (inode numbers, no names),
+once the vault is locked and while its guard still denies. After a crash the next start does it, before it
+replaces the guards the crashed daemon left behind. If a vault can't be listed, the guards are not given up: a stop
+leaves them in force and logs a `CRITICAL` line, and a start is refused until the cause it names is gone. A file missing from a vault before the next unlock is
+denied to programs that aren't whitelisted, wherever it is now, and the log says how many were taken out. A
+file a whitelisted app moves out while the daemon runs is not affected. A file you take out of a vault yourself
+while the daemon is stopped is denied like any other: copy it instead, or move it with a whitelisted app.
+
+In a tree that is not encrypted, or is already unlocked when its section is added, the outside name
+stays, but it is judged like the file inside: a program that isn't whitelisted is denied through
+either name. It stays so after the app deletes the file inside or saves a new one over it, which
+leaves the old content under the outside name alone, and over a restart of the daemon, which keeps
+the list of such files in `binaries.db`. A program that opened the outside name before it was removed is
+denied too. A directory the app moves out of the tree stays guarded for up to 30 seconds. Programs that look at a file before removing it (`rm`) are
+denied as well; `unlink <name>` removes the outside name.
 
 ### Boot ordering
 
@@ -209,11 +231,29 @@ The daemon itself never counts: it lets go of what it holds inside a vault (the 
 holder named `the app-listener daemon itself` is a bug to report; killing the daemon is safe (see
 below).
 
+A vault is locked as the directory (or file) that was unlocked, not by its path: whoever owns a directory
+above it can rename that one and put another in its place. `daemon lockdown` and the next start find it too,
+from the inode numbers the daemon notes in `binaries.db` before it unlocks a vault.
+
 A hard `SIGKILL` can't be caught, but the guards' LSM links are pinned under `/sys/fs/bpf`, so the
 trees stay enforced until `ExecStopPost` (`daemon lockdown`) locks the vaults. The same goes for a
 crash. The pins outlive the lockdown: they last until the next start replaces them or the host
 reboots, and until then the folders can't be moved, replaced or decrypted. If the daemon can't start
 again, see [The daemon crashes at every start](troubleshooting.md#the-daemon-crashes-at-every-start).
+
+The pins let only the binary that made them read the daemon's own files. If that binary is updated after
+the crash, the new one (at a start or a lockdown) is let in once the daemon that made the pins no longer
+exists, which the kernel records beside them. While that daemon still runs, a second copy gets no access.
+Pins left by a version without this record can't be taken over: the start is refused and says so; reboot, or
+start the version that crashed.
+
+A vault is unlocked only if its path still names the file or directory its guard was attached to. If
+something else was put there in between, the vault stays locked and the start is refused.
+
+A single-file vault (such as Steam's login files) is decrypted in place. If another process may still have the
+locked file open or mapped from before the guard was attached, the daemon first puts a copy of the locked file, with
+the same owner, mode and extended attributes, in its place and decrypts that one: the older mapping keeps
+showing the encrypted content. The file's inode number changes then.
 
 A clean stop (`systemctl stop` or `restart`, `update`, the GUI's Daemon page) keeps the
 [runtime sections](#runtime-sections-at-login) guarded: their pins stay, while every other tree's guard
@@ -424,6 +464,29 @@ token from the core. The guard refuses the dump of every process whose executabl
 - The hook is required: a kernel where it can't attach refuses to start the daemon. Like every
   hook, it stays after a SIGKILL and goes with a clean stop.
 - The daemon makes itself non-dumpable before it loads its key or password hash.
+
+## Perf events
+
+`perf_event_open` can copy a program's stack into a buffer its opener reads, past every file and
+ptrace check, and an event stays attached when the program execs. With `kernel.perf_event_paranoid` at
+2, the kernel's default, any program running as you may open one on your processes. So the guard:
+
+- judges opening an event on a protected process as an attach to its memory: only a program its
+  resource whitelists may;
+- refuses to start a whitelisted program in a process an event was opened on (`perf record claude`,
+  or `claude` from a shell under `perf record`);
+- refuses events on a whole CPU that sample user stacks or registers (`perf record -a --call-graph
+  dwarf`). Counting, and sampling with frame pointers, keep working.
+
+Each refusal is logged as `op=PERF`. Programs with no protected content can be profiled as before.
+
+## Tracing
+
+A program that traces another (`strace`, `gdb`) reads its memory with no further check once attached.
+So the guard refuses to start a whitelisted program under any tracer, a whitelisted one included, and
+refuses to let a whitelisted program that is tracing a process start another program. Both are logged
+as `op=TRACED_EXEC`. To debug a whitelisted app, stop the daemon or run a copy of the app that no
+whitelist names.
 
 ## Quiet metadata denials
 

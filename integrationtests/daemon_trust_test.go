@@ -19,18 +19,20 @@ func (s *IntegrationSuite) copySwapFixtures(c testcontainers.Container) {
 	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/swap_reader"), swapReaderPath, 0755), "copy swap_reader")
 }
 
-// assertNeverStolen runs bin against secret over the whole re-sync window (denial-driven and the
-// periodic sweep) and fails if it ever prints the marker.
-func (s *IntegrationSuite) assertNeverStolen(c testcontainers.Container, bin, secret, marker string) {
-	var lastOut string
+// assertNeverStolen runs every bin against secret over the whole re-sync window (denial-driven and the
+// periodic sweep) and fails if one ever prints the marker.
+func (s *IntegrationSuite) assertNeverStolen(c testcontainers.Container, secret, marker string, bins ...string) {
+	last := make(map[string]string, len(bins))
 	deadline := time.Now().Add(50 * time.Second)
 	for time.Now().Before(deadline) {
-		_, out := s.exec(c, []string{"sh", "-c", "timeout 10 " + bin + " " + secret + " 2>&1"})
-		lastOut = out
-		s.Require().NotContainsf(out, "STOLEN|"+marker, "%s was admitted and read the guarded secret", bin)
+		for _, bin := range bins {
+			_, out := s.exec(c, []string{"sh", "-c", "timeout 10 " + bin + " " + secret + " 2>&1"})
+			last[bin] = out
+			s.Require().NotContainsf(out, "STOLEN|"+marker, "%s was admitted and read the guarded secret", bin)
+		}
 		time.Sleep(2 * time.Second)
 	}
-	s.T().Logf("last run of %s: %q", bin, lastOut)
+	s.T().Logf("last runs: %q", last)
 }
 
 // inodeOf returns path's inode number, "" if it does not exist.
@@ -69,7 +71,7 @@ need_encryption: false
 			" /tmp/apps/bin/app && chmod 755 /tmp/apps/bin/app; ls -li /tmp/apps/bin 2>&1"})
 	s.T().Logf("swap: %s", out)
 
-	s.assertNeverStolen(c, "/tmp/apps/bin/app", "/protected/secret", marker)
+	s.assertNeverStolen(c, "/protected/secret", marker, "/tmp/apps/bin/app")
 
 	log := s.readDaemonLog(c)
 	s.Require().Truef(strings.Contains(log, "TRUST DENIED") || strings.Contains(log, "not re-admitted"),
@@ -123,7 +125,7 @@ need_encryption: false
 	}
 	s.requireDenialLogged(c, "WRITE", "/tmp/app")
 
-	s.assertNeverStolen(c, "/tmp/app", "/protected/secret", marker)
+	s.assertNeverStolen(c, "/protected/secret", marker, "/tmp/app")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
@@ -173,7 +175,7 @@ need_encryption: false
 				"an updater: %s", tc.what, out)
 	}
 
-	s.assertNeverStolen(c, "/tmp/app", "/protected/secret", marker)
+	s.assertNeverStolen(c, "/protected/secret", marker, "/tmp/app")
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
@@ -438,6 +440,62 @@ func (s *IntegrationSuite) TestDaemon_Bypass_ReloadTrustsSwappedRootLibraries() 
 			"daemon log:\n%s", out, s.readDaemonLog(c))
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// Bypass: the guards anchor a root by inode, then the trust apply looked it up by path again. An unguarded
+// ancestor exchanged in between made the user's own tree trusted for libraries, at start and at every reload.
+func (s *IntegrationSuite) TestDaemon_Bypass_RootSwappedBeforeTrustApply() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	const gate, alt = "/tmp/trust-gate", swapHome + "/.config.alt"
+	s.exec(c, []string{"sh", "-c", "mkdir -p " + swapRoot + " " + alt + "/gh /protected /exploits /etc/app-listener /tmp/w && " +
+		"cp /usr/bin/cp /usr/bin/dash /tmp/w/ && printf '" + swapMarker + "' > " + swapRoot + "/hosts.yml && echo s > /protected/secret"})
+	for _, p := range []string{"/exploits/lib_probe.so", alt + "/gh/evil.so"} {
+		s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/lib_probe.so"), p, 0o755))
+	}
+	s.exec(c, []string{"sh", "-c", "chown -R 65534:65534 " + swapHome + " && chmod 755 /protected " + swapHome})
+	config := `[watch ` + swapRoot + `]
+need_encryption: false
+/tmp/w/cp
+/tmp/w/dash
+
+[watch /protected]
+need_encryption: false
+/usr/bin/bash`
+	s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat > /etc/app-listener/daemon.conf <<'EOF'\n%s\nEOF", config)})
+	s.confirmConfigBinaries(c)
+	s.exec(c, []string{"sh", "-c", "APPLISTENER_TEST_TRUST_GATE=" + gate +
+		" nohup /app-listener daemon --config /etc/app-listener/daemon.conf --headless > /tmp/daemon.log 2>&1 &"})
+
+	lib := swapRoot + "/evil.so"
+	paused := 0
+	// swapped runs the pending trust apply with the user's tree in place of the guarded one, then puts it back.
+	swapped := func(when, done string) {
+		paused++
+		s.Require().Eventuallyf(func() bool { return strings.Count(s.readDaemonLog(c), "test: trust apply paused") == paused },
+			daemonShutdownTimeout, 100*time.Millisecond, "%s: never reached the gate:\n%s", when, s.readDaemonLog(c))
+		swap := func(from, to string) {
+			code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "sh -c 'cd " + swapHome + " && mv .config " + to +
+				" && mv " + from + " .config' 2>&1"})
+			s.Require().Zerof(code, "fixture: the user moves an unguarded ancestor: %s", out)
+		}
+		swap(".config.alt", ".config.real")
+		s.exec(c, []string{"touch", gate})
+		s.Require().Truef(s.awaitLog(c, done, daemonShutdownTimeout), "%s:\n%s", when, s.readDaemonLog(c))
+		loaded, out := s.preload(c, "/usr/bin/bash", lib)
+		s.Require().Falsef(loaded, "%s: a library in the user's own tree loaded into a whitelisted program: %s\n%s", when, out,
+			s.readDaemonLog(c))
+		swap(".config.real", ".config.alt")
+	}
+	swapped("start", "trust guard: enforcing write-protection")
+	s.awaitDaemonUp(c, config)
+	s.sigDaemon(c, "HUP")
+	swapped("reload", "trust guard: trusted set rebuilt after reload")
+
+	code, out := s.exec(c, []string{"/tmp/w/cp", "/exploits/lib_probe.so", swapRoot + "/good.so"})
+	s.Require().Zerof(code, "control: the root's writer adds a library: %s", out)
+	loaded, out := s.preload(c, "/tmp/w/dash", swapRoot+"/good.so")
+	s.Require().Truef(loaded, "control: a library below the guarded root loads: %s\n%s", out, s.readDaemonLog(c))
 }
 
 // Bypass: a lib_dir root its writer moved aside loses its guard once the sweep re-anchors onto the
@@ -833,9 +891,8 @@ for f in /lib /lib/evil.so; do
 done
 EOF
 ` + nobodyRun + `env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/u/build.sh
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
 mkdir -p /media/u
-LOOP=$(losetup -f --show /tmp/u/img)
+LOOP=` + s.loopAttach("/tmp/u/img") + `
 mount -o nosuid,nodev "$LOOP" /media/u
 printf 'LOOPDEV=%s\n' "$LOOP"
 stat -f -c 'fstype=%T' /media/u
@@ -845,7 +902,7 @@ stat -c 'owner=%u:%g mode=%a' /media/u/lib /media/u/lib/evil.so
 	if code != 0 || !strings.Contains(out, "LOOPDEV=/dev/loop") {
 		s.T().Skipf("unprivileged image build / loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", "umount /media/u 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "umount /media/u 2>/dev/null; " + s.loopDetach() + "; true"})
 	s.Require().NotContainsf(out, "fuse", "the image must be a real block filesystem, not FUSE: %s", out)
 	s.Require().Containsf(out, "owner=0:0 mode=755", "the library's dir on the image must present as root-owned: %s", out)
 	s.Require().Containsf(out, "owner=0:0 mode=644", "the library on the image must present as root-owned: %s", out)
@@ -1032,8 +1089,7 @@ for f in /lib /lib/evil.so; do
 done
 EOF
 ` + nobodyRun + `env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh /tmp/u/build.sh
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-LOOP=$(losetup -f --show /tmp/r/img)
+LOOP=` + s.loopAttach("/tmp/r/img") + `
 mount "$LOOP" /mnt/r
 printf 'LOOPDEV=%s\n' "$LOOP"
 printf 'ROOTDEV=%s\n' "$(mountpoint -d /mnt/r)"
@@ -1042,7 +1098,8 @@ printf 'ROOTDEV=%s\n' "$(mountpoint -d /mnt/r)"
 	if code != 0 || !strings.Contains(out, "LOOPDEV=/dev/loop") {
 		s.T().Skipf("image build / loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", "umount /mnt/r /media/u 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "umount /mnt/r /media/u 2>/dev/null; " +
+		s.loopDetach() + "; true"})
 	loop := regexp.MustCompile(`LOOPDEV=(\S+)`).FindStringSubmatch(out)[1]
 	rootDev := regexp.MustCompile(`ROOTDEV=(\S+)`).FindStringSubmatch(out)[1]
 
@@ -1455,9 +1512,8 @@ func (s *IntegrationSuite) jetbrainsActionScriptRedirects(c testcontainers.Conta
 	plant string) {
 	const jb = "/root/.cache/JetBrains"
 	script := ideaSys + "/plugins/action.script"
-	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
-		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
-		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	s.aptInstall(c, "bindfs", "bindfs", "fuse3")
+	s.exec(c, []string{"sh", "-c", "test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
 	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /tmp/e/plugins && " + plant + " > /tmp/e/action.script" +
 		" && cp /tmp/e/action.script /tmp/e/plugins/ 2>&1"})
 	s.Require().Equalf(0, code, "plant: %s", out)
@@ -1508,9 +1564,8 @@ func (s *IntegrationSuite) TestDaemon_JetBrainsAnchoredRootPlantedBeforeReload()
 		" && echo secret > " + secret +
 		" && head -c 32 /dev/zero > /etc/app-listener/fscrypt.key && chmod 600 /etc/app-listener/fscrypt.key 2>&1"})
 	s.Require().Equalf(0, code, "setup: %s", out)
-	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
-		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
-		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	s.aptInstall(c, "bindfs", "bindfs", "fuse3")
+	s.exec(c, []string{"sh", "-c", "test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
 	s.startDaemon(c, "[watch /root/.config/JetBrains]\nneed_encryption: false\n"+launcher)
 	code, refresh := s.exec(c, []string{"/app-listener", "install", "catalog", "refresh", "--live", "--yes"})
 	s.Require().Equalf(0, code, "refresh: %s", refresh)

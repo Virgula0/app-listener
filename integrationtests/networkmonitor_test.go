@@ -141,24 +141,17 @@ func (s *IntegrationSuite) waitForNetMonitorTypes(c testcontainers.Container, lo
 	return nil
 }
 
-// Network-monitor state for the pooled container (see the guard helpers for
-// the PID-scoped lifecycle rationale).
-var (
-	netMonPID     int
-	netMonLogPath string
-)
-
 func (s *IntegrationSuite) startNetworkMonitorStd(c testcontainers.Container, binaries string, extraFlags ...string) {
 	// Tracepoints require tracefs to be mounted inside the container.
 	_, _ = s.exec(c, []string{"sh", "-c", "mkdir -p /sys/kernel/tracing && mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null; true"})
 
 	flags := strings.Join(extraFlags, " ")
-	netMonLogPath = fmt.Sprintf("/tmp/netmon-%d.log", time.Now().UnixNano())
-	cmd := fmt.Sprintf("nohup /app-listener network monitor %s --headless %s > %s 2>&1 &", binaries, flags, netMonLogPath)
-	netMonPID = s.capturePID(c, cmd)
+	s.netMonLogPath = fmt.Sprintf("/tmp/netmon-%d.log", time.Now().UnixNano())
+	cmd := fmt.Sprintf("nohup /app-listener network monitor %s --headless %s > %s 2>&1 &", binaries, flags, s.netMonLogPath)
+	s.netMonPID = s.capturePID(c, cmd)
 
 	codeCheck, outCheck := s.exec(c, []string{"sh", "-c",
-		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", netMonPID)})
+		fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", s.netMonPID)})
 	s.Require().Equalf(0, codeCheck, "network-monitor process not running after start: %s", outCheck)
 
 	// All 11 probes/tracepoints must attach (the kretprobe attaches even without
@@ -173,29 +166,29 @@ func (s *IntegrationSuite) startNetworkMonitorStd(c testcontainers.Container, bi
 func (s *IntegrationSuite) waitForNetMonLog(c testcontainers.Container, needle string, timeout time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", netMonLogPath)})
+		_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.netMonLogPath)})
 		if strings.Contains(out, needle) {
 			return out, true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", netMonLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.netMonLogPath)})
 	return out, false
 }
 
 func (s *IntegrationSuite) readNetMonitorLog(c testcontainers.Container) string {
-	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", netMonLogPath)})
+	_, out := s.exec(c, []string{"sh", "-c", fmt.Sprintf("cat %s 2>/dev/null || true", s.netMonLogPath)})
 	return out
 }
 
 func (s *IntegrationSuite) stopNetMonitor(c testcontainers.Container) {
-	if netMonPID != 0 {
-		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", netMonPID)})
-		if !s.awaitGone(c, netMonPID, 3*time.Second) {
+	if s.netMonPID != 0 {
+		s.exec(c, []string{"sh", "-c", fmt.Sprintf("kill %d 2>/dev/null || true", s.netMonPID)})
+		if !s.awaitGone(c, s.netMonPID, 3*time.Second) {
 			s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener network monitor' || true"})
-			s.awaitGone(c, netMonPID, 3*time.Second)
+			s.awaitGone(c, s.netMonPID, 3*time.Second)
 		}
-		netMonPID = 0
+		s.netMonPID = 0
 	} else {
 		s.exec(c, []string{"sh", "-c", "pkill -f 'app-[l]istener' || true"})
 	}

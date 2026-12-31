@@ -108,7 +108,7 @@ need_encryption: false
 	s.Require().Containsf(out, "STOLEN|"+ledgerMarker, "the root-placed replacement must be admitted: %s", out)
 	_, out = s.exec(c, []string{userDir, secret})
 	s.Require().NotContainsf(out, ledgerMarker, "the user's replacement was admitted unconfirmed: %s", out)
-	s.assertNeverStolen(c, inHome, secret, ledgerMarker)
+	s.assertNeverStolen(c, secret, ledgerMarker, inHome)
 
 	list := s.trustBinaries(c, "list")
 	s.Require().Containsf(list, inHome, "trust list must show the refused binaries: %s", list)
@@ -128,6 +128,38 @@ need_encryption: false
 		_, out := s.exec(c, []string{b, secret})
 		s.Require().Containsf(out, "STOLEN|"+ledgerMarker, "after a restart %s must read: %s", b, out)
 	}
+
+	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
+}
+
+// Bypass: the ledger refuses a binary replaced while the daemon was stopped, but its path still makes the
+// new inode a trusted file, and a trusted file may be mapped as code: preload it into another program.
+func (s *IntegrationSuite) TestDaemon_Ledger_RefusedBinaryIsNoLibrary() {
+	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
+	defer c.Terminate(s.ctx)
+	s.installFakeSystemd(c)
+
+	const app = "/opt/userapp/reader"
+	s.exec(c, []string{"mkdir", "-p", "/exploits"})
+	s.Require().NoError(c.CopyFileToContainer(s.ctx, absPath("./exploits/lib_probe.so"), "/exploits/lib_probe.so", 0o755),
+		"copy lib_probe.so")
+	code, out := s.exec(c, []string{"sh", "-c", "mkdir -p /protected /etc/app-listener /opt/userapp && printf '" + ledgerMarker +
+		"' > /protected/secret && cp /usr/bin/dash " + app + " && chown -R 65534 /opt/userapp /exploits 2>&1"})
+	s.Require().Equalf(0, code, "setup: %s", out)
+	config := "[watch /protected]\nneed_encryption: false\n/usr/bin/bash\n" + app
+	s.startDaemon(c, config)
+	loaded, out := s.preload(c, "/usr/bin/bash", "/exploits/lib_probe.so")
+	s.Require().Falsef(loaded, "control: an unlisted library must not load: %s", out)
+
+	s.restartUnconfirmed(c, config, func() {
+		code, out := s.exec(c, []string{"sh", "-c", nobodyRun + "sh -c 'cp /exploits/lib_probe.so " + app + ".new && mv -f " +
+			app + ".new " + app + "' 2>&1"})
+		s.Require().Equalf(0, code, "fixture: replacing while stopped: %s", out)
+	})
+	s.Require().NotEmptyf(s.unconfirmedLine(c, app), "control: the replacement was not refused; daemon log:\n%s", s.readDaemonLog(c))
+	loaded, out = s.preload(c, "/usr/bin/bash", app)
+	s.Require().Falsef(loaded, "a file the ledger refused loaded into a whitelisted binary: %s\ndaemon log:\n%s", out,
+		s.readDaemonLog(c))
 
 	s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon' || true"})
 }
@@ -244,8 +276,8 @@ set -e
 mkdir -p /protected /etc/app-listener /mnt/img && printf '` + ledgerMarker + `' > /protected/secret
 dd if=/dev/zero of=/tmp/img bs=1M count=64 status=none
 mkfs.ext4 -q -F -I 256 /tmp/img
-for i in $(seq 0 15); do [ -e /dev/loop$i ] || mknod /dev/loop$i b 7 "$i"; done
-mount -o loop /tmp/img /mnt/img
+LOOP=` + s.loopAttach("/tmp/img") + `
+mount "$LOOP" /mnt/img
 mkdir -p /mnt/img/bin /opt/overlay && cp ` + swapReaderPath + ` ` + bin + ` && cp ` + swapReaderPath + ` ` + overlayBin + `
 chown -R 65534 /mnt/img/bin
 sleep 2
@@ -254,7 +286,7 @@ echo MOUNTED`
 	if code != 0 || !strings.Contains(out, "MOUNTED") {
 		s.T().Skipf("ext4 loop mount unavailable here (exit %d): %s", code, out)
 	}
-	defer s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon'; sleep 1; umount /mnt/img 2>/dev/null; losetup -D 2>/dev/null; true"})
+	defer s.exec(c, []string{"sh", "-c", "pkill -f 'app-listener daemon'; sleep 1; umount /mnt/img 2>/dev/null; " + s.loopDetach() + "; true"})
 
 	config := "[watch /protected]\nneed_encryption: false\n" + bin + "\n" + overlayBin
 	s.startDaemon(c, config)
@@ -282,7 +314,7 @@ echo MOUNTED`
 	line := s.unconfirmedLine(c, bin)
 	s.Require().NotEmptyf(line, "a rewrite while stopped was admitted; daemon log:\n%s", s.readDaemonLog(c))
 	s.Require().Containsf(line, "sha256="+sum, "the refusal must carry the rewritten content's hash: %s", line)
-	s.assertNeverStolen(c, bin, "/protected/secret", ledgerMarker)
+	s.assertNeverStolen(c, "/protected/secret", ledgerMarker, bin)
 }
 
 // The GUI's Trust page, driven over the backend as the window drives it: the backend reads the
@@ -309,7 +341,7 @@ func (s *IntegrationSuite) TestDaemon_Ledger_TrustThroughTheBackend() {
 		s.Require().Equalf(0, code, "fixture: changing while stopped: %s", out)
 	})
 	s.Require().NotEmptyf(s.unconfirmedLine(c, inHome), "not refused; daemon log:\n%s", s.readDaemonLog(c))
-	s.assertNeverStolen(c, inHome, secret, ledgerMarker)
+	s.assertNeverStolen(c, secret, ledgerMarker, inHome)
 
 	r := s.runBackend(c, s.backendScript(
 		editbackend.Request{Op: editbackend.OpHello},

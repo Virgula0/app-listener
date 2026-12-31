@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
@@ -74,15 +75,17 @@ func TestRefuseRunning(t *testing.T) {
 		"never quiet": {[]procLook{{nil, 1}}, nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := map[uint32]int{}
-			err := refuseRunning(&fakeProc{looks: c.looks}, exes, 200*time.Millisecond,
-				func(pid uint32, _ string) error { got[pid]++; return nil })
-			if (err != nil) != c.fails {
-				t.Fatalf("err = %v", err)
-			}
-			if pids := slices.Sorted(maps.Keys(got)); !slices.Equal(pids, c.want) {
-				t.Errorf("refused %v, want %v", pids, c.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				got := map[uint32]int{}
+				err := refuseRunning(&fakeProc{looks: c.looks}, exes, 200*time.Millisecond,
+					func(pid uint32, _ string) error { got[pid]++; return nil })
+				if (err != nil) != c.fails {
+					t.Fatalf("err = %v", err)
+				}
+				if pids := slices.Sorted(maps.Keys(got)); !slices.Equal(pids, c.want) {
+					t.Errorf("refused %v, want %v", pids, c.want)
+				}
+			})
 		})
 	}
 	bad := errors.New("no")

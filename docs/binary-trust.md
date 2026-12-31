@@ -18,6 +18,11 @@ Binaries get replaced all the time (package upgrades, self-updating apps). The r
   confirm it with [`trust`](#trust).
 - A new root-owned match of the catalog's absolute patterns (`/opt/*/jbr/bin/java`) is admitted
   the same way.
+- A binary that was **missing when the daemon started or reloaded** (its directory was moved, a disk
+  was not mounted, it lies in a locked vault) stays denied when it is back until its files are protected
+  from other writers and its launch rules are loaded. That takes no reload, a few seconds after the first
+  denial and at most 30. A process started from it before is refused every protected file until you
+  restart it. In a container with its own process namespace, the binary waits until no such process runs.
 
 A process started before its binary was replaced keeps its access, through a reload too, without
 a gap: the reload's new guard holds the old binary's entry before it takes over the directory.
@@ -31,6 +36,11 @@ every guard, so none of them is left judging the update after its updater is gon
 is also kept for at least one 30 second prune cycle, and while a catalog refresh is pending or
 running (up to 5 minutes), so an app that deletes its old version right after writing the new one
 (Discord) still has its update judged against the updater that wrote it.
+
+A program somebody else holds open for writing when the daemon starts protecting it is blocked until
+they close it, and admitted again within 10 seconds if its content is what was approved (`is held open
+for writing by another process` in the journal). Otherwise it stays blocked, like any program
+[rewritten in place](guard.md#replaced-binaries).
 
 ## Binary ledger
 
@@ -154,11 +164,17 @@ A risky launch still runs, but the process (and its forks; an exec is judged afr
 - loses the binary's updater and writer rights: it can't replace the app's binaries or create a
   reserved name (a new version's binary, `settings.json`), and nothing it creates is admitted as
   updater-made (`op=PLANT` / `op=WRITEBLOCK`);
-- gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr.
+- gets nothing else below a whitelist-mode tree either: no `stat`, directory listing or xattr;
+- can't attach to or read the memory of a process that may hold protected content, not even a clean one of
+  the same program (`DAEMON DENIED  op=PTRACE ... caller=LAUNCH`). Its own crash reporter is refused too.
 
 Fix: start the app without that variable or flag. A process that mapped untrusted code before its
 binary was whitelisted is refused the same way (`op=PRELOADED`), and so is one started before a
 [catalog update](catalog.md#updating-the-catalog) gave its binary access.
+
+A launch counts as risky until it has been judged. When many programs start at once, the kernel can
+skip the check of one of them (seen since Linux 7.0). That process is refused the same way
+(`TRUST DENIED  op=UNJUDGED`), and starting the program again fixes it.
 
 A Bun app compiled with the default `bun build --compile` (and the `bun` CLI itself) also runs the
 `preload` of a `bunfig.toml` in the directory it starts in. The daemon reads each Bun binary's
@@ -171,7 +187,12 @@ updater that created the binary don't count: a self-updating app such as Steam s
 before the daemon admits it, and everything that process runs is code its updater chose. That new
 binary's launch is judged at exec too, before the daemon knows what runtime it is: by every
 runtime's rules above (so a flag only another runtime treats as risky marks it too), except the
-generic Electron app rule below.
+generic Electron app rule below, and by the launch rules of the program that created it.
+
+A process that ran a replaced binary before the daemon admitted the new file is refused the secrets until
+it is started again, if its launch could not be judged that way: a package manager's new file, started by a
+user before the daemon saw it. Processes of root pass, so a service its package restarts keeps working. The
+same goes for a process another program attached to, or whose memory it opened, before the admission.
 
 Generic Electron binaries that run an app named on the command line are covered by
 [`[electron_apps]`](config-reference.md#electron_apps).
@@ -371,6 +392,13 @@ admits live at a name matching a catalog pattern (`/opt/*/bin/idea`):
   makes one for its sandboxed processes), and so does a mount namespace root made (a system
   service's `PrivateTmp=`, `snap`). The Steam client and its helpers are exempt from the first
   case, by file name: they run in a container Steam builds itself.
+- Every whitelisted binary, started under a seccomp filter that can answer its system calls in the
+  kernel's place (`word=seccomp-filter`). A filter survives the exec, so its author could hand `ssh`
+  another file when it opens its configuration. Refused: a filter with a listener
+  (`SECCOMP_RET_USER_NOTIF`), one that makes a call succeed without running it
+  (`SECCOMP_RET_ERRNO` with errno 0, as `systemd-nspawn --suppress-sync=` installs), and one whose
+  verdict is computed (`BPF_RET|BPF_A`). Filters that only fail or kill calls (Docker, Flatpak,
+  `SystemCallFilter=`) pass, and so do those a program installs on itself.
 
 A rule's words match in order anywhere in the arguments, with anything between them, so a flag's
 value can't split them (`gh auth --hostname x token`). Add your own with

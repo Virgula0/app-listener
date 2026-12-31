@@ -103,6 +103,13 @@ static __noinline __u64 mc_tag_bits(struct task_struct *task, struct inode_key *
 	return tag << MC_TAG_SHIFT;
 }
 
+// mc_at keeps the mask in the code: clang drops one it can prove redundant, which a 6.5 verifier can't.
+static __always_inline long mc_at(long i)
+{
+	barrier_var(i);
+	return i & (MC_PATH_MAX - 1);
+}
+
 // mc_basename copies the last '/'-separated component of the string read into name (n: the read's
 // return, NUL included), NUL-padded. 0 when empty, too long, or the read may have been truncated.
 static __always_inline int mc_basename(const char *s, long n, char *name)
@@ -117,7 +124,7 @@ static __always_inline int mc_basename(const char *s, long n, char *name)
 			start = 0;
 			break;
 		}
-		if (s[idx & (MC_PATH_MAX - 1)] == '/') {
+		if (s[mc_at(idx)] == '/') {
 			start = idx + 1;
 			break;
 		}
@@ -126,7 +133,7 @@ static __always_inline int mc_basename(const char *s, long n, char *name)
 	if (start < 0 || blen <= 0 || blen >= MC_NAME)
 		return 0;
 	for (int k = 0; k < MC_NAME; k++)
-		name[k] = k < blen ? s[(start + k) & (MC_PATH_MAX - 1)] : 0;
+		name[k] = k < blen ? s[mc_at(start + k)] : 0;
 	return 1;
 }
 

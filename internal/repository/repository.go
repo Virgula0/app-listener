@@ -21,6 +21,10 @@ type GuardRepository interface {
 	// (protection live); runs after the resource is unlocked. Tolerant: vanished entries are
 	// skipped, a full map degrades coverage but isn't fatal.
 	PopulateInodes() error
+	// ClaimLockedTree gives every file of a still locked vault its row, so a descriptor on a name it no
+	// longer has can't read it once unlocked, and marks those taken out of it since the last stop. Call it
+	// right before the unlock; on an error, don't unlock.
+	ClaimLockedTree() error
 	// ResolvePendingBinaries retries whitelist entries deferred because their tree was locked at
 	// guard build. Call only after the resource is accessible (post-unlock, post-PopulateInodes).
 	// Resolved binaries join the running whitelist; still-unreadable ones stay deferred and logged
@@ -50,11 +54,7 @@ type GuardRepository interface {
 	// restart).
 	GrantSelfEditAccess() error
 	RevokeSelfEditAccess() error
-	// WithSelfVaultAccess widens this guard's self-access for the fscrypt file-vault's in-place
-	// unlock/lock (internal/fscrypt/filevault.go) for the duration of fn, then always restores the
-	// baseline. Only single-file resources need it (directory unlock/lock is pure keyring work).
-	// Distinct from GrantSelfEditAccess, the broader session-scoped grant for interactive edits.
-	WithSelfVaultAccess(fn func() error) error
+	VaultGuard
 	// WithSelfRuntimeAccess widens this read-only lib_dir guard's self-access for the daemon to
 	// commit a maintainer run there (internal/maintainer), for fn only. Refused while
 	// a live edit grant holds the self mask.
@@ -67,12 +67,11 @@ type GuardRepository interface {
 	PlanTemporaryGrant(bins []*guard.TempBinary, rule guard.TempRule) (guard.TemporaryGrant, error)
 	// SetEventTap streams every event this guard reads to fn (nil removes it); fn must not block.
 	SetEventTap(fn func(guard.GuardEvent))
-	// SnapshotTaintedPIDs returns the tgids marked tainted (holding guarded content in memory);
-	// RestoreTaintedPIDs re-stamps them into a fresh guard. Together they carry the memory-read
-	// taint across a reload: new guards start with empty maps, so without this a SIGHUP would drop
-	// process_vm_readv/ptrace protection for processes that already read a guarded file.
-	SnapshotTaintedPIDs() ([]uint32, error)
-	RestoreTaintedPIDs(pids []uint32) error
+	// AdoptTaint moves the memory-read taint of the guard this one replaces on a reload (its
+	// TaintSlot) to this guard: otherwise a SIGHUP would drop process_vm_readv/ptrace protection for
+	// processes that already read a guarded file.
+	TaintSlot() uint32
+	AdoptTaint(from uint32) error
 	// RootAnchor returns the watch root the guard is confined to and whether that inode still
 	// exists. Reload compares a kept resource's old and new anchors with it: a new root while the
 	// old one still exists means the path was re-pointed through an unguarded ancestor.

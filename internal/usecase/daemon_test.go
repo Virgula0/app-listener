@@ -95,6 +95,42 @@ func TestDaemonUseCaseWidensGuardSelfAccessForFileVaultResource(t *testing.T) {
 	}
 }
 
+// Between a guard's attach and the unlock a path can be given another file or directory: it stays locked.
+func TestDaemonUseCaseUnlocksOnlyWhatItsGuardHolds(t *testing.T) {
+	base := t.TempDir()
+	dir, file := filepath.Join(base, "ssh"), filepath.Join(base, "token")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{dir, file} {
+		vault, repo := newFakeVault(root), newFakeGuardRepo()
+		repo.holdsErr = errBoom
+		d, err := NewDaemonUseCase([]daemonconfig.Resource{resource(root)}, vault, []repository.GuardRepository{repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Start(); !errors.Is(err, errBoom) || !errors.Is(err, constants.ErrCriticalStartup) {
+			t.Errorf("%s: Start = %v, want the guard's refusal", root, err)
+		}
+		if len(vault.unlockCalls) != 0 {
+			t.Errorf("%s was unlocked", root)
+		}
+		d.Stop()
+	}
+
+	// No guard is on the root of a group: a file there is another vault.
+	group := resource(filepath.Join(file, "keys"))
+	group.EncryptionRoot = file
+	vault := newFakeVault(file)
+	uc := &daemonUseCase{vault: vault, resources: []daemonconfig.Resource{group}, guards: []repository.GuardRepository{newFakeGuardRepo()}}
+	if err := uc.unlockDir(file); err == nil || len(vault.unlockCalls) != 0 {
+		t.Errorf("a file at a group's root: %v, unlocked %v", err, vault.unlockCalls)
+	}
+}
+
 type fakeVault struct {
 	mu sync.Mutex
 
@@ -163,7 +199,18 @@ func (f *fakeVault) IsProvisioned(path string) (bool, error) {
 	return f.unlocked[path], nil
 }
 
-func (f *fakeVault) Unlock(path string) error {
+func (f *fakeVault) UnlockHeld(path string, g repository.VaultGuard) error {
+	if file, err := os.Open(path); err == nil { // most tests' paths don't exist
+		defer file.Close()
+		if err := g.HoldsRoot(file); err != nil {
+			return err
+		}
+		if info, err := file.Stat(); err == nil && info.Mode().IsRegular() { // as Vault does for its rewrite
+			if err := g.WithSelfVaultAccess(func() error { return nil }); err != nil {
+				return err
+			}
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -455,6 +502,30 @@ func TestDaemonUseCaseStartFailsBeforeAnyUnlock(t *testing.T) {
 	}
 }
 
+// A vault whose files can't all be claimed stays locked: at start, and when a reload adds it.
+func TestDaemonUseCaseUnclaimedVaultStaysLocked(t *testing.T) {
+	vault := newFakeVault("/a", "/b")
+	refusing := newFakeGuardRepo()
+	refusing.claimErr = errBoom
+	d, err := NewDaemonUseCase([]daemonconfig.Resource{resource("/a")}, vault, []repository.GuardRepository{refusing})
+	if err != nil {
+		t.Fatalf("NewDaemonUseCase: %v", err)
+	}
+	if err := d.Start(); !errors.Is(err, errBoom) || vault.unlocked["/a"] {
+		t.Fatalf("Start = %v, unlocked %v: want the claim's error and a locked vault", err, vault.unlocked["/a"])
+	}
+
+	old := newFakeGuardRepo()
+	d = startDaemon(t, vault, []daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{old})
+	if old.claims != 1 {
+		t.Fatalf("the start claimed the vault's files %d times, want once", old.claims)
+	}
+	err = d.Reload([]daemonconfig.Resource{resource("/a"), resource("/b")}, []repository.GuardRepository{newFakeGuardRepo(), refusing})
+	if !errors.Is(err, errBoom) || vault.unlocked["/b"] {
+		t.Fatalf("Reload = %v, unlocked %v: want the claim's error and a locked vault", err, vault.unlocked["/b"])
+	}
+}
+
 func TestDaemonUseCaseStartGuardFailure(t *testing.T) {
 	vault := newFakeVault("/vault")
 	repo := newFakeGuardRepo()
@@ -625,6 +696,7 @@ func TestDaemonUseCaseStopNotEncryptedDoesNotBlockForever(t *testing.T) {
 }
 
 func TestDaemonUseCaseStopBlocksUntilAllLocked(t *testing.T) {
+	t.Parallel()
 	vault := newFakeVault("/vault")
 	// A process holds files open in the vault for an unbounded time: every
 	// Lock returns ErrKeyBusy until the test "closes" the files.
@@ -1243,6 +1315,7 @@ func TestDaemonUseCaseReloadRollbackOrderLocksWhileGuarded(t *testing.T) {
 // still-unlocked resource) and must be retired by the daemon's Stop, so an
 // unlocked-and-unguarded state is unreachable.
 func TestDaemonUseCaseReloadRollbackBusyPinKeepsGuardsAttached(t *testing.T) {
+	t.Parallel()
 	vault := newFakeVault("/a", "/b")
 	old := newFakeGuardRepo()
 	d := startDaemon(t, vault, []daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{old})
@@ -1299,6 +1372,7 @@ func TestDaemonUseCaseReloadRollbackBusyPinKeepsGuardsAttached(t *testing.T) {
 // rollbackReload must treat repository.ErrNotEncrypted like a stuck busy key: the new guard stays
 // attached (orphaned), denying access, or the resource ends up both unencrypted AND unguarded.
 func TestDaemonUseCaseReloadRollbackNotEncryptedKeepsGuardsAttached(t *testing.T) {
+	t.Parallel()
 	vault := newFakeVault("/a", "/b")
 	old := newFakeGuardRepo()
 	d := startDaemon(t, vault, []daemonconfig.Resource{resource("/a")}, []repository.GuardRepository{old})
@@ -1508,6 +1582,7 @@ func slicesClone(in [][]string) [][]string { return append([][]string(nil), in..
 // A lockdown blocked by open files names the processes holding them, in the log and to the
 // reporter, and reports Done only once the vault locked: never before the guard could detach.
 func TestDaemonUseCaseStopNamesWhatHoldsAVault(t *testing.T) {
+	t.Parallel()
 	hook := logtest.NewGlobal()
 	defer hook.Reset()
 	vault := newFakeVault("/vault")
@@ -1588,5 +1663,32 @@ func TestDaemonStopReleasesHoldsBeforeLocking(t *testing.T) {
 	}
 	if locksAtRelease != before {
 		t.Errorf("%d Lock call(s) ran before the release", locksAtRelease-before)
+	}
+}
+
+// Without the list of what a vault holds the next start can't tell what was taken out: the guards stay.
+func TestDaemonStopKeepsGuardsWhenTheListFails(t *testing.T) {
+	for _, listErr := range []error{errors.New("too deep"), nil} {
+		repo := newFakeGuardRepo()
+		vault := newFakeVault("/v")
+		lockedFirst := false
+		d, err := NewDaemonUseCase([]daemonconfig.Resource{{Path: "/v", NeedEncryption: true}}, vault,
+			[]repository.GuardRepository{repo}, WithBeforeDetach(func([]string) error {
+				lockedFirst = !vault.unlocked["/v"]
+				return listErr
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Start(); err != nil {
+			t.Fatal(err)
+		}
+		d.Stop()
+		if !lockedFirst {
+			t.Error("the vault must be locked before its list is made")
+		}
+		if repo.stopped != (listErr == nil) {
+			t.Errorf("list error %v: guard stopped = %v", listErr, repo.stopped)
+		}
 	}
 }

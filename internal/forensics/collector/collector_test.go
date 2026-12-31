@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -477,34 +478,36 @@ func TestCollector_PartialNetAttachDegrades(t *testing.T) {
 // The probes' ring-buffer losses land in Segment.Drops: each count once, however often it is read.
 // The seal logs them by source.
 func TestCollector_KernelDropsNoted(t *testing.T) {
-	files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent),
-		stopped: make(chan struct{})}
-	files.drops.Store(35)
-	files.lineDrop.Store(5)
-	hook := logtest.NewGlobal()
-	defer hook.Reset()
-	c, _, _ := newTestCollector(t, &fakeEngines{files: files}, nil)
-	ctx := context.Background()
-	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(3 * flushEvery)
-	files.drops.Add(2)
-	seg, err := c.Stop(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if seg.Drops != 45 {
-		t.Fatalf("drops %d, want 42 from the monitor + 3 from the network probes", seg.Drops)
-	}
-	want := fmt.Sprintf("forensics: segment %d: dropped before storage: 37 file monitor ring buffer, "+
-		"5 lineage ring buffer, 3 network ring buffer", seg.ID)
-	for _, e := range hook.AllEntries() {
-		if e.Message == want {
-			return
+	synctest.Test(t, func(t *testing.T) {
+		files := &fakeFiles{files: make(chan ebpf.FileEvent), lineage: make(chan ebpf.LineageEvent),
+			stopped: make(chan struct{})}
+		files.drops.Store(35)
+		files.lineDrop.Store(5)
+		hook := logtest.NewGlobal()
+		defer hook.Reset()
+		c, _, _ := newTestCollector(t, &fakeEngines{files: files}, nil)
+		ctx := context.Background()
+		if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+			t.Fatal(err)
 		}
-	}
-	t.Fatalf("no %q in the log: %v", want, hook.AllEntries())
+		time.Sleep(3 * flushEvery)
+		files.drops.Add(2)
+		seg, err := c.Stop(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seg.Drops != 45 {
+			t.Fatalf("drops %d, want 42 from the monitor + 3 from the network probes", seg.Drops)
+		}
+		want := fmt.Sprintf("forensics: segment %d: dropped before storage: 37 file monitor ring buffer, "+
+			"5 lineage ring buffer, 3 network ring buffer", seg.ID)
+		for _, e := range hook.AllEntries() {
+			if e.Message == want {
+				return
+			}
+		}
+		t.Fatalf("no %q in the log: %v", want, hook.AllEntries())
+	})
 }
 
 // A denial without an exe is named by the process's exec, seen by the lineage probes.

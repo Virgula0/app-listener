@@ -477,7 +477,7 @@ func TestRestoreBackupWorksOnFileVaultCiphertext(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.lockFileInPlace(path); err != nil {
+	if err := v.Lock(path, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -546,7 +546,7 @@ func TestCopyXattrsPreservesUserAttributes(t *testing.T) {
 		t.Skipf("user xattrs unsupported here: %v", err)
 	}
 
-	if err := copyXattrs(src, dst); err != nil {
+	if err := entryXattrs.copy(src, dst); err != nil {
 		t.Fatalf("copyXattrs: %v", err)
 	}
 	size, err := unix.Lgetxattr(dst, name, nil)

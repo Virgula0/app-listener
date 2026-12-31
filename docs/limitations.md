@@ -283,6 +283,14 @@ least-privilege hint.
 
 - Processes started before a guard are judged once from `/proc`; code injected into them earlier
   can't be seen. Restart whitelisted apps after starting `network guard -w`.
+- A whitelisted program that already ran under a debugger when a guard started, or when it was
+  whitelisted, is refused every protected file until restarted, unless the debugger is whitelisted too.
+  So is one a [perf event](daemon.md#perf-events) already watched.
+- A file opened by handle (`open_by_handle_at`, root only) while nothing of its path is cached can't be
+  placed in or out of a guarded tree. On a filesystem that holds one it is refused to every program not
+  whitelisted everywhere, so handle-based tools (userspace NFS servers, `xfsdump`, CRIU) may fail there. Reading its metadata works.
+- A CPU-wide perf event opened before a guard started keeps sampling. It needs `CAP_PERFMON` or
+  `kernel.perf_event_paranoid` below 1.
 - Multicall applets started before a guard have no attested applet and are denied until they exec
   again ([details](binary-trust.md#multicall-binaries)).
 - A process started before its binary was replaced keeps its access.

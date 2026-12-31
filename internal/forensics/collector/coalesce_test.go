@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Virgula0/app-listener/internal/forensics"
@@ -129,34 +130,36 @@ func TestCoalesce_CountSaturates(t *testing.T) {
 
 // A run open when the baseline ends is written to the baseline segment, not the next one.
 func TestCoalesce_FlushedBeforeRotation(t *testing.T) {
-	c, st, g := newTestCollector(t, noEngines(), nil)
-	ctx := context.Background()
-	if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	tap := g.tap()
-	for range 5 {
+	synctest.Test(t, func(t *testing.T) {
+		c, st, g := newTestCollector(t, noEngines(), nil)
+		ctx := context.Background()
+		if _, _, err := c.Start(ctx, store.DatasetConfig{Name: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		tap := g.tap()
+		for range 5 {
+			tap(statEvent(42))
+		}
+		time.Sleep(2 * flushEvery) // queued, but the run is younger than coalesceAge
+		if _, _, _, err := c.BaselineStop(ctx); err != nil {
+			t.Fatal(err)
+		}
 		tap(statEvent(42))
-	}
-	time.Sleep(2 * flushEvery) // queued, but the run is younger than coalesceAge
-	if _, _, _, err := c.BaselineStop(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tap(statEvent(42))
-	seg, err := c.Stop(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	segs, err := st.Segments(ctx, seg.Dataset)
-	if err != nil || len(segs) != 2 {
-		t.Fatalf("segments %+v, %v", segs, err)
-	}
-	if n := eventsIn(t, st, &segs[0]); n != 5 || segs[0].Rows != 1 {
-		t.Fatalf("baseline: %d events in %d rows, want 5 in 1", n, segs[0].Rows)
-	}
-	if n := eventsIn(t, st, &segs[1]); n != 1 {
-		t.Fatalf("detection: %d events, want 1", n)
-	}
+		seg, err := c.Stop(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		segs, err := st.Segments(ctx, seg.Dataset)
+		if err != nil || len(segs) != 2 {
+			t.Fatalf("segments %+v, %v", segs, err)
+		}
+		if n := eventsIn(t, st, &segs[0]); n != 5 || segs[0].Rows != 1 {
+			t.Fatalf("baseline: %d events in %d rows, want 5 in 1", n, segs[0].Rows)
+		}
+		if n := eventsIn(t, st, &segs[1]); n != 1 {
+			t.Fatalf("detection: %d events, want 1", n)
+		}
+	})
 }
 
 // One splice(2) reports two nested READs (__do_splice, do_splice): they are never merged, so

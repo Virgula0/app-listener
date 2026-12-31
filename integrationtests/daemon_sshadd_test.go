@@ -17,9 +17,7 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 	c := s.startContainer("ubuntu:latest", "linux/amd64", true, amd64Bin)
 	defer c.Terminate(s.ctx)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v sshd >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends openssh-client " +
-		"openssh-server >/dev/null)"})
+	code, out := s.aptInstall(c, "sshd", "openssh-client", "openssh-server")
 	if code != 0 {
 		s.T().Skipf("openssh unavailable: %s", out)
 	}
@@ -245,9 +243,8 @@ func (s *IntegrationSuite) TestDaemon_SSHKeyDisclosure() {
 // dialing that path must reach only a guarded agent: the path string proves nothing.
 func (s *IntegrationSuite) sshAgentPathMounts(c testcontainers.Container, asUser func(string) (int, string),
 	agentSock, sshTo string) {
-	s.exec(c, []string{"sh", "-c", "command -v bindfs >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive " +
-		"timeout 300 apt-get install -y -qq --no-install-recommends bindfs fuse3 >/dev/null 2>&1; " +
-		"test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
+	s.aptInstall(c, "bindfs", "bindfs", "fuse3")
+	s.exec(c, []string{"sh", "-c", "test -e /dev/fuse || mknod -m 666 /dev/fuse c 10 229"})
 	login := " \"$(id -nu)\"@127.0.0.1 true 2>&1"
 	await := "for i in $(seq 50); do grep -q listening /tmp/fm.log && break; sleep 0.1; done; "
 	ran := 0
@@ -311,9 +308,7 @@ func (s *IntegrationSuite) TestDaemon_SSHConfigInjection() {
 	defer c.Terminate(s.ctx)
 	s.installFakeSystemd(c)
 
-	code, out := s.exec(c, []string{"sh", "-c", "command -v ssh >/dev/null 2>&1 || (timeout 120 apt-get update -qq && " +
-		"DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq --no-install-recommends openssh-client " +
-		">/dev/null)"})
+	code, out := s.aptInstall(c, "ssh", "openssh-client")
 	if code != 0 {
 		s.T().Skipf("openssh unavailable: %s", out)
 	}
