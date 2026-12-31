@@ -1,8 +1,6 @@
 package repository
 
 import (
-	"os"
-
 	"github.com/Virgula0/app-listener/internal/guard"
 	ebpf "github.com/Virgula0/app-listener/internal/infrastructure"
 	"github.com/Virgula0/app-listener/internal/networkguard"
@@ -56,14 +54,7 @@ type GuardRepository interface {
 	// restart).
 	GrantSelfEditAccess() error
 	RevokeSelfEditAccess() error
-	// HoldsRoot refuses a file or directory other than the root this guard was attached to: for
-	// Vault.UnlockHeld.
-	HoldsRoot(f *os.File) error
-	// WithSelfVaultAccess widens this guard's self-access for the fscrypt file-vault's in-place
-	// unlock/lock (internal/fscrypt/filevault.go) for the duration of fn, then always restores the
-	// baseline. Only single-file resources need it (directory unlock/lock is pure keyring work).
-	// Distinct from GrantSelfEditAccess, the broader session-scoped grant for interactive edits.
-	WithSelfVaultAccess(fn func() error) error
+	VaultGuard
 	// WithSelfRuntimeAccess widens this read-only lib_dir guard's self-access for the daemon to
 	// commit a maintainer run there (internal/maintainer), for fn only. Refused while
 	// a live edit grant holds the self mask.

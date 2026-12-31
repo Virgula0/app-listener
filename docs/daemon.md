@@ -250,6 +250,11 @@ start the version that crashed.
 A vault is unlocked only if its path still names the file or directory its guard was attached to. If
 something else was put there in between, the vault stays locked and the start is refused.
 
+A single-file vault (such as Steam's login files) is decrypted in place. If another process may still have the
+locked file open or mapped from before the guard was attached, the daemon first puts a copy of the locked file, with
+the same owner, mode and extended attributes, in its place and decrypts that one: the older mapping keeps
+showing the encrypted content. The file's inode number changes then.
+
 A clean stop (`systemctl stop` or `restart`, `update`, the GUI's Daemon page) keeps the
 [runtime sections](#runtime-sections-at-login) guarded: their pins stay, while every other tree's guard
 detaches as before. Otherwise a program could, while the daemon is down, remove an agent's socket

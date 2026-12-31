@@ -531,14 +531,14 @@ func newBoundedKeyFn(masterKey []byte) actions.KeyFunc {
 // unlocked/plaintext. For a vault no guard is on; else UnlockHeld.
 func (v *Vault) Unlock(path string) error { return v.unlock(path, nil) }
 
-// UnlockHeld is Unlock for a guarded vault: held (guard.Guard.HoldsRoot) gets what path names now, opened, and an
-// error leaves it locked. The guard is on an inode, and until the unlock its owner may put another there: a copy
-// of a file vault would be unsealed with no guard on it.
-func (v *Vault) UnlockHeld(path string, held func(*os.File) error) error { return v.unlock(path, held) }
+// UnlockHeld is Unlock for a guarded vault: what path names now stays locked unless g holds it. The guard is on an
+// inode, and until the unlock its owner may put another there: a copy of a file vault would be unsealed with no
+// guard on it.
+func (v *Vault) UnlockHeld(path string, g repository.VaultGuard) error { return v.unlock(path, g) }
 
-func (v *Vault) unlock(path string, held func(*os.File) error) error {
+func (v *Vault) unlock(path string, g repository.VaultGuard) error {
 	if isRegularFileTarget(path) {
-		return v.unlockFile(path, held)
+		return v.unlockFile(path, g)
 	}
 	fsctx, err := actions.NewContextFromPath(path, nil)
 	if err != nil {
@@ -549,7 +549,7 @@ func (v *Vault) unlock(path string, held func(*os.File) error) error {
 		if !isLockedRegularFileErr(err) {
 			return fmt.Errorf("get policy for %s: %w", path, err)
 		}
-		if held != nil {
+		if g != nil {
 			return fmt.Errorf("unlock %s: a locked file was put there", path) // it can't be opened to judge it
 		}
 		// Locked file: unopenable, so fall back to provisionLockedFile.
@@ -561,7 +561,7 @@ func (v *Vault) unlock(path string, held func(*os.File) error) error {
 		}
 		return nil
 	}
-	if err = v.rememberDir(path, policy, held); err != nil {
+	if err = v.rememberDir(path, policy, g); err != nil {
 		return fmt.Errorf("unlock %s: %w", path, err)
 	}
 	if policy.IsProvisionedByTargetUser() {

@@ -9,9 +9,10 @@
 //
 // The per-boot unlock/lock cycle (unlockFileInPlace/lockFileInPlace) transforms content on the SAME
 // inode, never via rename: that is what prevents a TOCTOU regression on the guard (see their docs).
-// The same rule covers the crash-recovery sidecar (fileVaultRecoverSuffix): only ever rewritten in
-// place on its existing inode, never created/renamed/removed once a guard could be watching, and it
-// holds a sealed record, not plaintext.
+// The one exception is a sealed file that someone may have mapped before its guard was attached: a fresh
+// inode takes its place first, still sealed and under the guard (vaultcopy.go).
+// The crash-recovery sidecar (fileVaultRecoverSuffix) is rewritten in place too, and holds a sealed
+// record, not plaintext.
 package fscrypt
 
 import (
@@ -21,11 +22,15 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Virgula0/app-listener/internal/repository"
+	"github.com/Virgula0/app-listener/internal/safeio"
 )
 
 // readMasterKey is the seam for reading the master key; a package var only so tests can supply a
@@ -34,12 +39,10 @@ var readMasterKey = readKey
 
 // fileVaultRecoverSuffix names the crash-recovery sidecar written before every in-place transform.
 //
-// It is inside the guard's scope: a single-file watch root's guard also denies create/rename/delete
-// of anything beside it in the PARENT directory (the rename-over-watchroot defense;
-// guard_path_rename's destination-parent check in guard.bpf.c), so a create-temp-then-rename for
-// the sidecar is denied once the guard is live. So this package only rewrites the sidecar's
-// EXISTING inode in place (EnsureRecoverySidecarPlaceholder, stageRecovery, clearRecovery). Empty
-// sidecar = nothing to recover.
+// No guard covers it: a single-file watch root's guard is on that file, not on the names beside it, so
+// whoever owns the directory can replace the sidecar at any time. It is judged as opened (openSole),
+// never by its name, and what it holds is trusted only as far as the AEAD goes. Rewritten in place
+// (EnsureRecoverySidecarPlaceholder, stageRecovery, clearRecovery). Empty sidecar = nothing to recover.
 //
 // The staged content is sealed under the master key, never raw plaintext: a sidecar left by a crash
 // survives a reboot (which drops every BPF-LSM pin), so it must be useless on its own.
@@ -47,48 +50,42 @@ const fileVaultRecoverSuffix = ".app_listener.recover"
 
 func fileVaultRecoverPath(path string) string { return path + fileVaultRecoverSuffix }
 
-// rejectSidecarSymlink Lstats sidecar and errors if it is a symlink. The sidecar is only ever a
-// plain file this package created, and every entry point (EnsureRecoverySidecarPlaceholder,
-// writeSidecarInPlace, recoverFileInPlace) calls this FIRST: a symlink swapped in by whoever
-// controls the parent directory while no guard is attached (e.g. between install and first daemon
-// start) must not be followed into an arbitrary root-writable file. Missing is not an error
-// (callers handle it).
-func rejectSidecarSymlink(sidecar string) error {
-	info, err := os.Lstat(sidecar)
+// openSole opens the regular file at path, refusing a symlink, a fifo and a file with a second name: root is about
+// to read or write it in a directory its user owns, and could be led to any other file. Judged on the descriptor, as
+// the name can change at any time. Never pass O_TRUNC: it would come before the check.
+func openSole(path string, flags int) (*os.File, error) {
+	f, err := safeio.OpenRegularNoFollow(path, flags|unix.O_NONBLOCK, 0)
+	if errors.Is(err, unix.ELOOP) {
+		return nil, fmt.Errorf("refusing %s: it is a symbolic link", path)
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("checking %s: %w", sidecar, err)
+		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing recovery sidecar %s: it is a symbolic link", sidecar)
+	var st unix.Stat_t
+	if err = unix.Fstat(int(f.Fd()), &st); err == nil && st.Nlink > 1 {
+		err = fmt.Errorf("refusing %s: the file has %d hard links", path, st.Nlink)
 	}
-	return nil
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // EnsureRecoverySidecarPlaceholder creates path's (empty) recovery sidecar if missing. Must run
-// BEFORE path's guard attaches (see fileVaultRecoverSuffix); same reason and timing as
-// selfguards.go's ensureHashFilePlaceholder. No-op for anything not currently a regular file.
+// BEFORE path's guard attaches: another section's may be on the directory. No-op for anything not
+// currently a regular file.
 func EnsureRecoverySidecarPlaceholder(path string) error {
 	if !isRegularFileTarget(path) {
 		return nil
 	}
 	sidecar := fileVaultRecoverPath(path)
-	if err := rejectSidecarSymlink(sidecar); err != nil {
-		return err
+	f, err := openSole(sidecar, os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		f, err = os.OpenFile(sidecar, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	}
-	if _, err := os.Lstat(sidecar); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("checking %s: %w", sidecar, err)
-	}
-	f, err := os.OpenFile(sidecar, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		if os.IsExist(err) {
-			return nil
-		}
-		return fmt.Errorf("creating %s: %w", sidecar, err)
+		return fmt.Errorf("recovery sidecar: %w", err)
 	}
 	return f.Close()
 }
@@ -214,14 +211,10 @@ func transformFileInPlace(path string, newContent []byte) error {
 }
 
 // writeSidecarInPlace rewrites sidecar with content (may be empty) on its EXISTING inode (open,
-// truncate, write, fsync; never rename). The O_CREATE branch is a bootstrap fallback for when
-// EnsureRecoverySidecarPlaceholder hasn't run (the install-time pass runs before any guard exists);
-// once a guard watches path the sidecar always exists, so the open-existing branch is taken.
+// truncate, write, fsync; never rename). It is created only if EnsureRecoverySidecarPlaceholder
+// hasn't run (install time) or someone removed it.
 func writeSidecarInPlace(sidecar string, content []byte) error {
-	if err := rejectSidecarSymlink(sidecar); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(sidecar, os.O_RDWR, 0o600)
+	f, err := openSole(sidecar, os.O_RDWR)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("opening %s: %w", sidecar, err)
@@ -268,23 +261,16 @@ func clearRecovery(path string) error {
 }
 
 // openVaultFile opens the file vault at path for a transform: everything then goes through the returned file
-// (procFD), so one put at path meanwhile is never the one unsealed or written. held, unless nil, judges it first.
-func openVaultFile(path string, held func(*os.File) error) (*os.File, error) {
+// (procFD), so one put at path meanwhile is never the one unsealed or written. g, unless nil, must hold it.
+func openVaultFile(path string, g repository.VaultGuard) (*os.File, error) {
 	if err := classifyRegularFileTarget(path); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
+	f, err := openSole(path, os.O_RDONLY)
+	if err != nil || g == nil {
+		return f, err
 	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", path)
-	}
-	if err == nil && held != nil {
-		err = held(f)
-	}
-	if err != nil {
+	if err := g.HoldsRoot(f); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -295,15 +281,16 @@ func openVaultFile(path string, held func(*os.File) error) (*os.File, error) {
 // pending false: nothing to recover (empty, or missing, which shouldn't happen once a guard exists). Needs the master
 // key like a normal unlock: the sidecar is sealed. The caller wipes it.
 func readRecovery(path string) (backup []byte, pending bool, err error) {
-	sidecar := fileVaultRecoverPath(path)
-	if linkErr := rejectSidecarSymlink(sidecar); linkErr != nil {
-		return nil, false, linkErr
+	f, err := openSole(fileVaultRecoverPath(path), os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
 	}
-	sealed, err := os.ReadFile(sidecar)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
+		return nil, false, fmt.Errorf("recovery sidecar: %w", err)
+	}
+	defer f.Close()
+	sealed, err := io.ReadAll(f)
+	if err != nil {
 		return nil, false, fmt.Errorf("reading recovery sidecar for %s: %w", path, err)
 	}
 	if len(sealed) == 0 {

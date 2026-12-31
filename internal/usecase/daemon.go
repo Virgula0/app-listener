@@ -338,7 +338,7 @@ func partitionEncryptionRoots(roots []string) (dirs, files []string) {
 	return dirs, files
 }
 
-// vaultOpForGuard runs a Vault.Unlock/Lock on root, widening g's self-access
+// vaultOpForGuard runs a Vault.Lock on root, widening g's self-access
 // (guard.WithSelfVaultAccess) only when root is a file-vault (directory roots touch only the
 // keyring, so run unwidened). g may be nil (no guard for root): op still runs so the real (denied)
 // error surfaces instead of a silent skip.
@@ -384,7 +384,7 @@ func (d *daemonUseCase) verifyEncryptionStates() error {
 // unlockDir unlocks the vault at root once its guard knows every file in it. A section inside a vault was
 // resolved after unlockPendingGroupRoots did the same.
 func (d *daemonUseCase) unlockDir(root string) error {
-	held := onlyDir
+	var g repository.VaultGuard = onlyDir{}
 	for i := range d.resources {
 		if d.resources[i].Path != root {
 			continue
@@ -392,14 +392,22 @@ func (d *daemonUseCase) unlockDir(root string) error {
 		if err := d.guards[i].ClaimLockedTree(); err != nil {
 			return err
 		}
-		held = d.guards[i].HoldsRoot
+		g = d.guards[i]
 	}
-	return d.vault.UnlockHeld(root, held)
+	return d.vault.UnlockHeld(root, g)
 }
 
-// onlyDir is UnlockHeld's check for the root of sections inside a vault: none guards the root itself, and it is no
+// onlyDir stands in for the guard on the root of sections inside a vault: none guards the root itself, and it is no
 // file vault, whose content would be unsealed with no guard on it.
-func onlyDir(f *os.File) error {
+type onlyDir struct{}
+
+var errNoFileGuard = errors.New("no guard is on the file")
+
+func (onlyDir) WithSelfVaultAccess(func() error) error { return errNoFileGuard }
+
+func (onlyDir) ReplaceRoot(func() error) error { return errNoFileGuard }
+
+func (onlyDir) HoldsRoot(f *os.File) error {
 	if info, err := f.Stat(); err != nil || !info.IsDir() {
 		return errors.Join(fmt.Errorf("%s is no longer a directory", f.Name()), err)
 	}
@@ -410,7 +418,7 @@ func onlyDir(f *os.File) error {
 func (d *daemonUseCase) unlockFile(root string) error {
 	for i := range d.resources {
 		if encryptionRootOf(&d.resources[i]) == root {
-			return vaultOpForGuard(d.guards[i], root, func() error { return d.vault.UnlockHeld(root, d.guards[i].HoldsRoot) })
+			return d.vault.UnlockHeld(root, d.guards[i])
 		}
 	}
 	return fmt.Errorf("no guard holds %s", root)
@@ -425,8 +433,8 @@ func (d *daemonUseCase) startGuards() error {
 	// Directories and file-vault files unlock in two passes (partitionEncryptionRoots); guards for
 	// BOTH kinds are already attached, so there is no unlocked-and-unprotected window. Within a
 	// pass, unlocks are independent and concurrent (unlockRoots). A file root's self access is
-	// widened only for the call itself (unlockFile -> guard.WithSelfVaultAccess), since the
-	// in-place unlock rewrites the file's bytes, beyond the baseline open/read/stat mask.
+	// widened only for the rewrite itself (UnlockHeld -> guard.WithSelfVaultAccess), which is
+	// beyond the baseline open/read/stat mask.
 	//
 	// An Unlock failure means the key/policy pairing is wrong (missing key, wrong key, unsupported
 	// fs) and fails identically on every restart: the same "administrator action required" class as
@@ -780,11 +788,11 @@ func (d *daemonUseCase) prepareAddedResource(r *daemonconfig.Resource, g reposit
 	if err := g.ClaimLockedTree(); err != nil {
 		return fmt.Errorf("reload: unlocking %s: %w", root, err)
 	}
-	held := g.HoldsRoot
+	var on repository.VaultGuard = g
 	if root != r.Path {
-		held = onlyDir
+		on = onlyDir{}
 	}
-	if err := vaultOpForGuard(g, root, func() error { return d.vault.UnlockHeld(root, held) }); err != nil {
+	if err := d.vault.UnlockHeld(root, on); err != nil {
 		return fmt.Errorf("reload: unlocking %s: %w", root, err)
 	}
 	*unlocked = append(*unlocked, root)

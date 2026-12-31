@@ -1137,6 +1137,19 @@ func (g *Guard) WithSelfVaultAccess(fn func() error) error {
 	return g.withSelfMask(vaultAccessEvents, "vault", false, fn)
 }
 
+// replaceRootEvents: rename a file over the root, then give it the old one's owner, mode and xattrs.
+var replaceRootEvents = []ebpf.EventType{ebpf.EventOpen, ebpf.EventRead, ebpf.EventStat, ebpf.EventRename, ebpf.EventAttr}
+
+// ReplaceRoot runs replace, which renames a file over this single-file guard's root, and re-anchors on that file. It
+// is guarded from the rename on (succeed_root in guard.bpf.c). The caller checks with HoldsRoot that the guard
+// followed: a path re-pointed through an unguarded ancestor keeps the old anchor.
+func (g *Guard) ReplaceRoot(replace func() error) error {
+	if err := g.withSelfMask(replaceRootEvents, "root replacement", true, replace); err != nil {
+		return err
+	}
+	return g.sweepTree()
+}
+
 // runtimeAccessEvents lets the daemon commit a maintainer run into a read-only lib_dir
 // (internal/maintainer): editGrantEvents plus the symlinks it creates.
 var runtimeAccessEvents = append(append([]ebpf.EventType(nil), editGrantEvents...), ebpf.EventSymlink)

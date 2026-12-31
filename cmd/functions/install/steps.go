@@ -485,11 +485,9 @@ func vaultScan(vault *fscrypt.Vault, live bool) inst.SectionScan {
 // confirmed locked (lockVaultFully).
 //
 // A single-file resource (userspace file vault) is transformed IN PLACE (the unlock truncates and
-// rewrites its own bytes), which the read-only self mask denies. As in the daemon
-// (vaultOpForGuard), write is granted only for the vault call via WithSelfVaultAccess, and the
-// recovery sidecar is pre-staged before the guard attaches (creating it beside a guarded file is
-// denied once live). Without both, `install catalog refresh` failed with "truncate ...:
-// operation not permitted" on file-vault sections (e.g. Steam's registry.vdf).
+// rewrites its own bytes), which the read-only self mask denies: UnlockHeld widens it for the
+// rewrite only (WithSelfVaultAccess). The recovery sidecar is pre-staged as in the daemon
+// (ensureRecoverySidecar).
 func unlockUnderGuard(vault *fscrypt.Vault, path string) (*guard.Guard, error) {
 	self, err := ebpf.ComputeBinaryEntry("/proc/self/exe")
 	if err != nil {
@@ -512,7 +510,7 @@ func unlockUnderGuard(vault *fscrypt.Vault, path string) (*guard.Guard, error) {
 	}
 	unlockErr := ephemeral.ClaimLockedTree()
 	if unlockErr == nil {
-		unlockErr = vaultOpUnderGuard(ephemeral, path, func() error { return vault.UnlockHeld(path, ephemeral.HoldsRoot) })
+		unlockErr = vault.UnlockHeld(path, ephemeral)
 	}
 	if unlockErr != nil {
 		ephemeral.Stop()
@@ -535,7 +533,7 @@ func vaultHistory(root string) (left, held []ebpf.InodeGen, err error) {
 	return left, held, err
 }
 
-// vaultOpUnderGuard runs a vault Unlock/Lock on path, widening g's self mask to write only for a
+// vaultOpUnderGuard runs a vault Lock on path, widening g's self mask to write only for a
 // file vault (a directory's lifecycle is pure keyring work). g may be nil: op still runs so a
 // denial surfaces as an error, not a silent skip.
 func vaultOpUnderGuard(g *guard.Guard, path string, op func() error) error {

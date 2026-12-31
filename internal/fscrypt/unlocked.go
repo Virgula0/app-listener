@@ -65,14 +65,14 @@ func (v *Vault) remember(path string, u *unlockedVault) error {
 	return nil
 }
 
-func (v *Vault) rememberDir(path string, policy *actions.Policy, held func(*os.File) error) error {
+func (v *Vault) rememberDir(path string, policy *actions.Policy, g repository.VaultGuard) error {
 	d, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	if held != nil {
-		if refusal := held(d); refusal != nil {
+	if g != nil {
+		if refusal := g.HoldsRoot(d); refusal != nil {
 			return refusal
 		}
 	}
@@ -91,13 +91,13 @@ func (v *Vault) rememberDir(path string, policy *actions.Policy, held func(*os.F
 }
 
 // unlockFile unlocks the file vault at path. A file needs no policy, so its directory is what stays the same.
-func (v *Vault) unlockFile(path string, held func(*os.File) error) error {
+func (v *Vault) unlockFile(path string, g repository.VaultGuard) error {
 	parent, err := os.OpenFile(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
 	u := &unlockedVault{parent: parent, name: filepath.Base(path)}
-	f, err := openVaultFile(u.file(), held)
+	f, err := openVaultFile(u.file(), g)
 	if err != nil {
 		parent.Close()
 		return fmt.Errorf("file vault %s: %w", path, err)
@@ -109,11 +109,16 @@ func (v *Vault) unlockFile(path string, held func(*os.File) error) error {
 		parent.Close()
 		return err
 	}
-	if err := v.remember(path, u); err != nil {
+	if err = v.remember(path, u); err != nil {
 		parent.Close()
 		return err
 	}
-	if err := unlockFileInPlace(f, u.file()); err != nil {
+	if g == nil {
+		err = unlockFileInPlace(f, u.file())
+	} else {
+		err = unlockFileUnderGuard(f, u, g)
+	}
+	if err != nil {
 		return fmt.Errorf("file vault %s: %w", path, err)
 	}
 	return nil

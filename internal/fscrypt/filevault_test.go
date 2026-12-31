@@ -8,8 +8,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 ////////////////////////////////////////////////////////////////////////////
@@ -443,7 +447,7 @@ func TestUnlockHeldUnsealsOnlyTheJudgedFile(t *testing.T) {
 	}
 
 	refused := errors.New("not the guarded file")
-	if err := v.UnlockHeld(path, func(*os.File) error { return refused }); !errors.Is(err, refused) {
+	if err := v.UnlockHeld(path, fakeRootGuard{holds: func(*os.File) error { return refused }}); !errors.Is(err, refused) {
 		t.Fatalf("UnlockHeld = %v, want the check's error", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, record) {
@@ -456,9 +460,14 @@ func TestUnlockHeldUnsealsOnlyTheJudgedFile(t *testing.T) {
 	if err := os.WriteFile(spare, record, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = v.UnlockHeld(path, func(*os.File) error {
+	judged := false
+	err = v.UnlockHeld(path, fakeRootGuard{holds: func(*os.File) error {
+		if judged {
+			return nil
+		}
+		judged = true
 		return errors.Join(os.Rename(path, moved), os.Rename(spare, path)) // right after it was judged
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,6 +476,94 @@ func TestUnlockHeldUnsealsOnlyTheJudgedFile(t *testing.T) {
 	}
 	if got, err := os.ReadFile(moved); err != nil || string(got) != secret {
 		t.Errorf("the judged file: %q, %v; want it unsealed", got, err)
+	}
+}
+
+// fakeRootGuard stands in for the guard on a file vault: holds judges the file, nil takes any.
+type fakeRootGuard struct{ holds func(*os.File) error }
+
+func (g fakeRootGuard) HoldsRoot(f *os.File) error {
+	if g.holds == nil {
+		return nil
+	}
+	return g.holds(f)
+}
+
+func (fakeRootGuard) WithSelfVaultAccess(fn func() error) error { return fn() }
+
+func (fakeRootGuard) ReplaceRoot(replace func() error) error { return replace() }
+
+// A page fault runs no LSM hook: a mapping of the sealed file older than its guard must not show what is unsealed.
+func TestUnlockHeldNeverUnsealsAMappedInode(t *testing.T) {
+	withMasterKey(t)
+	const secret = "the vault's secret"
+	for _, interrupted := range []bool{false, true} {
+		v := New()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		if err := os.WriteFile(path, []byte(secret), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		hasXattr := unix.Setxattr(path, "user.kept", []byte("yes"), 0) == nil
+		if err := v.Lock(path, false); err != nil {
+			t.Fatal(err)
+		}
+		if interrupted { // an unlock that got as far as this left the plaintext in the sidecar only
+			if err := stageRecovery(path, []byte(secret)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mapped, err := unix.Mmap(int(f.Fd()), 0, len(secret), unix.PROT_READ, unix.MAP_SHARED)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := inode(t, path)
+
+		if err := v.UnlockHeld(path, fakeRootGuard{}); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(mapped, []byte(secret)) {
+			t.Error("the plaintext shows in the mapping")
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != secret {
+			t.Errorf("the vault holds %q, %v; want it unsealed", got, err)
+		}
+		if inode(t, path) == before {
+			t.Error("the mapped inode is still the vault's")
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+			t.Errorf("mode %v, %v; want it kept", info.Mode(), err)
+		}
+		kept := make([]byte, 3)
+		if _, err := unix.Getxattr(path, "user.kept", kept); hasXattr && (err != nil || string(kept) != "yes") {
+			t.Errorf("xattr %q, %v; want it kept", kept, err)
+		}
+		if left, err := filepath.Glob(filepath.Join(dir, ".token*")); err != nil || len(left) != 0 {
+			t.Errorf("left beside the vault: %v, %v", left, err)
+		}
+		if err := unix.Munmap(mapped); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := v.Lock(path, false); err != nil {
+			t.Fatal(err)
+		}
+		var fs unix.Statfs_t
+		if err := unix.Statfs(path, &fs); err != nil || !slices.Contains(leaseFilesystems, fs.Type) {
+			continue
+		}
+		before = inode(t, path)
+		if err := v.UnlockHeld(path, fakeRootGuard{}); err != nil {
+			t.Fatal(err)
+		}
+		if inode(t, path) != before {
+			t.Error("a file nobody has open must be unsealed in place")
+		}
 	}
 }
 
@@ -517,6 +614,84 @@ func TestStageRecoverySealsContentAndStaysInPlace(t *testing.T) {
 	}
 	if len(cleared) != 0 {
 		t.Errorf("clearRecovery must leave the sidecar empty, got %d bytes", len(cleared))
+	}
+}
+
+// Whoever owns the vault's directory can exchange the sidecar for a link between any two calls: what a link leads to
+// must never be written, whatever the lock or unlock answers.
+func TestSidecarSwappedForALinkIsNeverFollowed(t *testing.T) {
+	withMasterKey(t)
+	v := New()
+	dir := t.TempDir()
+	path, victim, link := filepath.Join(dir, "token"), filepath.Join(dir, "victim"), filepath.Join(dir, "link")
+	const content = "root's own file"
+	for _, f := range []string{path, victim} {
+		if err := os.WriteFile(f, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecoverySidecarPlaceholder(path); err != nil {
+		t.Fatal(err)
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = unix.Renameat2(unix.AT_FDCWD, link, unix.AT_FDCWD, fileVaultRecoverPath(path), unix.RENAME_EXCHANGE)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for i := range 300 {
+		_ = v.Lock(path, false)
+		_ = v.Unlock(path)
+		if got, err := os.ReadFile(victim); err != nil || string(got) != content {
+			t.Fatalf("round %d: the link's target was written: %q, %v", i, got, err)
+		}
+	}
+}
+
+// Nor any other file its name was given to: a second name of one, or a fifo, which an open would wait on.
+func TestSidecarOfAnotherKindIsRefused(t *testing.T) {
+	withMasterKey(t)
+	for name, plant := range map[string]func(victim, sidecar string) error{
+		"symlink":   os.Symlink,
+		"hard link": os.Link,
+		"fifo":      func(_, sidecar string) error { return unix.Mkfifo(sidecar, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path, victim := filepath.Join(dir, "token"), filepath.Join(dir, "victim")
+			for _, f := range []string{path, victim} {
+				if err := os.WriteFile(f, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := plant(victim, fileVaultRecoverPath(path)); err != nil {
+				t.Fatal(err)
+			}
+			refused := make(chan error, 1)
+			go func() { refused <- New().Lock(path, false) }()
+			select {
+			case err := <-refused:
+				if err == nil {
+					t.Error("the lock used it as its sidecar")
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the lock waits on it")
+			}
+			if got, err := os.ReadFile(victim); err != nil || len(got) != 0 {
+				t.Errorf("the other file was written: %q, %v", got, err)
+			}
+		})
 	}
 }
 

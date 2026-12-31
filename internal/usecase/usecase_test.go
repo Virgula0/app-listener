@@ -156,6 +156,8 @@ func (f *fakeGuardRepo) SetEventTap(fn func(guard.GuardEvent)) {
 
 func (f *fakeGuardRepo) HoldsRoot(*os.File) error { return f.holdsErr }
 
+func (f *fakeGuardRepo) ReplaceRoot(replace func() error) error { return replace() }
+
 func (f *fakeGuardRepo) WithSelfVaultAccess(fn func() error) error {
 	f.mu.Lock()
 	f.vaultAccessCalls++

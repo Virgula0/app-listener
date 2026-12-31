@@ -857,7 +857,7 @@ func unlockClaimed(cfg *daemonconfig.Config, vault *fscrypt.Vault, g *guard.Guar
 			return fmt.Errorf("saving the files taken out of it: %w", err)
 		}
 	}
-	return vault.UnlockHeld(root, g.HoldsRoot)
+	return vault.UnlockHeld(root, g)
 }
 
 // takenOutSection is the section of the vault at root to guard its missing files: one anyone may read (lib_dir,
@@ -1083,9 +1083,8 @@ func resolveConfigPath() (string, error) {
 }
 
 // ensureRecoverySidecar pre-creates a file vault's crash-recovery sidecar, staged before every
-// unlock/lock transform. It must exist before the resource's guard attaches: once live, creating a
-// dentry beside a single-file watch root is denied (guard_path_rename destination-parent check).
-// No-op for directories, and a daemon-made anchor is no vault.
+// unlock/lock transform. Before the resource's guard attaches: where a section also guards the
+// directory, nothing can be created there afterwards. No-op for directories, and a daemon-made anchor is no vault.
 func ensureRecoverySidecar(r *daemonconfig.Resource) {
 	if r.Anchored() || r.NarrowOf != "" {
 		return

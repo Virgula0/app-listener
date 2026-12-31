@@ -233,7 +233,7 @@ func stampCopyMetadata(out *os.File, src, dst string, info os.FileInfo) error {
 			}
 		}
 	}
-	if xerr := copyXattrs(src, dst); xerr != nil {
+	if xerr := entryXattrs.copy(src, dst); xerr != nil {
 		log.Warnf("%s: extended attributes were not fully preserved on %s: %v", src, dst, xerr)
 	}
 	return nil

@@ -199,11 +199,16 @@ func (f *fakeVault) IsProvisioned(path string) (bool, error) {
 	return f.unlocked[path], nil
 }
 
-func (f *fakeVault) UnlockHeld(path string, held func(*os.File) error) error {
+func (f *fakeVault) UnlockHeld(path string, g repository.VaultGuard) error {
 	if file, err := os.Open(path); err == nil { // most tests' paths don't exist
 		defer file.Close()
-		if err := held(file); err != nil {
+		if err := g.HoldsRoot(file); err != nil {
 			return err
+		}
+		if info, err := file.Stat(); err == nil && info.Mode().IsRegular() { // as Vault does for its rewrite
+			if err := g.WithSelfVaultAccess(func() error { return nil }); err != nil {
+				return err
+			}
 		}
 	}
 	f.mu.Lock()
